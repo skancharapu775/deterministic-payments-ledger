@@ -1,0 +1,127 @@
+// Package check verifies ledger invariants from shard dumps.
+//
+//	I1: no balance is below zero.
+//	I2: total cents across shards equals numShards * accountsPerShard * startingBalance.
+package check
+
+import (
+	"fmt"
+	"math"
+	"sort"
+	"strings"
+)
+
+// Invariant is one named check and the detail printed with it.
+type Invariant struct {
+	ID     string `json:"id"`
+	Pass   bool   `json:"pass"`
+	Detail string `json:"detail"`
+}
+
+// Report is the full checker result. It is embedded in run summaries.
+type Report struct {
+	Pass               bool        `json:"pass"`
+	Invariants         []Invariant `json:"invariants"`
+	ExpectedTotalCents int64       `json:"expected_total_cents"`
+	ActualTotalCents   int64       `json:"actual_total_cents"`
+	Accounts           int         `json:"accounts"`
+	Negatives          []string    `json:"negatives,omitempty"`
+}
+
+type negative struct {
+	id  string
+	bal int64
+}
+
+// Evaluate checks I1 and I2 against the balances returned by every shard.
+// states[i] is shard i's account -> cents map. Account identity is not
+// re-checked here; conservation and non-negativity are.
+func Evaluate(states []map[string]int64, numShards, accountsPerShard int, startingBalance int64) Report {
+	var actual int64
+	var accounts int
+	var negatives []negative
+	for _, st := range states {
+		for id, bal := range st {
+			accounts++
+			actual += bal
+			if bal < 0 {
+				negatives = append(negatives, negative{id: id, bal: bal})
+			}
+		}
+	}
+	sort.Slice(negatives, func(i, j int) bool {
+		if negatives[i].id != negatives[j].id {
+			return negatives[i].id < negatives[j].id
+		}
+		return negatives[i].bal < negatives[j].bal
+	})
+
+	expected, expectedOK := expectedTotal(numShards, accountsPerShard, startingBalance)
+
+	i1 := Invariant{ID: "I1", Pass: len(negatives) == 0}
+	if i1.Pass {
+		i1.Detail = fmt.Sprintf("all %d balances >= 0", accounts)
+	} else {
+		i1.Detail = formatNegatives(negatives)
+	}
+
+	i2 := Invariant{ID: "I2"}
+	switch {
+	case !expectedOK:
+		i2.Detail = fmt.Sprintf("cannot compute expected total from shards=%d accounts-per-shard=%d starting=%d", numShards, accountsPerShard, startingBalance)
+	case actual != expected:
+		i2.Detail = fmt.Sprintf("total %d cents, expected %d, delta %d", actual, expected, actual-expected)
+	default:
+		i2.Pass = true
+		i2.Detail = fmt.Sprintf("total %d cents", actual)
+	}
+
+	rep := Report{
+		Pass:               i1.Pass && i2.Pass,
+		Invariants:         []Invariant{i1, i2},
+		ExpectedTotalCents: expected,
+		ActualTotalCents:   actual,
+		Accounts:           accounts,
+	}
+	if !expectedOK {
+		rep.ExpectedTotalCents = 0
+	}
+	const maxListed = 20
+	for i := 0; i < len(negatives) && i < maxListed; i++ {
+		rep.Negatives = append(rep.Negatives, fmt.Sprintf("%s=%d", negatives[i].id, negatives[i].bal))
+	}
+	return rep
+}
+
+func expectedTotal(numShards, accountsPerShard int, starting int64) (int64, bool) {
+	if numShards <= 0 || accountsPerShard <= 0 || starting < 0 {
+		return 0, false
+	}
+	ns := int64(numShards)
+	per := int64(accountsPerShard)
+	if per != 0 && ns > math.MaxInt64/per {
+		return 0, false
+	}
+	accounts := ns * per
+	if starting != 0 && accounts > math.MaxInt64/starting {
+		return 0, false
+	}
+	return accounts * starting, true
+}
+
+func formatNegatives(ns []negative) string {
+	const maxShow = 20
+	shown := len(ns)
+	if shown > maxShow {
+		shown = maxShow
+	}
+	parts := make([]string, shown)
+	for i := 0; i < shown; i++ {
+		parts[i] = fmt.Sprintf("%s=%d", ns[i].id, ns[i].bal)
+	}
+	msg := fmt.Sprintf("%d balances below zero: %s", len(ns), strings.Join(parts, ", "))
+	if len(ns) > maxShow {
+		msg += fmt.Sprintf(", and %d more", len(ns)-maxShow)
+	}
+	return msg
+}
