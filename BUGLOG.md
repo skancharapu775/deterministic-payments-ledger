@@ -13,3 +13,13 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Invariant protected: I1-I6 or none
 - What I learned:
 - Status: open / resolved
+
+## BUG-001: self-transfer mints money
+- Date / milestone: 2026-12-21 / day 1
+- Symptom: A transfer whose payer and payee are the same account increases that balance by the transfer amount, so the shard total grows. In the failing case the total went from 40000 to 40280 cents on a 280-cent self-transfer of acct-000047.
+- How it was found: `go test -race ./internal/exec`, TestApplyRandomTransfersConserveMoney, operation 45.
+- Root cause:
+- Fix:
+- Invariant protected: I2
+- What I learned:
+- Status: open
