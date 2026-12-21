@@ -1,0 +1,122 @@
+// Command loadgen runs open-loop transfer load against ledger shards.
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"log"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/loadgen"
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/runrec"
+)
+
+func main() {
+	addrsFlag := flag.String("addrs", "", "comma-separated shard addresses in shard-id order")
+	numShards := flag.Int("num-shards", 0, "number of shards; defaults to address count")
+	accounts := flag.Int("accounts-per-shard", 1000, "accounts seeded on each shard")
+	balance := flag.Int64("starting-balance", 10_000_000, "starting balance per account in cents")
+	rate := flag.Float64("rate", 200, "scheduled transfers per second (Poisson)")
+	duration := flag.Duration("duration", 30*time.Second, "how long to schedule requests")
+	seed := flag.Uint64("seed", 1, "RNG seed for payer, payee, and amounts")
+	payerMode := flag.String("payer", "zipf", "payer selection: uniform or zipf")
+	zipfS := flag.Float64("zipf-s", 1.2, "Zipf exponent s (must be > 1)")
+	minAmt := flag.Int64("min-amount", 1, "minimum transfer amount in cents")
+	maxAmt := flag.Int64("max-amount", 100, "maximum transfer amount in cents")
+	label := flag.String("label", "", "run label stored in the result JSON")
+	resultsDir := flag.String("results-dir", "", "if set, write bench/results-style JSON here")
+	timestamp := flag.String("timestamp", "", "result filename stamp (default: UTC now)")
+	flag.Parse()
+
+	addrs := splitAddrs(*addrsFlag)
+	if len(addrs) == 0 {
+		log.Fatal("loadgen: --addrs is required")
+	}
+	if *numShards == 0 {
+		*numShards = len(addrs)
+	}
+	if *numShards != len(addrs) {
+		log.Fatalf("loadgen: --num-shards=%d but %d addresses", *numShards, len(addrs))
+	}
+	mode := strings.ToLower(strings.TrimSpace(*payerMode))
+	if mode != loadgen.PayerUniform && mode != loadgen.PayerZipf {
+		log.Fatalf("loadgen: --payer must be uniform or zipf, got %q", *payerMode)
+	}
+
+	cfg := loadgen.Config{
+		ShardAddrs:       addrs,
+		NumShards:        *numShards,
+		AccountsPerShard: *accounts,
+		Rate:             *rate,
+		Duration:         *duration,
+		Seed:             *seed,
+		PayerMode:        mode,
+		ZipfS:            *zipfS,
+		MinAmountCents:   *minAmt,
+		MaxAmountCents:   *maxAmt,
+	}
+	st, err := loadgen.Run(context.Background(), cfg)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Print(loadgen.FormatStats(st, cfg.Duration))
+
+	ts := *timestamp
+	if ts == "" {
+		ts = runrec.NewTimestamp()
+	}
+	if *resultsDir != "" {
+		result := runrec.Result{
+			Timestamp: ts,
+			Label:     *label,
+			Git:       runrec.ReadGit(),
+			Machine:   runrec.ReadMachine(),
+			Config: runrec.LoadConfig{
+				NumShards:        *numShards,
+				AccountsPerShard: *accounts,
+				StartingBalance:  *balance,
+				Rate:             *rate,
+				DurationSec:      cfg.Duration.Seconds(),
+				Seed:             *seed,
+				PayerMode:        mode,
+				ZipfS:            *zipfS,
+				MinAmountCents:   *minAmt,
+				MaxAmountCents:   *maxAmt,
+				ShardAddrs:       addrs,
+			},
+			Metrics: runrec.Metrics{
+				ThroughputOKPerSec: st.ThroughputOKPerSec,
+				P50Micros:          st.P50Micros,
+				P99Micros:          st.P99Micros,
+				P999Micros:         st.P999Micros,
+				Scheduled:          st.Scheduled,
+				Completed:          st.Completed,
+				OK:                 st.OK,
+				RejectionsByReason: st.RejectionsByReason,
+			},
+		}
+		path, err := runrec.WriteJSON(*resultsDir, ts, result)
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Fprintf(os.Stderr, "wrote %s\n", path)
+	}
+}
+
+func splitAddrs(s string) []string {
+	if strings.TrimSpace(s) == "" {
+		return nil
+	}
+	parts := strings.Split(s, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
