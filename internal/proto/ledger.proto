@@ -1,0 +1,40 @@
+syntax = "proto3";
+
+package ledger.v1;
+
+option go_package = "github.com/skancharapu775/deterministic-payments-ledger/internal/proto";
+
+// Ledger is the per-shard payments API.
+// Day 1 accepts same-shard transfers only. idempotency_key is part of the
+// request so a later milestone can dedupe, but servers do not check it yet.
+service Ledger {
+  rpc Transfer(TransferRequest) returns (TransferResult);
+  rpc Balance(BalanceRequest) returns (BalanceResult);
+  rpc DumpState(Empty) returns (State);
+}
+
+message TransferRequest {
+  string idempotency_key = 1;
+  string from = 2;
+  string to = 3;
+  int64 amount_cents = 4;
+}
+
+message TransferResult {
+  bool ok = 1;
+  string reason = 2;
+}
+
+message BalanceRequest {
+  string account = 1;
+}
+
+message BalanceResult {
+  int64 balance_cents = 1;
+}
+
+message Empty {}
+
+message State {
+  map<string, int64> balances = 1;
+}
