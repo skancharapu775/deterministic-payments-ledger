@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
@@ -23,6 +24,7 @@ func main() {
 	accounts := flag.Int("accounts-per-shard", 1000, "accounts seeded on each shard")
 	balance := flag.Int64("starting-balance", 10_000_000, "starting balance of each account, in cents")
 	timeout := flag.Duration("timeout", 10*time.Second, "per-shard DumpState timeout")
+	jsonOut := flag.String("json-out", "", "write check.Report JSON to this file")
 	flag.Parse()
 
 	addrs := splitAddrs(*addrsFlag)
@@ -50,6 +52,16 @@ func main() {
 		rep = check.Evaluate(states, *numShards, *accounts, *balance)
 	}
 	printReport(rep)
+	if *jsonOut != "" {
+		b, err := json.MarshalIndent(rep, "", "  ")
+		if err != nil {
+			log.Fatal(err)
+		}
+		b = append(b, '\n')
+		if err := os.WriteFile(*jsonOut, b, 0o644); err != nil {
+			log.Fatal(err)
+		}
+	}
 	if !rep.Pass {
 		os.Exit(1)
 	}
