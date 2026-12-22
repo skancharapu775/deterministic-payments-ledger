@@ -1,0 +1,66 @@
+File: shard
+Type: cpu
+Time: 2026-12-21 19:41:23 EST
+Duration: 12.07s, Total samples = 12.43s (102.95%)
+Showing nodes accounting for 10.93s, 87.93% of 12.43s total
+Dropped 215 nodes (cum <= 0.06s)
+Showing top 25 nodes out of 177
+      flat  flat%   sum%        cum   cum%
+     3.06s 24.62% 24.62%      3.09s 24.86%  runtime.(*unwinder).resolveInternal
+     2.27s 18.26% 42.88%      2.28s 18.34%  runtime.tryDeferToSpanScan
+     1.68s 13.52% 56.40%      1.68s 13.52%  runtime.madvise
+     0.59s  4.75% 61.14%      0.59s  4.75%  runtime.usleep
+     0.50s  4.02% 65.16%      0.50s  4.02%  runtime.memmove
+     0.37s  2.98% 68.14%      1.14s  9.17%  runtime.stackpoolalloc
+     0.34s  2.74% 70.88%      0.34s  2.74%  runtime.memclrNoHeapPointers
+     0.31s  2.49% 73.37%      0.39s  3.14%  runtime.(*mspan).moveInlineMarks
+     0.29s  2.33% 75.70%      0.29s  2.33%  runtime.pthread_cond_wait
+     0.19s  1.53% 77.23%      2.95s 23.73%  runtime.mallocgcSmallScanNoHeaderSC5
+     0.18s  1.45% 78.68%      0.18s  1.45%  syscall.rawsyscalln
+     0.17s  1.37% 80.05%      0.17s  1.37%  runtime.readgstatus (inline)
+     0.14s  1.13% 81.17%      0.14s  1.13%  runtime.kevent
+     0.11s  0.88% 82.06%      0.36s  2.90%  runtime.newproc1
+     0.10s   0.8% 82.86%      0.10s   0.8%  runtime.pthread_cond_signal
+     0.09s  0.72% 83.59%      0.12s  0.97%  runtime.mapassign_fast32
+     0.08s  0.64% 84.23%      0.08s  0.64%  runtime.(*spanInlineMarkBits).init
+     0.08s  0.64% 84.88%      1.45s 11.67%  runtime.scanSpan
+     0.08s  0.64% 85.52%      0.74s  5.95%  runtime.selectgo
+     0.06s  0.48% 86.00%      4.53s 36.44%  google.golang.org/grpc.(*Server).serveStreams.func2.1
+     0.06s  0.48% 86.48%      0.57s  4.59%  runtime.(*mcentral).cacheSpan
+     0.05s   0.4% 86.89%      0.11s  0.88%  runtime.mallocgcSmallScanNoHeaderSC6
+     0.05s   0.4% 87.29%      0.12s  0.97%  runtime.pcvalue
+     0.04s  0.32% 87.61%      4.47s 35.96%  google.golang.org/grpc.(*Server).handleStream
+     0.04s  0.32% 87.93%      0.56s  4.51%  runtime.chansend
+File: shard
+Type: cpu
+Time: 2026-12-21 19:41:23 EST
+Duration: 12.07s, Total samples = 12.43s (102.95%)
+Showing nodes accounting for 5.64s, 45.37% of 12.43s total
+Dropped 215 nodes (cum <= 0.06s)
+Showing top 25 nodes out of 177
+      flat  flat%   sum%        cum   cum%
+         0     0%     0%      7.21s 58.00%  runtime.systemstack
+     0.06s  0.48%  0.48%      4.53s 36.44%  google.golang.org/grpc.(*Server).serveStreams.func2.1
+     0.04s  0.32%   0.8%      4.47s 35.96%  google.golang.org/grpc.(*Server).handleStream
+     0.01s  0.08%  0.88%      3.87s 31.13%  runtime.markroot
+         0     0%  0.88%      3.67s 29.53%  runtime.markroot.func1
+         0     0%  0.88%      3.67s 29.53%  runtime.scanstack
+         0     0%  0.88%      3.32s 26.71%  runtime.gcAssistAlloc
+         0     0%  0.88%      3.32s 26.71%  runtime.gcAssistAlloc.func2
+         0     0%  0.88%      3.32s 26.71%  runtime.gcAssistAlloc1
+         0     0%  0.88%      3.32s 26.71%  runtime.gcDrainN
+     0.01s  0.08%  0.97%      3.17s 25.50%  runtime.mallocgcSmallScanSlowPath
+     3.06s 24.62% 25.58%      3.09s 24.86%  runtime.(*unwinder).resolveInternal
+         0     0% 25.58%      3.05s 24.54%  runtime.(*unwinder).init (inline)
+         0     0% 25.58%      3.05s 24.54%  runtime.(*unwinder).initAt
+     0.19s  1.53% 27.11%      2.95s 23.73%  runtime.mallocgcSmallScanNoHeaderSC5
+         0     0% 27.11%      2.72s 21.88%  context.WithValue
+         0     0% 27.11%      2.65s 21.32%  google.golang.org/grpc.contextWithServer (inline)
+         0     0% 27.11%      2.47s 19.87%  runtime.gcBgMarkWorker.func2
+         0     0% 27.11%      2.47s 19.87%  runtime.gcDrain
+         0     0% 27.11%      2.40s 19.31%  runtime.gcBgMarkWorker
+     2.27s 18.26% 45.37%      2.28s 18.34%  runtime.tryDeferToSpanScan
+         0     0% 45.37%      2.18s 17.54%  runtime.gcDrainMarkWorkerDedicated (inline)
+         0     0% 45.37%      1.94s 15.61%  google.golang.org/grpc.(*Server).handleRawConn.func1
+         0     0% 45.37%      1.94s 15.61%  google.golang.org/grpc.(*Server).serveStreams
+         0     0% 45.37%      1.94s 15.61%  google.golang.org/grpc/internal/transport.(*http2Server).HandleStreams

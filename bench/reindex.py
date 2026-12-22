@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""Rebuild bench/results/index.csv from committed result JSON files."""
+import csv
+import glob
+import json
+import os
+
+RESULTS = os.path.join(os.path.dirname(__file__), "results")
+
+
+def main() -> None:
+    paths = sorted(glob.glob(os.path.join(RESULTS, "*.json")))
+    rows = []
+    for path in paths:
+        with open(path, encoding="utf-8") as f:
+            r = json.load(f)
+        if "metrics" not in r or "config" not in r:
+            continue
+        m, c = r["metrics"], r["config"]
+        skew = c.get("payer_mode", "")
+        if skew == "zipf":
+            skew = f"zipf:{c.get('zipf_s', '')}"
+        checker = "FAIL"
+        if r.get("checker") and r["checker"].get("pass"):
+            checker = "PASS"
+        rows.append(
+            [
+                r.get("timestamp", ""),
+                r.get("git", {}).get("commit", ""),
+                r.get("label", ""),
+                str(c.get("num_shards", "")),
+                str(c.get("rate_per_sec", "")),
+                skew,
+                f"{m.get('throughput_ok_per_sec', 0):.4f}",
+                f"{m.get('drain_seconds', 0):.2f}",
+                str(m.get("p50_micros", 0)),
+                str(m.get("p99_micros", 0)),
+                str(m.get("p999_micros", 0)),
+                checker,
+            ]
+        )
+    out = os.path.join(RESULTS, "index.csv")
+    with open(out, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(
+            [
+                "timestamp",
+                "commit",
+                "label",
+                "shards",
+                "rate",
+                "skew",
+                "throughput",
+                "drain_seconds",
+                "p50_micros",
+                "p99_micros",
+                "p999_micros",
+                "checker",
+            ]
+        )
+        w.writerows(rows)
+    print(f"wrote {len(rows)} rows to {out}")
+
+
+if __name__ == "__main__":
+    main()
