@@ -1,0 +1,61 @@
+{
+  "timestamp": "20261221T223520Z",
+  "label": "day1 baseline",
+  "git": {
+    "commit": "045a1913f628c5257c3d4dd03f281adc06c8406b",
+    "dirty": false
+  },
+  "machine": {
+    "os": "darwin",
+    "arch": "arm64",
+    "cpu_model": "Apple M5",
+    "num_cpu": 10,
+    "go_version": "go1.27.3"
+  },
+  "config": {
+    "num_shards": 4,
+    "accounts_per_shard": 1000,
+    "starting_balance_cents": 10000000,
+    "rate_per_sec": 200,
+    "duration_sec": 30,
+    "seed": 1,
+    "payer_mode": "zipf",
+    "zipf_s": 1.2,
+    "min_amount_cents": 1,
+    "max_amount_cents": 100,
+    "shard_addrs": [
+      "127.0.0.1:50051",
+      "127.0.0.1:50052",
+      "127.0.0.1:50053",
+      "127.0.0.1:50054"
+    ]
+  },
+  "metrics": {
+    "throughput_ok_per_sec": 200.46372291035271,
+    "p50_micros": 629,
+    "p99_micros": 1591,
+    "p999_micros": 1685,
+    "scheduled": 6014,
+    "completed": 6014,
+    "ok": 6014,
+    "rejections_by_reason": {}
+  },
+  "checker": {
+    "pass": true,
+    "invariants": [
+      {
+        "id": "I1",
+        "pass": true,
+        "detail": "all 4000 balances \u003e= 0"
+      },
+      {
+        "id": "I2",
+        "pass": true,
+        "detail": "total 40000000000 cents"
+      }
+    ],
+    "expected_total_cents": 40000000000,
+    "actual_total_cents": 40000000000,
+    "accounts": 4000
+  }
+}

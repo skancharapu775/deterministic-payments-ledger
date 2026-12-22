@@ -1,0 +1,216 @@
+// Package runrec records benchmark runs under bench/results/.
+package runrec
+
+import (
+	"encoding/csv"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/skancharapu775/deterministic-payments-ledger/check"
+)
+
+const IndexFile = "index.csv"
+
+// Git describes the working tree at run time.
+type Git struct {
+	Commit string `json:"commit"`
+	Dirty  bool   `json:"dirty"`
+}
+
+// Machine describes the host that ran the benchmark.
+type Machine struct {
+	OS        string `json:"os"`
+	Arch      string `json:"arch"`
+	CPUModel  string `json:"cpu_model"`
+	NumCPU    int    `json:"num_cpu"`
+	GoVersion string `json:"go_version"`
+}
+
+// LoadConfig is the load generator configuration for reproducibility.
+type LoadConfig struct {
+	NumShards        int      `json:"num_shards"`
+	AccountsPerShard int      `json:"accounts_per_shard"`
+	StartingBalance  int64    `json:"starting_balance_cents"`
+	Rate             float64  `json:"rate_per_sec"`
+	DurationSec      float64  `json:"duration_sec"`
+	Seed             uint64   `json:"seed"`
+	PayerMode        string   `json:"payer_mode"`
+	ZipfS            float64  `json:"zipf_s,omitempty"`
+	MinAmountCents   int64    `json:"min_amount_cents"`
+	MaxAmountCents   int64    `json:"max_amount_cents"`
+	ShardAddrs       []string `json:"shard_addrs"`
+}
+
+// Metrics are load-test outcomes.
+// ThroughputOKPerSec is successful transfers per second within the scheduled
+// duration window (not including drain). DrainSeconds is wall time after the
+// scheduling window until all in-flight requests finished or timed out.
+type Metrics struct {
+	ThroughputOKPerSec float64          `json:"throughput_ok_per_sec"`
+	DrainSeconds       float64          `json:"drain_seconds"`
+	P50Micros          int64            `json:"p50_micros"`
+	P99Micros          int64            `json:"p99_micros"`
+	P999Micros         int64            `json:"p999_micros"`
+	Scheduled          int64            `json:"scheduled"`
+	Completed          int64            `json:"completed"`
+	OK                 int64            `json:"ok"`
+	RejectionsByReason map[string]int64 `json:"rejections_by_reason"`
+}
+
+// Result is stored as bench/results/<timestamp>.json.
+type Result struct {
+	Timestamp string        `json:"timestamp"`
+	Label     string        `json:"label"`
+	Git       Git           `json:"git"`
+	Machine   Machine       `json:"machine"`
+	Config    LoadConfig    `json:"config"`
+	Metrics   Metrics       `json:"metrics"`
+	Checker   *check.Report `json:"checker,omitempty"`
+}
+
+// NewTimestamp returns a UTC filename-safe stamp.
+func NewTimestamp() string {
+	return time.Now().UTC().Format("20060102T150405Z")
+}
+
+// ReadGit returns HEAD commit and whether the tree is dirty.
+func ReadGit() Git {
+	out, err := exec.Command("git", "rev-parse", "HEAD").Output()
+	commit := strings.TrimSpace(string(out))
+	if err != nil {
+		commit = "unknown"
+	}
+	st, _ := exec.Command("git", "status", "--porcelain").Output()
+	dirty := len(strings.TrimSpace(string(st))) > 0
+	return Git{Commit: commit, Dirty: dirty}
+}
+
+// ReadMachine collects OS and Go version metadata.
+func ReadMachine() Machine {
+	cpu := readCPUModel()
+	return Machine{
+		OS:        runtime.GOOS,
+		Arch:      runtime.GOARCH,
+		CPUModel:  cpu,
+		NumCPU:    runtime.NumCPU(),
+		GoVersion: runtime.Version(),
+	}
+}
+
+func readCPUModel() string {
+	switch runtime.GOOS {
+	case "darwin":
+		out, err := exec.Command("sysctl", "-n", "machdep.cpu.brand_string").Output()
+		if err == nil {
+			return strings.TrimSpace(string(out))
+		}
+	case "linux":
+		b, err := os.ReadFile("/proc/cpuinfo")
+		if err == nil {
+			for _, line := range strings.Split(string(b), "\n") {
+				if strings.HasPrefix(line, "model name") {
+					if i := strings.Index(line, ":"); i >= 0 {
+						return strings.TrimSpace(line[i+1:])
+					}
+				}
+			}
+		}
+	}
+	return "unknown"
+}
+
+// WriteJSON writes r to dir/<timestamp>.json without overwriting.
+func WriteJSON(dir, timestamp string, r Result) (string, error) {
+	if timestamp == "" {
+		timestamp = NewTimestamp()
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, timestamp+".json")
+	if _, err := os.Stat(path); err == nil {
+		return "", fmt.Errorf("runrec: refuse to overwrite %s", path)
+	}
+	b, err := json.MarshalIndent(r, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	b = append(b, '\n')
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+// AttachChecker merges a checker report into an existing result file and
+// appends one line to index.csv.
+func AttachChecker(resultPath string, rep check.Report) error {
+	b, err := os.ReadFile(resultPath)
+	if err != nil {
+		return err
+	}
+	var r Result
+	if err := json.Unmarshal(b, &r); err != nil {
+		return err
+	}
+	r.Checker = &rep
+	b, err = json.MarshalIndent(r, "", "  ")
+	if err != nil {
+		return err
+	}
+	b = append(b, '\n')
+	if err := os.WriteFile(resultPath, b, 0o644); err != nil {
+		return err
+	}
+	return appendIndex(filepath.Dir(resultPath), r)
+}
+
+func appendIndex(dir string, r Result) error {
+	path := filepath.Join(dir, IndexFile)
+	needHeader := false
+	if st, err := os.Stat(path); err != nil || st.Size() == 0 {
+		needHeader = true
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	w := csv.NewWriter(f)
+	if needHeader {
+		_ = w.Write([]string{
+			"timestamp", "commit", "label", "shards", "rate", "skew",
+			"throughput", "drain_seconds", "p50_micros", "p99_micros", "p999_micros", "checker",
+		})
+	}
+	skew := r.Config.PayerMode
+	if skew == "zipf" {
+		skew = fmt.Sprintf("zipf:%g", r.Config.ZipfS)
+	}
+	checker := "FAIL"
+	if r.Checker != nil && r.Checker.Pass {
+		checker = "PASS"
+	}
+	_ = w.Write([]string{
+		r.Timestamp,
+		r.Git.Commit,
+		r.Label,
+		fmt.Sprintf("%d", r.Config.NumShards),
+		fmt.Sprintf("%g", r.Config.Rate),
+		skew,
+		fmt.Sprintf("%.4f", r.Metrics.ThroughputOKPerSec),
+		fmt.Sprintf("%.2f", r.Metrics.DrainSeconds),
+		fmt.Sprintf("%d", r.Metrics.P50Micros),
+		fmt.Sprintf("%d", r.Metrics.P99Micros),
+		fmt.Sprintf("%d", r.Metrics.P999Micros),
+		checker,
+	})
+	w.Flush()
+	return w.Error()
+}
