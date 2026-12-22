@@ -23,3 +23,43 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Invariant protected: I2
 - What I learned:
 - Status: resolved
+
+## BUG-002: investigate script prevented shards from starting
+- Date / milestone: 2026-12-21 / day 1
+- Symptom: Saturation run reported ~2.7M `rpc_error` rejections and zero successful transfers. No shard was listening.
+- How it was found: `bench/investigate_180k.sh` first run; loadgen output in `bench/results/saturation-20261222T004039Z/`.
+- Root cause: With `set -u`, expanding an empty bash array (`pprof_flag[@]`) on shards 1–3 aborted the start loop before any process listened.
+- Fix: 06a1cac74f69887a63bb11041034f6dfced230fc
+- Invariant protected: none
+- What I learned:
+- Status: resolved
+
+## BUG-003: back-to-back bench runs without fresh shards
+- Date / milestone: 2026-12-21 / day 1
+- Symptom: Dual loadgen immediately after a single-generator hammer showed millions of `rpc_error` and misleadingly low throughput while shards still held drained hot-account state and queued load.
+- How it was found: Comparing single vs dual in `investigate_180k.sh` without restarting shards; `bench/results/saturation-20261222T004120Z/load-dual.log`.
+- Root cause: Bench scripts only trapped their own PIDs and did not kill prior shards/loadgens or wait for health before load.
+- Fix: 06a1cac74f69887a63bb11041034f6dfced230fc
+- Invariant protected: none
+- What I learned:
+- Status: resolved
+
+## BUG-004: p50 latency falls as offered load increases
+- Date / milestone: 2026-12-21 / day 1
+- Symptom: Zipf sweep p50 drops from ~412µs at 500/s scheduled to ~69µs at 20k/s (same 30s runs, seed 1). Higher load is faster at the median.
+- How it was found: Rate sweep rows in `bench/results/index.csv` (`day1 sweep 500` … `day1 sweep 20k`).
+- Root cause:
+- Fix:
+- Invariant protected: none
+- What I learned:
+- Status: open
+
+## BUG-005: ledger Apply is not the CPU bottleneck at extreme rate
+- Date / milestone: 2026-12-21 / day 1
+- Symptom: At ~180k/s scheduled (15s window), shard-0 pprof shows gRPC decode/transport dominates; `submit`/`Apply` ~1% cumulative. Single `loadgen` ~610% CPU; Zipf puts ~400% on shard 0 vs ~13–52% on other shards.
+- How it was found: `bench/investigate_180k.sh`, `bench/results/saturation-20261222T004120Z/shard0-cpu.pprof`, `bench/SATURATION.md`.
+- Root cause:
+- Fix:
+- Invariant protected: none
+- What I learned:
+- Status: open
