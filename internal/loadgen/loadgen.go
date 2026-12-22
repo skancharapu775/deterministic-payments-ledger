@@ -44,6 +44,7 @@ type Stats struct {
 	Completed          int64
 	OK                 int64
 	ThroughputOKPerSec float64
+	DrainSeconds       float64
 	P50Micros          int64
 	P99Micros          int64
 	P999Micros         int64
@@ -81,12 +82,11 @@ func Run(ctx context.Context, cfg Config) (Stats, error) {
 	runCtx, cancel := context.WithTimeout(ctx, cfg.Duration)
 	defer cancel()
 
-	start := time.Now()
 	var wg sync.WaitGroup
 
 	// Open-loop scheduler: exponential inter-arrivals, no back-pressure.
 	rng := rand.New(rand.NewPCG(cfg.Seed, cfg.Seed^0xdeadbeefcafebabe))
-	scheduleAt := start
+	scheduleAt := time.Now()
 	for {
 		if cfg.Rate <= 0 {
 			break
@@ -153,16 +153,19 @@ func Run(ctx context.Context, cfg Config) (Stats, error) {
 	}
 
 waitInflight:
+	scheduleEnd := time.Now()
 	wg.Wait()
-	elapsed := time.Since(start).Seconds()
-	if elapsed <= 0 {
-		elapsed = 1
+	drainSec := time.Since(scheduleEnd).Seconds()
+	windowSec := cfg.Duration.Seconds()
+	if windowSec <= 0 {
+		windowSec = 1
 	}
 	st := Stats{
 		Scheduled:          scheduled.Load(),
 		Completed:          completed.Load(),
 		OK:                 okCount.Load(),
-		ThroughputOKPerSec: float64(okCount.Load()) / elapsed,
+		ThroughputOKPerSec: float64(okCount.Load()) / windowSec,
+		DrainSeconds:       drainSec,
 		P50Micros:          hist.ValueAtPercentile(50),
 		P99Micros:          hist.ValueAtPercentile(99),
 		P999Micros:         hist.ValueAtPercentile(99.9),
@@ -307,8 +310,8 @@ func (p *payerPlan) pick(rng *rand.Rand) (from, to string, shardID int, err erro
 // FormatStats prints human-readable summary lines.
 func FormatStats(st Stats, duration time.Duration) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "duration=%s scheduled=%d completed=%d ok=%d throughput_ok_per_sec=%.2f\n",
-		duration, st.Scheduled, st.Completed, st.OK, st.ThroughputOKPerSec)
+	fmt.Fprintf(&b, "duration=%s scheduled=%d completed=%d ok=%d throughput_ok_per_sec=%.2f drain_seconds=%.2f\n",
+		duration, st.Scheduled, st.Completed, st.OK, st.ThroughputOKPerSec, st.DrainSeconds)
 	fmt.Fprintf(&b, "latency_ok_micros p50=%d p99=%d p99.9=%d\n",
 		st.P50Micros, st.P99Micros, st.P999Micros)
 	fmt.Fprint(&b, "rejections:")

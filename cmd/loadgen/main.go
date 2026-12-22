@@ -89,6 +89,7 @@ func main() {
 			},
 			Metrics: runrec.Metrics{
 				ThroughputOKPerSec: st.ThroughputOKPerSec,
+				DrainSeconds:       st.DrainSeconds,
 				P50Micros:          st.P50Micros,
 				P99Micros:          st.P99Micros,
 				P999Micros:         st.P999Micros,

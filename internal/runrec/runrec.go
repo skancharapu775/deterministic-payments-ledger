@@ -48,8 +48,12 @@ type LoadConfig struct {
 }
 
 // Metrics are load-test outcomes.
+// ThroughputOKPerSec is successful transfers per second within the scheduled
+// duration window (not including drain). DrainSeconds is wall time after the
+// scheduling window until all in-flight requests finished or timed out.
 type Metrics struct {
 	ThroughputOKPerSec float64          `json:"throughput_ok_per_sec"`
+	DrainSeconds       float64          `json:"drain_seconds"`
 	P50Micros          int64            `json:"p50_micros"`
 	P99Micros          int64            `json:"p99_micros"`
 	P999Micros         int64            `json:"p999_micros"`
@@ -182,7 +186,7 @@ func appendIndex(dir string, r Result) error {
 	if needHeader {
 		_ = w.Write([]string{
 			"timestamp", "commit", "label", "shards", "rate", "skew",
-			"throughput", "p50_micros", "p99_micros", "p999_micros", "checker",
+			"throughput", "drain_seconds", "p50_micros", "p99_micros", "p999_micros", "checker",
 		})
 	}
 	skew := r.Config.PayerMode
@@ -201,6 +205,7 @@ func appendIndex(dir string, r Result) error {
 		fmt.Sprintf("%g", r.Config.Rate),
 		skew,
 		fmt.Sprintf("%.4f", r.Metrics.ThroughputOKPerSec),
+		fmt.Sprintf("%.2f", r.Metrics.DrainSeconds),
 		fmt.Sprintf("%d", r.Metrics.P50Micros),
 		fmt.Sprintf("%d", r.Metrics.P99Micros),
 		fmt.Sprintf("%d", r.Metrics.P999Micros),

@@ -31,6 +31,8 @@ DURATION=30s RATE=200 PAYER=zipf ZIPF_S=1.2 LABEL="day1 baseline" SEED=1 ./bench
 
 Results land in `bench/results/<timestamp>.json` and append a row to `bench/results/index.csv`.
 
+**Throughput** in result JSON and `index.csv` is **successful transfers per second within the scheduled load window** (`ok / duration`), not including the post-window drain. **`drain_seconds`** is how long after the scheduling window ends until every in-flight request finished or timed out.
+
 ## Manual smoke test
 
 Terminal 1 — shard 0 of 1:
