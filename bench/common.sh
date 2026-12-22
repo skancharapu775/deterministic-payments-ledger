@@ -54,14 +54,24 @@ bench_start_shards() {
     if (( i == 0 )) && declare -p SHARD_0_EXTRA_ARGS &>/dev/null; then
       extra=("${SHARD_0_EXTRA_ARGS[@]}")
     fi
-    "$ROOT/bin/shard" \
-      -shard-id "$i" \
-      -num-shards "$SHARDS" \
-      -accounts-per-shard "${ACCOUNTS_PER_SHARD:-1000}" \
-      -starting-balance "${STARTING_BALANCE:-10000000}" \
-      -addr "$addr" \
-      "${extra[@]}" \
-      >"${log_dir}/shard-${i}.log" 2>&1 &
+    if [[ ${#extra[@]} -gt 0 ]]; then
+      "$ROOT/bin/shard" \
+        -shard-id "$i" \
+        -num-shards "$SHARDS" \
+        -accounts-per-shard "${ACCOUNTS_PER_SHARD:-1000}" \
+        -starting-balance "${STARTING_BALANCE:-10000000}" \
+        -addr "$addr" \
+        "${extra[@]}" \
+        >"${log_dir}/shard-${i}.log" 2>&1 &
+    else
+      "$ROOT/bin/shard" \
+        -shard-id "$i" \
+        -num-shards "$SHARDS" \
+        -accounts-per-shard "${ACCOUNTS_PER_SHARD:-1000}" \
+        -starting-balance "${STARTING_BALANCE:-10000000}" \
+        -addr "$addr" \
+        >"${log_dir}/shard-${i}.log" 2>&1 &
+    fi
     BENCH_SHARD_PIDS+=("$!")
   done
   BENCH_ADDRS_CSV=$(IFS=,; echo "${BENCH_ADDRS[*]}")
