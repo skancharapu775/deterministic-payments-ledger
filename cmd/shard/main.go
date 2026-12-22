@@ -7,6 +7,8 @@ import (
 	"flag"
 	"log"
 	"net"
+	"net/http"
+	_ "net/http/pprof"
 	"os"
 	"os/signal"
 	"syscall"
@@ -24,7 +26,24 @@ func main() {
 	balance := flag.Int64("starting-balance", 10_000_000, "starting balance of each account, in cents")
 	addr := flag.String("addr", "127.0.0.1:50051", "listen address")
 	queue := flag.Int("queue", 8192, "executor command queue length")
+	pprofAddr := flag.String("pprof", "", "if set, serve Go pprof on this address (e.g. 127.0.0.1:6060)")
 	flag.Parse()
+
+	if *pprofAddr != "" {
+		host, _, err := net.SplitHostPort(*pprofAddr)
+		if err != nil {
+			log.Fatalf("pprof: invalid address %q: %v", *pprofAddr, err)
+		}
+		if host != "127.0.0.1" && host != "localhost" {
+			log.Fatalf("pprof: must bind to 127.0.0.1 or localhost, got %q", host)
+		}
+		go func() {
+			log.Printf("pprof http://%s/debug/pprof/", *pprofAddr)
+			if err := http.ListenAndServe(*pprofAddr, nil); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Printf("pprof: %v", err)
+			}
+		}()
+	}
 
 	srv, _, err := shard.Launch(*shardID, *numShards, *accounts, *balance, *queue)
 	if err != nil {
