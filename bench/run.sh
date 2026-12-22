@@ -4,6 +4,8 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
+# shellcheck source=common.sh
+source "$ROOT/bench/common.sh"
 
 SHARDS="${SHARDS:-4}"
 BASE_PORT="${BASE_PORT:-50051}"
@@ -29,40 +31,15 @@ build() {
   go build -o "$ROOT/bin/loadgen" ./cmd/loadgen
   go build -o "$ROOT/bin/check" ./cmd/check
   go build -o "$ROOT/bin/attach-checker" ./cmd/attach-checker
+  go build -o "$ROOT/bin/wait-shards" ./cmd/wait-shards
 }
 
 build
 
-PIDS=()
-ADDRS=()
-cleanup() {
-  if [[ ${#PIDS[@]} -gt 0 ]]; then
-    for pid in "${PIDS[@]}"; do
-      kill "$pid" 2>/dev/null || true
-    done
-    wait 2>/dev/null || true
-  fi
-}
-trap cleanup EXIT
+trap bench_cleanup EXIT
 
-for ((i=0; i<SHARDS; i++)); do
-  port=$((BASE_PORT + i))
-  addr="127.0.0.1:${port}"
-  ADDRS+=("$addr")
-  "$ROOT/bin/shard" \
-    -shard-id "$i" \
-    -num-shards "$SHARDS" \
-    -accounts-per-shard "$ACCOUNTS" \
-    -starting-balance "$BALANCE" \
-    -addr "$addr" \
-    >"$RESULTS_DIR/shard-${i}.log" 2>&1 &
-  PIDS+=("$!")
-done
-
-ADDRS_CSV=$(IFS=,; echo "${ADDRS[*]}")
-
-# Wait for gRPC listeners.
-sleep 0.5
+bench_start_shards "$RESULTS_DIR"
+ADDRS_CSV="$BENCH_ADDRS_CSV"
 
 echo "Running loadgen label=$LABEL rate=$RATE duration=$DURATION payer=$PAYER zipf-s=$ZIPF_S"
 "$ROOT/bin/loadgen" \
