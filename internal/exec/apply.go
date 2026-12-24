@@ -63,17 +63,21 @@ func applyTransfer(state *State, cmd Command) Result {
 	if fromBal < cmd.AmountCents {
 		return Result{OK: false, Reason: ReasonInsufficientFunds}
 	}
-	if toBal > math.MaxInt64-cmd.AmountCents {
+	// Check the credit before debiting so a same-shard transfer cannot leave
+	// the payer short if the payee would overflow. A self-transfer credits
+	// the post-debit balance, which cannot overflow.
+	if cmd.From != cmd.To && toBal > math.MaxInt64-cmd.AmountCents {
 		return Result{OK: false, Reason: ReasonOverflow}
 	}
-	// A self-transfer debits and credits the same balance. Writing the credit
-	// from the pre-image would store original+amount and mint money (BUG-001).
-	// The net effect is zero once the funds check has passed.
-	if cmd.From == cmd.To {
-		return Result{OK: true}
+	if res := Debit(state, cmd.From, cmd.AmountCents); !res.OK {
+		return res
 	}
-	state.Balances[cmd.From] = fromBal - cmd.AmountCents
-	state.Balances[cmd.To] = toBal + cmd.AmountCents
+	if res := Credit(state, cmd.To, cmd.AmountCents); !res.OK {
+		// The overflow precheck makes this unreachable for a well-formed
+		// same-shard transfer. Put the debit back so Apply stays atomic.
+		state.Balances[cmd.From] += cmd.AmountCents
+		return res
+	}
 	return Result{OK: true}
 }
 
