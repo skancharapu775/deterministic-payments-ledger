@@ -71,7 +71,7 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Root cause: crossShard returned on Commit RPC error without calling Abort, so prepared funds stayed reserved when gRPC canceled the coordinator context at the loadgen deadline.
 - Fix: c180fb2652ccaa947dcaee4021d35ff9e4935cb6
 - Invariant protected: I2
-- What I learned:
+- What I learned: A failed RPC means "outcome unknown", not "didn't happen". The Commit I treated as failed could already have applied on the shard, and reacting to the error with Abort was wrong in a way that only showed up later as BUG-010. The fix I wrote here was itself half a bug. Any error handler on a state-changing call has to ask whether the other side might have acted anyway.
 - Status: resolved
 
 ## BUG-009: 30s loadgen deadline under 2PC saturation
@@ -81,7 +81,7 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Root cause: Every transfer RPC used a fixed 30s context timeout. Cross-shard 2PC queueing regularly exceeds that under open-loop load.
 - Fix: c180fb2652ccaa947dcaee4021d35ff9e4935cb6
 - Invariant protected: I2
-- What I learned:
+- What I learned: A client deadline ends the client's wait, not the server's work. The transfer keeps moving through prepare and commit after the client has given up, so a timeout is one more source of messages arriving after their sender stopped caring. Raising the deadline only hid the overload. Measuring it honestly needed a bound on the harness (`--max-drain`, BUG-012), and correctness needed the server to react to cancellation.
 - Status: resolved
 
 ## BUG-006: loadgen histogram is updated without synchronization
@@ -91,7 +91,7 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Root cause: Request goroutines called RecordValue on one histogram with no lock. hdrhistogram mutates internal counts and is not concurrency-safe.
 - Fix: 1d7910f983973231e81154c056d2a65e89115c6b
 - Invariant protected: none
-- What I learned:
+- What I learned: The measurement tool is code too, and it can be wrong in the same ways as the system it measures. Percentiles from day 1 were computed by a racy histogram and looked plausible. Run the race detector on the harness, not just the ledger, and check whether a library type is safe for concurrent use before sharing it across goroutines.
 - Status: resolved
 
 ## BUG-007: per-payment cross-shard decisions cause head-of-line blocking
@@ -101,7 +101,7 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Root cause: Decisions were sent per payment, and the payee executor blocked on each one. Buffering until epoch end without flushing before a wait lets two shards stall on each other.
 - Fix: 318d3bb3f5f4bf29b0ea4aeacf3dacf38b4d867a
 - Invariant protected: none
-- What I learned:
+- What I learned: Batching changes a system's liveness, not just its cost. Per-message sends paid one network wait per payment. Plain end-of-epoch batching would have traded that for a deadlock, with two shards each holding the decision the other needs. The rule that makes it safe is simple and general: anything that buffers outgoing messages must flush them before it blocks waiting on incoming ones.
 - Status: resolved
 
 ## BUG-010: abort after a successful 2PC commit drops money
@@ -111,7 +111,7 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Root cause: Commit on the payer can succeed and then the payee Commit can fail or be canceled. Abort after that point cannot undo a finished debit, because Abort only releases a still-prepared lock. The earlier BUG-008 change aborted on Commit RPC error, which cannot restore a debit that already committed.
 - Fix: 7121034a2c643b1b09bfc88c5fd564613638b549
 - Invariant protected: I2
-- What I learned:
+- What I learned: 2PC has a commit point, and it is the moment both prepares say yes, not the moment the Commit RPCs land. Before that point the only safe direction is backward (abort). After it, the only safe direction is forward: retry Commit until both sides have applied it, no matter what errors or cancellations arrive. My code let a late error, a canceled context arriving after the decision, push a decided transaction backward. Abort cannot undo a finished debit, so the money vanished. Two consequences matter for later milestones. First, the decision is currently held only in coordinator memory, so a coordinator crash between the two commits still loses money; making the decision durable and recoverable is the real fix. Second, only the I2 total check caught this, as 37 cents out of 40 billion. Unit tests of each step passed, because each step was correct on its own; the bug was in the order of messages.
 - Status: resolved
 
 ## BUG-011: retried 2PC Commit returns not_prepared after the first Commit applied
@@ -121,7 +121,7 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Root cause: If Commit applies on the shard but the RPC reply is lost or the coordinator retries, the second Commit finds no prepared record and returns not_prepared. The coordinator then stops without crediting the payee, so the debit is permanent.
 - Fix: 1e3cb143712fec684e517f55469bc30d4c0f83c1
 - Invariant protected: I2
-- What I learned:
+- What I learned: Once BUG-010 made the coordinator retry Commit, Commit had to be idempotent, and it wasn't. Each fix for one kind of late message created the next one. The shard's state only described in-progress work (the prepared record). After a Commit applied, the record was gone, and "no record" meant three things: never prepared, already committed, or already aborted. The retry hit that ambiguity and got the wrong answer. Any message that can be retried needs the receiver to remember finished outcomes, not just pending ones. The same pattern came back in BUG-012 as an abort tombstone for an Abort that arrives before its Prepare. Both maps grow without limit today. Deciding when a remembered outcome can be forgotten, which depends on knowing no more retries can arrive, is a question replication and recovery will have to answer.
 - Status: resolved
 
 ## BUG-012: 2PC at 20k/s with 500us delay builds an unbounded backlog behind hot-account locks
@@ -131,5 +131,5 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Root cause: Under Zipf 1.2 the hottest accounts are locked for at least two delayed round trips (prepare, then commit, each paying the 500us injected delay) per cross-shard transfer, so each hot account serializes at a few hundred transfers per second while the open-loop generator keeps offering 20k/s. Commands queue in the per-account lock queues without bound. Two things made it worse. First, when a client deadline expired, its Prepare stayed parked in the shard's lock queue and later acquired the lock for a transfer nobody would commit. Second, the coordinator's Abort for an account it never locked waited in that same queue behind the hot lock. The harness also had no drain bound, so one saturated point could stall the sweep indefinitely.
 - Fix: `5b1099b798f9d6370d5ad60a822625abc8db2c65` (coordinator aborts and releases locks once the client context is canceled; shards refuse a Prepare whose context is already canceled, answer Abort/Commit for unprepared transactions without queueing behind the lock, and tombstone an Abort that arrives before its Prepare) and `0d6b867decbb109c3a2c82edca70584856896d99` (loadgen `--max-drain`, default 60s, records the run as `saturated: did not drain` with the in-flight count; the bench driver then stops the sequencer/coordinators and runs the checker against the still-running shards). The overload itself is a capacity limit of 2PC on hot accounts, not removed by this fix; the run now ends in bounded time and reports it.
 - Invariant protected: none (liveness and benchmark validity)
-- What I learned:
+- What I learned: A lock held across a network round trip caps an account at about 1/(lock hold time), however many cores there are. Zipf skew puts the whole load on exactly those accounts, so 2PC's throughput is set by the hottest account and the network delay, not by the hardware. The sequencer never holds a lock across the network, which is why it degraded gracefully at the same settings. Under overload, work nobody is waiting for must be dropped as early as possible: canceled prepares should never take a lock, and an abort should not queue behind the lock it is trying to release. A benchmark harness also needs its own bound, or one saturated point turns a sweep into a 40-minute hang.
 - Status: resolved
