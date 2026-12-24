@@ -25,12 +25,7 @@ EPOCH_MAX="${EPOCH_MAX:-4096}"
 INJECT_DELAY="${INJECT_DELAY:-0}"
 COORDINATORS="${COORDINATORS:-2}"
 LABEL="${LABEL:-day1 baseline}"
-case "$MODE" in
-  sequencer) DRAIN_TIMEOUT_SEC="${DRAIN_TIMEOUT_SEC:-180}" ;;
-  2pc) DRAIN_TIMEOUT_SEC="${DRAIN_TIMEOUT_SEC:-120}" ;;
-  *) DRAIN_TIMEOUT_SEC="${DRAIN_TIMEOUT_SEC:-30}" ;;
-esac
-REQUEST_TIMEOUT="${REQUEST_TIMEOUT:-}"
+DRAIN_TIMEOUT_SEC="${DRAIN_TIMEOUT_SEC:-30}"
 
 RESULTS_DIR="$ROOT/bench/results"
 mkdir -p "$RESULTS_DIR"
@@ -78,9 +73,6 @@ LOADGEN_ARGS=(
   -inject-delay "$INJECT_DELAY"
   -epoch-ms "$EPOCH_MS"
 )
-if [[ -n "$REQUEST_TIMEOUT" ]]; then
-  LOADGEN_ARGS+=(-request-timeout "$REQUEST_TIMEOUT")
-fi
 
 case "$MODE" in
   direct)

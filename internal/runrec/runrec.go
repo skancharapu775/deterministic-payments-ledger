@@ -49,7 +49,6 @@ type LoadConfig struct {
 	CrossShardPct    int      `json:"cross_shard_pct"`
 	EpochMs          int      `json:"epoch_ms,omitempty"`
 	InjectDelay      string   `json:"inject_delay,omitempty"`
-	RequestTimeout   string   `json:"request_timeout,omitempty"`
 }
 
 // Metrics are load-test outcomes.

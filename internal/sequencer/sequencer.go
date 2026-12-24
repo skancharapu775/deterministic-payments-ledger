@@ -82,7 +82,7 @@ func Start(cfg Config) (*Sequencer, error) {
 	s := &Sequencer{
 		cfg:     cfg,
 		log:     log,
-		inbox:   make(chan pending, 262144),
+		inbox:   make(chan pending, 8192),
 		next:    1,
 		waiting: make(map[int64]*epochWait),
 		stop:    make(chan struct{}),
@@ -178,7 +178,7 @@ func (s *Sequencer) closeEpoch(batch []pending) {
 	s.mu.Lock()
 	num := s.next
 	s.next++
-	wait := &epochWait{replies: make([]chan outcome, len(batch)), left: s.cfg.NumShards}
+	wait := &epochWait{replies: make([]chan outcome, len(batch)), left: len(batch)}
 	ep := &pb.Epoch{Number: num}
 	for i, item := range batch {
 		wait.replies[i] = item.reply
@@ -220,36 +220,34 @@ func (s *Sequencer) failEpoch(num int64, reason string) {
 
 func (s *Sequencer) recvLoop(shard int, stream pb.Ledger_EpochStreamClient) {
 	defer s.wg.Done()
-	_ = shard
 	for {
 		batch, err := stream.Recv()
 		if err != nil {
 			return
 		}
-		s.noteShardBatch(batch)
-	}
-}
-
-func (s *Sequencer) noteShardBatch(batch *pb.EpochResult) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	wait := s.waiting[batch.GetEpoch()]
-	if wait == nil {
-		return
-	}
-	for _, r := range batch.GetResults() {
-		idx := int(r.GetIndex())
-		if idx < 0 || idx >= len(wait.replies) {
+		s.mu.Lock()
+		wait := s.waiting[batch.GetEpoch()]
+		s.mu.Unlock()
+		if wait == nil {
 			continue
 		}
-		select {
-		case wait.replies[idx] <- outcome{ok: r.GetOk(), reason: r.GetReason()}:
-		default:
+		for _, r := range batch.GetResults() {
+			idx := int(r.GetIndex())
+			if idx < 0 || idx >= len(wait.replies) {
+				continue
+			}
+			// Only the payer shard's report completes the client. Other
+			// shards omit payments they do not report, so a result here is
+			// authoritative for that index.
+			_ = shard
+			wait.replies[idx] <- outcome{ok: r.GetOk(), reason: r.GetReason()}
 		}
-	}
-	wait.left--
-	if wait.left <= 0 {
-		delete(s.waiting, batch.GetEpoch())
+		s.mu.Lock()
+		wait.left -= len(batch.GetResults())
+		if wait.left <= 0 {
+			delete(s.waiting, batch.GetEpoch())
+		}
+		s.mu.Unlock()
 	}
 }
 
