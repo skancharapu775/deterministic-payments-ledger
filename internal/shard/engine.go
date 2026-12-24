@@ -4,17 +4,27 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/escrow"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/exec"
-	"github.com/skancharapu775/deterministic-payments-ledger/internal/shardmap"
+	pb "github.com/skancharapu775/deterministic-payments-ledger/internal/proto"
 )
 
-// Payment is one transfer inside an epoch. Order inside the epoch is the
-// order the sequencer received the payments.
+// Payment is one operation inside an epoch. Order inside the epoch is the
+// order the sequencer received it. Kind is OP_TRANSFER (the zero value) for a
+// payment; the other kinds are the sequencer's own escrow operations and use
+// Account and the fields after it.
 type Payment struct {
 	Key    string
 	From   string
 	To     string
 	Amount int64
+
+	Kind      pb.OpKind
+	Account   string
+	Slices    int
+	Donor     int
+	Recipient int
+	Divisor   int
 }
 
 // Epoch is a numbered batch. Numbers increase by one with no gaps.
@@ -128,6 +138,9 @@ type Engine struct {
 	ShardID   int
 	NumShards int
 	State     *exec.State
+	// Table says which accounts are escrowed. It is built only from PROMOTE
+	// operations in the log, so every shard and the sequencer agree on it.
+	Table *escrow.Table
 	// DedupeEpochs is how many epochs an idempotency key is remembered.
 	// Expiry is by epoch number, so every replica of the log agrees on it.
 	DedupeEpochs int64
@@ -166,14 +179,15 @@ func NewEngineWith(shardID, numShards, accountsPerShard int, startingBalance int
 		ShardID:      shardID,
 		NumShards:    numShards,
 		State:        st,
+		Table:        escrow.NewTable(numShards),
 		DedupeEpochs: window,
 		decisions:    newDecisionBox(),
 		pending:      make(map[int][]Decision),
 	}, nil
 }
 
-func (e *Engine) bufferDecision(d Decision) {
-	to := shardmap.ShardOf(d.To, e.NumShards)
+// bufferDecision queues a decision for one destination shard.
+func (e *Engine) bufferDecision(to int, d Decision) {
 	e.pending[to] = append(e.pending[to], d)
 }
 
@@ -201,82 +215,94 @@ func (e *Engine) DeliverDecision(d Decision) {
 	e.decisions.deliver(d)
 }
 
-// ApplyEpoch executes every payment in order. It returns results only for
-// payments this shard reports: same-shard payments, and cross-shard payments
-// whose payer this shard owns.
+// ApplyEpoch executes every operation in order. It returns results only for
+// operations this shard reports: transfers whose debit this shard executes.
 //
-// A payee-only payment waits until its decision arrives. That wait is on an
-// in-memory channel. Before any wait, and again at the end of the epoch, the
-// executor flushes every buffered outgoing decision so two shards cannot
+// Where a transfer executes comes from the escrow table (Table.Route): the
+// debit shard decides the outcome and the credit shard applies the credit.
+// With no escrowed accounts these are simply the payer's and payee's home
+// shards. A credit-only shard waits until the decision arrives. That wait is
+// on an in-memory channel. Before any wait, and again at the end of the epoch,
+// the executor flushes every buffered outgoing decision so two shards cannot
 // deadlock holding each other's verdicts.
 //
-// The payer's shard is the authority for idempotency. Before debiting it looks
+// The debit shard is the authority for idempotency. Before debiting it looks
 // the payment's key up in the applied table. A known key returns the stored
-// result, applies nothing, and sends the payee shard a duplicate decision so
+// result, applies nothing, and sends the credit shard a duplicate decision so
 // the credit is skipped.
 func (e *Engine) ApplyEpoch(ep Epoch) []PayResult {
 	e.State.Applied.Expire(ep.Number, e.DedupeEpochs)
 	var out []PayResult
 	for i, p := range ep.Payments {
-		fromShard := shardmap.ShardOf(p.From, e.NumShards)
-		toShard := shardmap.ShardOf(p.To, e.NumShards)
 		idx := int32(i)
-		switch {
-		case fromShard == e.ShardID && toShard == e.ShardID:
-			if prev, ok := e.State.Applied.Lookup(p.Key); ok {
-				out = append(out, PayResult{Index: idx, OK: prev.OK, Reason: prev.Reason, Duplicate: true})
-				continue
-			}
-			res := exec.Apply(e.State, exec.Command{
-				Kind:           exec.KindTransfer,
-				IdempotencyKey: p.Key,
-				From:           p.From,
-				To:             p.To,
-				AmountCents:    p.Amount,
-			})
-			e.State.Applied.Record(p.Key, res.OK, res.Reason, ep.Number)
-			out = append(out, PayResult{Index: idx, OK: res.OK, Reason: res.Reason})
-		case fromShard == e.ShardID:
-			if prev, ok := e.State.Applied.Lookup(p.Key); ok {
-				e.bufferDecision(Decision{
-					Epoch:     ep.Number,
-					Index:     idx,
-					OK:        false,
-					Duplicate: true,
-					Reason:    prev.Reason,
-					From:      p.From,
-					To:        p.To,
-					Amount:    p.Amount,
-				})
-				out = append(out, PayResult{Index: idx, OK: prev.OK, Reason: prev.Reason, Duplicate: true})
-				continue
-			}
-			res := exec.Debit(e.State, p.From, p.Amount)
-			e.State.Applied.Record(p.Key, res.OK, res.Reason, ep.Number)
-			e.bufferDecision(Decision{
-				Epoch:  ep.Number,
-				Index:  idx,
-				OK:     res.OK,
-				Reason: res.Reason,
-				From:   p.From,
-				To:     p.To,
-				Amount: p.Amount,
-			})
-			out = append(out, PayResult{Index: idx, OK: res.OK, Reason: res.Reason})
-		case toShard == e.ShardID:
-			e.flushDecisions()
-			d := e.decisions.wait(ep.Number, idx)
-			if d.OK && !d.Duplicate {
-				// Credit the epoch amount. The decision only says whether
-				// the payer debit succeeded.
-				_ = exec.Credit(e.State, p.To, p.Amount)
-			}
+		switch p.Kind {
+		case pb.OpKind_OP_PROMOTE:
+			e.applyPromote(ep.Number, idx, p)
 		default:
-			// Neither account lives here.
+			if r, ok := e.applyTransfer(ep.Number, idx, p); ok {
+				out = append(out, r)
+			}
 		}
 	}
 	e.flushDecisions()
 	return out
+}
+
+func (e *Engine) applyTransfer(epoch int64, idx int32, p Payment) (PayResult, bool) {
+	r := e.Table.Route(p.From, p.To)
+	switch {
+	case r.Debit == e.ShardID && r.Credit == e.ShardID:
+		if prev, ok := e.State.Applied.Lookup(p.Key); ok {
+			return PayResult{Index: idx, OK: prev.OK, Reason: prev.Reason, Duplicate: true}, true
+		}
+		res := escrow.ApplyLocal(e.State, e.Table, p.From, p.To, p.Amount)
+		e.State.Applied.Record(p.Key, res.OK, res.Reason, epoch)
+		return PayResult{Index: idx, OK: res.OK, Reason: res.Reason}, true
+	case r.Debit == e.ShardID:
+		d := Decision{Epoch: epoch, Index: idx, From: p.From, To: p.To, Amount: p.Amount}
+		if prev, ok := e.State.Applied.Lookup(p.Key); ok {
+			d.Duplicate = true
+			d.Reason = prev.Reason
+			e.bufferDecision(r.Credit, d)
+			return PayResult{Index: idx, OK: prev.OK, Reason: prev.Reason, Duplicate: true}, true
+		}
+		res := escrow.Debit(e.State, e.Table, p.From, p.Amount)
+		e.State.Applied.Record(p.Key, res.OK, res.Reason, epoch)
+		d.OK, d.Reason = res.OK, res.Reason
+		e.bufferDecision(r.Credit, d)
+		return PayResult{Index: idx, OK: res.OK, Reason: res.Reason}, true
+	case r.Credit == e.ShardID:
+		e.flushDecisions()
+		d := e.decisions.wait(epoch, idx)
+		if d.OK && !d.Duplicate {
+			// Credit the epoch amount. The decision only says whether
+			// the debit succeeded.
+			_ = escrow.Credit(e.State, e.Table, p.To, p.Amount)
+		}
+	}
+	return PayResult{}, false
+}
+
+// applyPromote splits a hot account into slices. The home shard keeps its
+// part and sends every other slice shard the amount of its slice. Every shard
+// records the account in its table, whether or not it holds a slice, because
+// Route needs the table everywhere.
+func (e *Engine) applyPromote(epoch int64, idx int32, p Payment) {
+	info, fresh := e.Table.Promote(p.Account, p.Slices)
+	if !fresh {
+		return
+	}
+	switch {
+	case e.ShardID == info.Home:
+		each, _ := exec.PromoteOwner(e.State, p.Account, len(info.Shards))
+		for _, s := range info.Shards[1:] {
+			e.bufferDecision(s, Decision{Epoch: epoch, Index: idx, OK: true, From: p.Account, To: p.Account, Amount: each})
+		}
+	case info.HasSlice(e.ShardID):
+		e.flushDecisions()
+		d := e.decisions.wait(epoch, idx)
+		exec.InstallSlice(e.State, p.Account, d.Amount)
+	}
 }
 
 // Snapshot copies balances. The caller must be the executor, or must call

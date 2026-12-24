@@ -13,9 +13,19 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/epochlog"
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/escrow"
 	pb "github.com/skancharapu775/deterministic-payments-ledger/internal/proto"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/rpcdelay"
-	"github.com/skancharapu775/deterministic-payments-ledger/internal/shardmap"
+)
+
+// Escrow modes. Off runs the plain protocol. Every other mode promotes the
+// hot accounts at startup and differs only in how slice balances are kept
+// usable afterwards.
+const (
+	EscrowOff            = "off"
+	EscrowStatic         = "static"
+	EscrowStaticPeriodic = "static-periodic"
+	EscrowOn             = "on"
 )
 
 // Config controls epoching and shard connections.
@@ -33,10 +43,20 @@ type Config struct {
 	DropReplyPct float64
 	// DropSeed seeds the drop decisions so a run is repeatable.
 	DropSeed uint64
+
+	// Escrow is one of the Escrow* modes; empty means off.
+	Escrow string
+	// HotAccounts are the accounts promoted in the first epoch.
+	HotAccounts []string
+	// EscrowSlices is the slice count per hot account; zero means one per
+	// shard.
+	EscrowSlices int
 }
 
+// pending is one operation waiting for an epoch. reply is nil for the
+// sequencer's own operations, which nobody waits on.
 type pending struct {
-	req   *pb.TransferRequest
+	op    *pb.Payment
 	reply chan outcome
 }
 
@@ -48,9 +68,18 @@ type outcome struct {
 	dropped bool
 }
 
+// opWait collects the reports for one operation. A transfer expects exactly
+// one, from the shard that executes the debit.
+type opWait struct {
+	reply    chan outcome // nil: nobody is waiting
+	reporter int          // shard whose report counts
+	expect   int
+	got      int
+}
+
 type epochWait struct {
-	replies []chan outcome
-	left    int
+	ops  []*opWait
+	left int
 }
 
 // Sequencer implements the Sequencer gRPC service.
@@ -67,6 +96,10 @@ type Sequencer struct {
 	next    int64
 	waiting map[int64]*epochWait
 	dropRNG *rand.Rand // guarded by mu
+
+	// table is built before the loop starts and never written afterwards,
+	// so the loop goroutine may read it without a lock.
+	table *escrow.Table
 
 	stop chan struct{}
 	wg   sync.WaitGroup
@@ -87,6 +120,16 @@ func Start(cfg Config) (*Sequencer, error) {
 	if cfg.LogPath == "" {
 		return nil, fmt.Errorf("sequencer: log path required")
 	}
+	switch cfg.Escrow {
+	case "":
+		cfg.Escrow = EscrowOff
+	case EscrowOff, EscrowStatic, EscrowStaticPeriodic, EscrowOn:
+	default:
+		return nil, fmt.Errorf("sequencer: unknown escrow mode %q", cfg.Escrow)
+	}
+	if cfg.EscrowSlices <= 0 || cfg.EscrowSlices > cfg.NumShards {
+		cfg.EscrowSlices = cfg.NumShards
+	}
 	log, err := epochlog.Create(cfg.LogPath)
 	if err != nil {
 		return nil, err
@@ -98,6 +141,7 @@ func Start(cfg Config) (*Sequencer, error) {
 		next:    1,
 		waiting: make(map[int64]*epochWait),
 		dropRNG: rand.New(rand.NewPCG(cfg.DropSeed, cfg.DropSeed^0x9e3779b97f4a7c15)),
+		table:   escrow.NewTable(cfg.NumShards),
 		stop:    make(chan struct{}),
 	}
 	for i, addr := range cfg.ShardAddrs {
@@ -117,6 +161,23 @@ func Start(cfg Config) (*Sequencer, error) {
 		s.streams = append(s.streams, stream)
 		s.wg.Add(1)
 		go s.recvLoop(i, stream)
+	}
+	// Escrow modes promote the hot accounts in an epoch of their own, before
+	// any client payment can be sequenced. The table is complete once it is
+	// closed.
+	if cfg.Escrow != EscrowOff && len(cfg.HotAccounts) > 0 {
+		var ops []pending
+		for _, acct := range cfg.HotAccounts {
+			if _, fresh := s.table.Promote(acct, cfg.EscrowSlices); !fresh {
+				continue
+			}
+			ops = append(ops, pending{op: &pb.Payment{
+				Kind:    pb.OpKind_OP_PROMOTE,
+				Account: acct,
+				Slices:  int32(cfg.EscrowSlices),
+			}})
+		}
+		s.closeEpoch(ops)
 	}
 	s.wg.Add(1)
 	go s.loop()
@@ -142,7 +203,12 @@ func (s *Sequencer) Submit(ctx context.Context, req *pb.TransferRequest) (*pb.Tr
 		return &pb.TransferResult{Ok: false, Reason: "invalid_amount"}, nil
 	}
 	reply := make(chan outcome, 1)
-	item := pending{req: req, reply: reply}
+	item := pending{reply: reply, op: &pb.Payment{
+		IdempotencyKey: req.GetIdempotencyKey(),
+		From:           req.GetFrom(),
+		To:             req.GetTo(),
+		AmountCents:    req.GetAmountCents(),
+	}}
 	select {
 	case s.inbox <- item:
 	case <-ctx.Done():
@@ -201,16 +267,16 @@ func (s *Sequencer) closeEpoch(batch []pending) {
 	s.mu.Lock()
 	num := s.next
 	s.next++
-	wait := &epochWait{replies: make([]chan outcome, len(batch)), left: s.cfg.NumShards}
+	wait := &epochWait{ops: make([]*opWait, len(batch)), left: s.cfg.NumShards}
 	ep := &pb.Epoch{Number: num}
 	for i, item := range batch {
-		wait.replies[i] = item.reply
-		ep.Payments = append(ep.Payments, &pb.Payment{
-			IdempotencyKey: item.req.GetIdempotencyKey(),
-			From:           item.req.GetFrom(),
-			To:             item.req.GetTo(),
-			AmountCents:    item.req.GetAmountCents(),
-		})
+		w := &opWait{reply: item.reply}
+		if item.op.GetKind() == pb.OpKind_OP_TRANSFER {
+			w.reporter = ReporterShard(s.table, item.op.GetFrom(), item.op.GetTo())
+			w.expect = 1
+		}
+		wait.ops[i] = w
+		ep.Payments = append(ep.Payments, item.op)
 	}
 	s.waiting[num] = wait
 	s.mu.Unlock()
@@ -236,24 +302,25 @@ func (s *Sequencer) failEpoch(num int64, reason string) {
 	if wait == nil {
 		return
 	}
-	for _, ch := range wait.replies {
-		ch <- outcome{reason: reason}
+	for _, w := range wait.ops {
+		if w.reply != nil {
+			w.reply <- outcome{reason: reason}
+		}
 	}
 }
 
 func (s *Sequencer) recvLoop(shard int, stream pb.Ledger_EpochStreamClient) {
 	defer s.wg.Done()
-	_ = shard
 	for {
 		batch, err := stream.Recv()
 		if err != nil {
 			return
 		}
-		s.noteShardBatch(batch)
+		s.noteShardBatch(shard, batch)
 	}
 }
 
-func (s *Sequencer) noteShardBatch(batch *pb.EpochResult) {
+func (s *Sequencer) noteShardBatch(shard int, batch *pb.EpochResult) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	wait := s.waiting[batch.GetEpoch()]
@@ -262,16 +329,23 @@ func (s *Sequencer) noteShardBatch(batch *pb.EpochResult) {
 	}
 	for _, r := range batch.GetResults() {
 		idx := int(r.GetIndex())
-		if idx < 0 || idx >= len(wait.replies) {
+		if idx < 0 || idx >= len(wait.ops) {
 			continue
 		}
+		w := wait.ops[idx]
+		if w.got >= w.expect || shard != w.reporter {
+			continue
+		}
+		w.got++
 		out := outcome{ok: r.GetOk(), reason: r.GetReason(), duplicate: r.GetDuplicate()}
 		if s.cfg.DropReplyPct > 0 && s.dropRNG.Float64()*100 < s.cfg.DropReplyPct {
 			out = outcome{dropped: true}
 		}
-		select {
-		case wait.replies[idx] <- out:
-		default:
+		if w.reply != nil {
+			select {
+			case w.reply <- out:
+			default:
+			}
 		}
 	}
 	wait.left--
@@ -280,7 +354,9 @@ func (s *Sequencer) noteShardBatch(batch *pb.EpochResult) {
 	}
 }
 
-// ReporterShard returns the shard that reports a payment: the payer's shard.
-func ReporterShard(from string, numShards int) int {
-	return shardmap.ShardOf(from, numShards)
+// ReporterShard returns the shard whose result answers a payment: the shard
+// that executes the debit. It is the same escrow.Table.Route the shards use to
+// decide who executes, so the sequencer waits for the shard that decides.
+func ReporterShard(t *escrow.Table, from, to string) int {
+	return t.Route(from, to).Debit
 }

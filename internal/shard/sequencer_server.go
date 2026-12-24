@@ -177,10 +177,16 @@ func (s *Server) EpochStream(stream pb.Ledger_EpochStreamServer) error {
 			converted := Epoch{Number: ep.GetNumber()}
 			for _, p := range ep.GetPayments() {
 				converted.Payments = append(converted.Payments, Payment{
-					Key:    p.GetIdempotencyKey(),
-					From:   p.GetFrom(),
-					To:     p.GetTo(),
-					Amount: p.GetAmountCents(),
+					Key:       p.GetIdempotencyKey(),
+					From:      p.GetFrom(),
+					To:        p.GetTo(),
+					Amount:    p.GetAmountCents(),
+					Kind:      p.GetKind(),
+					Account:   p.GetAccount(),
+					Slices:    int(p.GetSlices()),
+					Donor:     int(p.GetDonor()),
+					Recipient: int(p.GetRecipient()),
+					Divisor:   int(p.GetDivisor()),
 				})
 			}
 			select {
