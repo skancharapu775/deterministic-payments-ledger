@@ -74,6 +74,7 @@ func Run(ctx context.Context, cfg Config) (Stats, error) {
 	}
 
 	hist := hdr.New(1, 60_000_000, 3)
+	var histMu sync.Mutex
 	var scheduled, completed, okCount atomic.Int64
 	rej := make(map[string]int64)
 	var rejMu sync.Mutex
@@ -139,7 +140,9 @@ func Run(ctx context.Context, cfg Config) (Stats, error) {
 			}
 			if res.Ok {
 				okCount.Add(1)
+				histMu.Lock()
 				_ = hist.RecordValue(latMicros)
+				histMu.Unlock()
 				return
 			}
 			reason := res.Reason
@@ -166,12 +169,18 @@ waitInflight:
 		OK:                 okCount.Load(),
 		ThroughputOKPerSec: float64(okCount.Load()) / windowSec,
 		DrainSeconds:       drainSec,
-		P50Micros:          hist.ValueAtPercentile(50),
-		P99Micros:          hist.ValueAtPercentile(99),
-		P999Micros:         hist.ValueAtPercentile(99.9),
+		P50Micros:          percentile(hist, &histMu, 50),
+		P99Micros:          percentile(hist, &histMu, 99),
+		P999Micros:         percentile(hist, &histMu, 99.9),
 		RejectionsByReason: rej,
 	}
 	return st, nil
+}
+
+func percentile(hist *hdr.Histogram, mu *sync.Mutex, p float64) int64 {
+	mu.Lock()
+	defer mu.Unlock()
+	return hist.ValueAtPercentile(p)
 }
 
 func validate(cfg Config) error {
