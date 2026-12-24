@@ -25,6 +25,8 @@ func main() {
 	epochMax := flag.Int("epoch-max", 4096, "close an epoch after this many payments")
 	logPath := flag.String("log", "", "append-only epoch log path")
 	injectDelay := flag.Duration("inject-delay", 0, "sleep before each RPC to a shard")
+	dropReplyPct := flag.Float64("drop-reply-pct", 0, "drop this percentage of client replies after the payment is applied, to force retries")
+	dropSeed := flag.Uint64("drop-seed", 1, "seed for reply dropping")
 	flag.Parse()
 
 	addrs := splitAddrs(*shardAddrs)
@@ -44,6 +46,9 @@ func main() {
 		EpochMax:    *epochMax,
 		LogPath:     *logPath,
 		InjectDelay: *injectDelay,
+
+		DropReplyPct: *dropReplyPct,
+		DropSeed:     *dropSeed,
 	})
 	if err != nil {
 		log.Fatal(err)

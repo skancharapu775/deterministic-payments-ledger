@@ -5,6 +5,7 @@ package sequencer
 import (
 	"context"
 	"fmt"
+	"math/rand/v2"
 	"sync"
 	"time"
 
@@ -25,6 +26,13 @@ type Config struct {
 	EpochMax    int
 	LogPath     string
 	InjectDelay time.Duration
+	// DropReplyPct drops this percentage (0-100) of client replies after the
+	// payment was applied. A dropped reply is never sent: the client waits
+	// until its own deadline, as it would for a lost response. It exists to
+	// force real retries of payments that already took effect.
+	DropReplyPct float64
+	// DropSeed seeds the drop decisions so a run is repeatable.
+	DropSeed uint64
 }
 
 type pending struct {
@@ -36,6 +44,8 @@ type outcome struct {
 	ok        bool
 	reason    string
 	duplicate bool
+	// dropped means the payment was applied but its reply is withheld.
+	dropped bool
 }
 
 type epochWait struct {
@@ -56,6 +66,7 @@ type Sequencer struct {
 	mu      sync.Mutex
 	next    int64
 	waiting map[int64]*epochWait
+	dropRNG *rand.Rand // guarded by mu
 
 	stop chan struct{}
 	wg   sync.WaitGroup
@@ -86,6 +97,7 @@ func Start(cfg Config) (*Sequencer, error) {
 		inbox:   make(chan pending, 262144),
 		next:    1,
 		waiting: make(map[int64]*epochWait),
+		dropRNG: rand.New(rand.NewPCG(cfg.DropSeed, cfg.DropSeed^0x9e3779b97f4a7c15)),
 		stop:    make(chan struct{}),
 	}
 	for i, addr := range cfg.ShardAddrs {
@@ -140,6 +152,16 @@ func (s *Sequencer) Submit(ctx context.Context, req *pb.TransferRequest) (*pb.Tr
 	}
 	select {
 	case out := <-reply:
+		if out.dropped {
+			// The payment is applied; the reply is lost. The caller sees
+			// only its own deadline.
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-s.stop:
+				return nil, fmt.Errorf("sequencer: stopped")
+			}
+		}
 		return &pb.TransferResult{Ok: out.ok, Reason: out.reason, Duplicate: out.duplicate}, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -243,8 +265,12 @@ func (s *Sequencer) noteShardBatch(batch *pb.EpochResult) {
 		if idx < 0 || idx >= len(wait.replies) {
 			continue
 		}
+		out := outcome{ok: r.GetOk(), reason: r.GetReason(), duplicate: r.GetDuplicate()}
+		if s.cfg.DropReplyPct > 0 && s.dropRNG.Float64()*100 < s.cfg.DropReplyPct {
+			out = outcome{dropped: true}
+		}
 		select {
-		case wait.replies[idx] <- outcome{ok: r.GetOk(), reason: r.GetReason(), duplicate: r.GetDuplicate()}:
+		case wait.replies[idx] <- out:
 		default:
 		}
 	}
