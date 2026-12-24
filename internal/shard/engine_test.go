@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/skancharapu775/deterministic-payments-ledger/check"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/shardmap"
@@ -36,6 +37,38 @@ func TestEnginesDeterministicAcrossShards(t *testing.T) {
 	rep := check.Evaluate(splitByShard(t, a, 2), 2, 8, 1000)
 	if !rep.Pass {
 		t.Fatalf("checker = %+v", rep)
+	}
+}
+
+func TestFlushBeforeWaitAvoidsCrossShardDeadlock(t *testing.T) {
+	groups, err := shardmap.Accounts(2, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Each shard is the payer in one payment and the payee in the other.
+	// If either executor waits without first flushing its buffered decision,
+	// both sides stall holding the verdict the other needs.
+	ep := Epoch{Number: 1, Payments: []Payment{
+		{Key: "a", From: groups[0][0], To: groups[1][0], Amount: 10},
+		{Key: "b", From: groups[1][1], To: groups[0][1], Amount: 7},
+	}}
+	engines := startEngines(t, 2, 8, 1000)
+	done := make(chan struct{})
+	go func() {
+		applyAll(engines, ep)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("cross-shard epoch deadlocked; flush-before-wait is required")
+	}
+	got := mergeSnapshots(engines)
+	if got[groups[0][0]] != 990 || got[groups[1][0]] != 1010 {
+		t.Fatalf("first payment balances = %d %d", got[groups[0][0]], got[groups[1][0]])
+	}
+	if got[groups[1][1]] != 993 || got[groups[0][1]] != 1007 {
+		t.Fatalf("second payment balances = %d %d", got[groups[1][1]], got[groups[0][1]])
 	}
 }
 
@@ -117,9 +150,10 @@ func startEngines(t *testing.T, shards, per int, bal int64) []*Engine {
 	}
 	for i := range engines {
 		eng := engines[i]
-		eng.Send = func(d Decision) {
-			to := shardmap.ShardOf(d.To, shards)
-			engines[to].DeliverDecision(d)
+		eng.SendBatch = func(dest int, decisions []Decision) {
+			for _, d := range decisions {
+				engines[dest].DeliverDecision(d)
+			}
 		}
 	}
 	return engines

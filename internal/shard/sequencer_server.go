@@ -14,7 +14,6 @@ import (
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/exec"
 	pb "github.com/skancharapu775/deterministic-payments-ledger/internal/proto"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/rpcdelay"
-	"github.com/skancharapu775/deterministic-payments-ledger/internal/shardmap"
 )
 
 // Runtime is a running shard executor. Close stops the loop after callers
@@ -67,9 +66,14 @@ func StartSequencer(shardID, numShards, accountsPerShard int, startingBalance in
 		rt.conns = append(rt.conns, conn)
 		clients[i] = pb.NewLedgerClient(conn)
 	}
-	outbound := make(chan Decision, 4096)
-	eng.Send = func(d Decision) {
-		outbound <- d
+	type outboundBatch struct {
+		dest      int
+		decisions []Decision
+	}
+	outbound := make(chan outboundBatch, 4096)
+	eng.SendBatch = func(dest int, decisions []Decision) {
+		cp := append([]Decision(nil), decisions...)
+		outbound <- outboundBatch{dest: dest, decisions: cp}
 	}
 	srv := &Server{
 		mode:    "sequencer",
@@ -86,21 +90,24 @@ func StartSequencer(shardID, numShards, accountsPerShard int, startingBalance in
 			select {
 			case <-rt.stop:
 				return
-			case d := <-outbound:
-				to := shardmap.ShardOf(d.To, numShards)
-				client := clients[to]
+			case batch := <-outbound:
+				client := clients[batch.dest]
 				if client == nil {
 					continue
 				}
-				_, _ = client.ExchangeChecks(context.Background(), &pb.Decision{
-					Epoch:       d.Epoch,
-					Index:       d.Index,
-					Ok:          d.OK,
-					Reason:      d.Reason,
-					From:        d.From,
-					To:          d.To,
-					AmountCents: d.Amount,
-				})
+				msg := &pb.DecisionBatch{Decisions: make([]*pb.Decision, 0, len(batch.decisions))}
+				for _, d := range batch.decisions {
+					msg.Decisions = append(msg.Decisions, &pb.Decision{
+						Epoch:       d.Epoch,
+						Index:       d.Index,
+						Ok:          d.OK,
+						Reason:      d.Reason,
+						From:        d.From,
+						To:          d.To,
+						AmountCents: d.Amount,
+					})
+				}
+				_, _ = client.ExchangeChecks(context.Background(), msg)
 			}
 		}
 	}()
@@ -196,23 +203,28 @@ func (s *Server) EpochStream(stream pb.Ledger_EpochStreamServer) error {
 	}
 }
 
-// ExchangeChecks delivers a payer decision to this shard's executor.
+// ExchangeChecks delivers a batch of payer decisions to this shard's executor.
 // The handler does not touch balances.
-func (s *Server) ExchangeChecks(ctx context.Context, d *pb.Decision) (*pb.Empty, error) {
+func (s *Server) ExchangeChecks(ctx context.Context, batch *pb.DecisionBatch) (*pb.Empty, error) {
 	if s.mode != "sequencer" || s.engine == nil {
 		return nil, status.Error(codes.FailedPrecondition, "ExchangeChecks requires sequencer mode")
 	}
-	if d == nil {
+	if batch == nil {
 		return &pb.Empty{}, nil
 	}
-	s.engine.DeliverDecision(Decision{
-		Epoch:  d.GetEpoch(),
-		Index:  d.GetIndex(),
-		OK:     d.GetOk(),
-		Reason: d.GetReason(),
-		From:   d.GetFrom(),
-		To:     d.GetTo(),
-		Amount: d.GetAmountCents(),
-	})
+	for _, d := range batch.GetDecisions() {
+		if d == nil {
+			continue
+		}
+		s.engine.DeliverDecision(Decision{
+			Epoch:  d.GetEpoch(),
+			Index:  d.GetIndex(),
+			OK:     d.GetOk(),
+			Reason: d.GetReason(),
+			From:   d.GetFrom(),
+			To:     d.GetTo(),
+			Amount: d.GetAmountCents(),
+		})
+	}
 	return &pb.Empty{}, nil
 }

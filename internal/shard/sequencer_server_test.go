@@ -13,6 +13,77 @@ import (
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/shardmap"
 )
 
+func TestFlushBeforeWaitOnLiveShards(t *testing.T) {
+	const (
+		shards = 2
+		per    = 8
+		start  = int64(1000)
+	)
+	_, clients, stop := startSequencerShards(t, shards, per, start)
+	defer stop()
+
+	groups, err := shardmap.Accounts(shards, per)
+	if err != nil {
+		t.Fatal(err)
+	}
+	streams := make([]pb.Ledger_EpochStreamClient, shards)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for i, c := range clients {
+		st, err := c.EpochStream(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		streams[i] = st
+	}
+	epoch := &pb.Epoch{
+		Number: 1,
+		Payments: []*pb.Payment{
+			{IdempotencyKey: "a", From: groups[0][0], To: groups[1][0], AmountCents: 10},
+			{IdempotencyKey: "b", From: groups[1][1], To: groups[0][1], AmountCents: 7},
+		},
+	}
+	for _, st := range streams {
+		if err := st.Send(epoch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, st := range streams {
+		if _, err := st.Recv(); err != nil {
+			t.Fatalf("shard %d epoch result: %v", i, err)
+		}
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		a0, err := clients[0].Balance(ctx, &pb.BalanceRequest{Account: groups[0][0]})
+		if err != nil {
+			t.Fatal(err)
+		}
+		a1, err := clients[0].Balance(ctx, &pb.BalanceRequest{Account: groups[0][1]})
+		if err != nil {
+			t.Fatal(err)
+		}
+		b0, err := clients[1].Balance(ctx, &pb.BalanceRequest{Account: groups[1][0]})
+		if err != nil {
+			t.Fatal(err)
+		}
+		b1, err := clients[1].Balance(ctx, &pb.BalanceRequest{Account: groups[1][1]})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if a0.GetBalanceCents() == start-10 && a1.GetBalanceCents() == start+7 &&
+			b0.GetBalanceCents() == start+10 && b1.GetBalanceCents() == start-7 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("balances a0=%d a1=%d b0=%d b1=%d",
+				a0.GetBalanceCents(), a1.GetBalanceCents(), b0.GetBalanceCents(), b1.GetBalanceCents())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func TestSequencerShardsApplyCrossShardEpoch(t *testing.T) {
 	const (
 		shards = 2

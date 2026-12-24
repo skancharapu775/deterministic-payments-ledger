@@ -46,9 +46,9 @@ type LedgerClient interface {
 	// EpochStream is the long-lived sequencer-to-shard stream. The sequencer
 	// sends epochs; the shard replies with one result batch per epoch.
 	EpochStream(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[Epoch, EpochResult], error)
-	// ExchangeChecks delivers one cross-shard decision from the payer shard
-	// to the payee shard.
-	ExchangeChecks(ctx context.Context, in *Decision, opts ...grpc.CallOption) (*Empty, error)
+	// ExchangeChecks delivers a batch of cross-shard decisions from the payer
+	// shard to one payee shard.
+	ExchangeChecks(ctx context.Context, in *DecisionBatch, opts ...grpc.CallOption) (*Empty, error)
 	Prepare(ctx context.Context, in *PrepareRequest, opts ...grpc.CallOption) (*PrepareResult, error)
 	Commit(ctx context.Context, in *TxnAccount, opts ...grpc.CallOption) (*TxnAck, error)
 	Abort(ctx context.Context, in *TxnAccount, opts ...grpc.CallOption) (*TxnAck, error)
@@ -105,7 +105,7 @@ func (c *ledgerClient) EpochStream(ctx context.Context, opts ...grpc.CallOption)
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type Ledger_EpochStreamClient = grpc.BidiStreamingClient[Epoch, EpochResult]
 
-func (c *ledgerClient) ExchangeChecks(ctx context.Context, in *Decision, opts ...grpc.CallOption) (*Empty, error) {
+func (c *ledgerClient) ExchangeChecks(ctx context.Context, in *DecisionBatch, opts ...grpc.CallOption) (*Empty, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(Empty)
 	err := c.cc.Invoke(ctx, Ledger_ExchangeChecks_FullMethodName, in, out, cOpts...)
@@ -162,9 +162,9 @@ type LedgerServer interface {
 	// EpochStream is the long-lived sequencer-to-shard stream. The sequencer
 	// sends epochs; the shard replies with one result batch per epoch.
 	EpochStream(grpc.BidiStreamingServer[Epoch, EpochResult]) error
-	// ExchangeChecks delivers one cross-shard decision from the payer shard
-	// to the payee shard.
-	ExchangeChecks(context.Context, *Decision) (*Empty, error)
+	// ExchangeChecks delivers a batch of cross-shard decisions from the payer
+	// shard to one payee shard.
+	ExchangeChecks(context.Context, *DecisionBatch) (*Empty, error)
 	Prepare(context.Context, *PrepareRequest) (*PrepareResult, error)
 	Commit(context.Context, *TxnAccount) (*TxnAck, error)
 	Abort(context.Context, *TxnAccount) (*TxnAck, error)
@@ -190,7 +190,7 @@ func (UnimplementedLedgerServer) DumpState(context.Context, *Empty) (*State, err
 func (UnimplementedLedgerServer) EpochStream(grpc.BidiStreamingServer[Epoch, EpochResult]) error {
 	return status.Error(codes.Unimplemented, "method EpochStream not implemented")
 }
-func (UnimplementedLedgerServer) ExchangeChecks(context.Context, *Decision) (*Empty, error) {
+func (UnimplementedLedgerServer) ExchangeChecks(context.Context, *DecisionBatch) (*Empty, error) {
 	return nil, status.Error(codes.Unimplemented, "method ExchangeChecks not implemented")
 }
 func (UnimplementedLedgerServer) Prepare(context.Context, *PrepareRequest) (*PrepareResult, error) {
@@ -285,7 +285,7 @@ func _Ledger_EpochStream_Handler(srv interface{}, stream grpc.ServerStream) erro
 type Ledger_EpochStreamServer = grpc.BidiStreamingServer[Epoch, EpochResult]
 
 func _Ledger_ExchangeChecks_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(Decision)
+	in := new(DecisionBatch)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
@@ -297,7 +297,7 @@ func _Ledger_ExchangeChecks_Handler(srv interface{}, ctx context.Context, dec fu
 		FullMethod: Ledger_ExchangeChecks_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(LedgerServer).ExchangeChecks(ctx, req.(*Decision))
+		return srv.(LedgerServer).ExchangeChecks(ctx, req.(*DecisionBatch))
 	}
 	return interceptor(ctx, in, info, handler)
 }

@@ -73,3 +73,13 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Invariant protected: none
 - What I learned:
 - Status: resolved
+
+## BUG-007: per-payment cross-shard decisions cause head-of-line blocking
+- Date / milestone: 2026-12-24 / cross-shard-sequencer
+- Symptom: In sequencer mode each cross-shard payment sends one ExchangeChecks RPC. The payee shard waits once per such payment, so one network wait sits on the head of the epoch. A first sweep at 20k/s with inject-delay 500us showed sequencer throughput collapsing and client timeouts once cross-shard traffic rose (see `bench/results/20261224T155748Z.json` and `bench/results/20261224T160002Z.json`). Naive end-of-epoch batching would deadlock: two shards can each wait for a decision the other is still holding.
+- How it was found: Design review of sequencer-mode execution, then the interrupted 20k/s cross-shard sweep (`cross-shard-sequencer seq 25pct d500` and `seq 50pct d500`).
+- Root cause: Decisions were sent per payment, and the payee executor blocked on each one. Buffering until epoch end without flushing before a wait lets two shards stall on each other.
+- Fix:
+- Invariant protected: none
+- What I learned:
+- Status: open

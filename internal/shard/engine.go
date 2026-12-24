@@ -123,9 +123,10 @@ type Engine struct {
 	NumShards int
 	State     *exec.State
 	decisions *decisionBox
-	// Send queues a decision for the payee shard. It must not perform the
-	// RPC itself; the executor does no network I/O.
-	Send func(Decision)
+	pending   map[int][]Decision
+	// SendBatch delivers every buffered decision for one destination shard.
+	// It must not perform the RPC itself; the executor does no network I/O.
+	SendBatch func(toShard int, decisions []Decision)
 }
 
 // NewEngine seeds one shard's balances.
@@ -139,7 +140,31 @@ func NewEngine(shardID, numShards, accountsPerShard int, startingBalance int64) 
 		NumShards: numShards,
 		State:     st,
 		decisions: newDecisionBox(),
+		pending:   make(map[int][]Decision),
 	}, nil
+}
+
+func (e *Engine) bufferDecision(d Decision) {
+	to := shardmap.ShardOf(d.To, e.NumShards)
+	e.pending[to] = append(e.pending[to], d)
+}
+
+// flushDecisions sends every buffered outgoing decision, grouped by
+// destination shard. The executor calls this before waiting for an incoming
+// decision and again at the end of each epoch. Without the flush-before-wait
+// rule, two shards can each wait for a decision the other is still holding.
+func (e *Engine) flushDecisions() {
+	if e.SendBatch == nil {
+		panic(fmt.Sprintf("shard %d: SendBatch is nil", e.ShardID))
+	}
+	for dest := 0; dest < e.NumShards; dest++ {
+		batch := e.pending[dest]
+		if len(batch) == 0 {
+			continue
+		}
+		delete(e.pending, dest)
+		e.SendBatch(dest, batch)
+	}
 }
 
 // DeliverDecision hands a payer decision to this shard. Safe to call from
@@ -153,8 +178,9 @@ func (e *Engine) DeliverDecision(d Decision) {
 // whose payer this shard owns.
 //
 // A payee-only payment waits until its decision arrives. That wait is on an
-// in-memory channel. The payer shard does not wait for the payee, so the
-// epoch cannot deadlock.
+// in-memory channel. Before any wait, and again at the end of the epoch, the
+// executor flushes every buffered outgoing decision so two shards cannot
+// deadlock holding each other's verdicts.
 func (e *Engine) ApplyEpoch(ep Epoch) []PayResult {
 	var out []PayResult
 	for i, p := range ep.Payments {
@@ -173,10 +199,7 @@ func (e *Engine) ApplyEpoch(ep Epoch) []PayResult {
 			out = append(out, PayResult{Index: idx, OK: res.OK, Reason: res.Reason})
 		case fromShard == e.ShardID:
 			res := exec.Debit(e.State, p.From, p.Amount)
-			if e.Send == nil {
-				panic(fmt.Sprintf("shard %d: Send is nil for cross-shard payment", e.ShardID))
-			}
-			e.Send(Decision{
+			e.bufferDecision(Decision{
 				Epoch:  ep.Number,
 				Index:  idx,
 				OK:     res.OK,
@@ -187,6 +210,7 @@ func (e *Engine) ApplyEpoch(ep Epoch) []PayResult {
 			})
 			out = append(out, PayResult{Index: idx, OK: res.OK, Reason: res.Reason})
 		case toShard == e.ShardID:
+			e.flushDecisions()
 			d := e.decisions.wait(ep.Number, idx)
 			if d.OK {
 				// Credit the epoch amount. The decision only says whether
@@ -197,6 +221,7 @@ func (e *Engine) ApplyEpoch(ep Epoch) []PayResult {
 			// Neither account lives here.
 		}
 	}
+	e.flushDecisions()
 	return out
 }
 

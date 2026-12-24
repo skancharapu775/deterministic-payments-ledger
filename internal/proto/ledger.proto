@@ -19,9 +19,9 @@ service Ledger {
   // sends epochs; the shard replies with one result batch per epoch.
   rpc EpochStream(stream Epoch) returns (stream EpochResult);
 
-  // ExchangeChecks delivers one cross-shard decision from the payer shard
-  // to the payee shard.
-  rpc ExchangeChecks(Decision) returns (Empty);
+  // ExchangeChecks delivers a batch of cross-shard decisions from the payer
+  // shard to one payee shard.
+  rpc ExchangeChecks(DecisionBatch) returns (Empty);
 
   rpc Prepare(PrepareRequest) returns (PrepareResult);
   rpc Commit(TxnAccount) returns (TxnAck);
@@ -96,6 +96,10 @@ message Decision {
   string from = 5;
   string to = 6;
   int64 amount_cents = 7;
+}
+
+message DecisionBatch {
+  repeated Decision decisions = 1;
 }
 
 message PrepareRequest {
