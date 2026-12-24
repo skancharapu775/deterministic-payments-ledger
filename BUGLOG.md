@@ -64,6 +64,16 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - What I learned:
 - Status: open
 
+## BUG-007: 30s loadgen RPC timeout under sequencer saturation
+- Date / milestone: 2026-12-24 / cross-shard-sequencer
+- Symptom: At 20k/s with inject-delay 500us, sequencer and 2PC runs report hundreds of thousands of `rpc_error` rejections. All-response latency p50 sits at about 30s (the client deadline). Sequencer mode can fill its Submit inbox (8192) while each RPC stays open until the payer shard reports. Checker retries sometimes see I2/I3 FAIL while payee credits are still draining, then PASS after the backlog clears.
+- How it was found: Interrupted `bench/cross_shard_sweep.sh`; partial `bench/results/` rows such as `cross-shard-sequencer seq 50pct d500` (504588 rpc_error) and `2pc 100pct d0` (264999 rpc_error). `internal/sequencer/sequencer.go` wait.left was decremented by result count instead of one per shard batch, so epochs with empty payer-side batches lingered in the waiting map.
+- Root cause:
+- Fix:
+- Invariant protected: I1-I3
+- What I learned:
+- Status: open
+
 ## BUG-006: loadgen histogram is updated without synchronization
 - Date / milestone: 2026-12-24 / cross-shard-sequencer
 - Symptom: The race detector reports concurrent reads and writes inside hdrhistogram while open-loop request goroutines record latency. Percentiles from a run can be wrong or the process can panic.
@@ -79,7 +89,7 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Symptom: In sequencer mode each cross-shard payment sends one ExchangeChecks RPC. The payee shard waits once per such payment, so one network wait sits on the head of the epoch. A first sweep at 20k/s with inject-delay 500us showed sequencer throughput collapsing and client timeouts once cross-shard traffic rose (see `bench/results/20261224T155748Z.json` and `bench/results/20261224T160002Z.json`). Naive end-of-epoch batching would deadlock: two shards can each wait for a decision the other is still holding.
 - How it was found: Design review of sequencer-mode execution, then the interrupted 20k/s cross-shard sweep (`cross-shard-sequencer seq 25pct d500` and `seq 50pct d500`).
 - Root cause: Decisions were sent per payment, and the payee executor blocked on each one. Buffering until epoch end without flushing before a wait lets two shards stall on each other.
-- Fix:
+- Fix: 318d3bb3f5f4bf29b0ea4aeacf3dacf38b4d867a
 - Invariant protected: none
 - What I learned:
-- Status: open
+- Status: resolved
