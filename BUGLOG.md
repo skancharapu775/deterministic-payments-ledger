@@ -69,7 +69,7 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Symptom: After a saturated 2PC run (`cross-shard-sequencer 2pc 100pct d0`), I2 reported total 39999999963 cents, 37 cents short, while rpc_error rejections were still high. Prepared funds stayed reserved when the client deadline canceled Commit.
 - How it was found: Failed checker retries on `bench/results/20261224T161524Z.json` during the cross-shard sweep.
 - Root cause: crossShard returned on Commit RPC error without calling Abort, so prepared funds stayed reserved when gRPC canceled the coordinator context at the loadgen deadline.
-- Fix: c180fb2bf7147fe5e59f2546cef33879ce7e62c4
+- Fix: c180fb2652ccaa947dcaee4021d35ff9e4935cb6
 - Invariant protected: I2
 - What I learned:
 - Status: resolved
@@ -79,7 +79,7 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Symptom: 2PC runs at 20k/s and high cross-shard percentage report `rpc_error` and all-response latency p50 at about 30s while the checker still sees money drift if drain ends early.
 - How it was found: Cross-shard sweep `bench/results/20261224T161319Z.json` and `bench/results/20261224T161524Z.json`.
 - Root cause: Every transfer RPC used a fixed 30s context timeout. Cross-shard 2PC queueing regularly exceeds that under open-loop load.
-- Fix: c180fb2bf7147fe5e59f2546cef33879ce7e62c4
+- Fix: c180fb2652ccaa947dcaee4021d35ff9e4935cb6
 - Invariant protected: I2
 - What I learned:
 - Status: resolved
@@ -129,7 +129,7 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Symptom: `cross-shard-sequencer 2pc 50pct d500` completed only 348658 of 570396 transfers (11622 ok/s against 20000/s offered), with 221738 `rpc_error`, all-response p50 18.9s and p99 at the 60s histogram ceiling, and drain_seconds 120 (`bench/results/20261224T202720Z.json`). The 75% and 100% points never finished: drain grew past 40 minutes and the runs had to be killed. Sequencer mode at the same settings drained in under 8s.
 - How it was found: Completing the 20k/s cross-shard sweep; the bench driver waited on in-flight requests with no upper bound.
 - Root cause: Under Zipf 1.2 the hottest accounts are locked for at least two delayed round trips (prepare, then commit, each paying the 500us injected delay) per cross-shard transfer, so each hot account serializes at a few hundred transfers per second while the open-loop generator keeps offering 20k/s. Commands queue in the per-account lock queues without bound. Two things made it worse. First, when a client deadline expired, its Prepare stayed parked in the shard's lock queue and later acquired the lock for a transfer nobody would commit. Second, the coordinator's Abort for an account it never locked waited in that same queue behind the hot lock. The harness also had no drain bound, so one saturated point could stall the sweep indefinitely.
-- Fix:
+- Fix: `5b1099b798f9d6370d5ad60a822625abc8db2c65` (coordinator aborts and releases locks once the client context is canceled; shards refuse a Prepare whose context is already canceled, answer Abort/Commit for unprepared transactions without queueing behind the lock, and tombstone an Abort that arrives before its Prepare) and `0d6b867decbb109c3a2c82edca70584856896d99` (loadgen `--max-drain`, default 60s, records the run as `saturated: did not drain` with the in-flight count; the bench driver then stops the sequencer/coordinators and runs the checker against the still-running shards). The overload itself is a capacity limit of 2PC on hot accounts, not removed by this fix; the run now ends in bounded time and reports it.
 - Invariant protected: none (liveness and benchmark validity)
 - What I learned:
-- Status: open
+- Status: resolved
