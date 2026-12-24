@@ -27,6 +27,7 @@ type Server struct {
 	epochs  chan Epoch
 	results chan *pb.EpochResult
 	stop    chan struct{}
+	ops     chan twopcOp
 }
 
 // New wraps an executor command stream. The caller starts exec.Run.
@@ -71,6 +72,9 @@ func (s *Server) submit(ctx context.Context, cmd exec.Command) (exec.Result, err
 func (s *Server) Transfer(ctx context.Context, req *pb.TransferRequest) (*pb.TransferResult, error) {
 	if s.mode == "sequencer" {
 		return nil, status.Error(codes.FailedPrecondition, "sequencer mode applies epochs, not direct transfers")
+	}
+	if s.mode == "2pc" {
+		return s.transfer2PC(ctx, req)
 	}
 	if req == nil {
 		return &pb.TransferResult{Ok: false, Reason: exec.ReasonInvalidAmount}, nil

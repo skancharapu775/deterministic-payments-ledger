@@ -57,6 +57,14 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
+	case "2pc":
+		var err error
+		runtime, err = shard.Start2PC(*shardID, *numShards, *accounts, *balance)
+		if err != nil {
+			log.Fatal(err)
+		}
+		srv = runtime.Server
+		defer runtime.Close()
 	case "sequencer":
 		addrs := splitAddrs(*shardAddrs)
 		var err error
