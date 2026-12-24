@@ -32,6 +32,7 @@ func main() {
 	hotAccounts := flag.Int("hot-accounts", 10, "number of hottest accounts to promote when escrow is not off")
 	accountsPerShard := flag.Int("accounts-per-shard", 1000, "accounts per shard, used to name the hot accounts")
 	escrowSlices := flag.Int("escrow-slices", 0, "slices per hot account; 0 means one per shard")
+	rebalanceEvery := flag.Int("rebalance-every-epochs", sequencer.DefaultRebalanceEveryEpochs, "static-periodic mode: even out hot-account slices every this many epochs")
 	flag.Parse()
 
 	addrs := splitAddrs(*shardAddrs)
@@ -66,6 +67,8 @@ func main() {
 		Escrow:       *escrowMode,
 		HotAccounts:  hot,
 		EscrowSlices: *escrowSlices,
+
+		RebalanceEveryEpochs: *rebalanceEvery,
 	})
 	if err != nil {
 		log.Fatal(err)

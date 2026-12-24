@@ -2,12 +2,15 @@ package sequencer
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/epochlog"
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/escrow"
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/exec"
 	pb "github.com/skancharapu775/deterministic-payments-ledger/internal/proto"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/shard"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/shardmap"
@@ -153,21 +156,7 @@ func TestOnModeRebalancesAndTheLogReplaysToTheSameState(t *testing.T) {
 	}
 
 	// Replay the log on fresh engines.
-	engines := make([]*shard.Engine, shards)
-	for i := range engines {
-		eng, err := shard.NewEngine(i, shards, per, start)
-		if err != nil {
-			t.Fatal(err)
-		}
-		engines[i] = eng
-	}
-	for _, eng := range engines {
-		eng.SendBatch = func(dest int, ds []shard.Decision) {
-			for _, d := range ds {
-				engines[dest].DeliverDecision(d)
-			}
-		}
-	}
+	engines := wiredEngines(t, shards, per, start)
 	for _, ep := range epochs {
 		var wg sync.WaitGroup
 		for _, eng := range engines {
@@ -197,5 +186,113 @@ func TestRebalanceRequestsAreIgnoredOutsideOnMode(t *testing.T) {
 		if len(s.sysOps) != 0 {
 			t.Fatalf("%s queued a rebalance", mode)
 		}
+	}
+}
+
+func wiredEngines(t *testing.T, shards, per int, start int64) []*shard.Engine {
+	t.Helper()
+	engines := make([]*shard.Engine, shards)
+	for i := range engines {
+		eng, err := shard.NewEngine(i, shards, per, start)
+		if err != nil {
+			t.Fatal(err)
+		}
+		engines[i] = eng
+	}
+	for _, eng := range engines {
+		eng.SendBatch = func(dest int, ds []shard.Decision) {
+			for _, d := range ds {
+				engines[dest].DeliverDecision(d)
+			}
+		}
+	}
+	return engines
+}
+
+func applyOn(engines []*shard.Engine, ep shard.Epoch) {
+	var wg sync.WaitGroup
+	for _, eng := range engines {
+		wg.Add(1)
+		go func() { defer wg.Done(); eng.ApplyEpoch(ep) }()
+	}
+	wg.Wait()
+}
+
+func TestEvenOutOpsEqualiseSkewedSlices(t *testing.T) {
+	for _, shards := range []int{2, 3, 4, 5} {
+		const per, start = 8, int64(1000)
+		engines := wiredEngines(t, shards, per, start)
+		hot, _ := shardmap.Hottest(shards, per, 1)
+		groups, _ := shardmap.Accounts(shards, per)
+		tab := escrow.NewTable(shards)
+		tab.Promote(hot[0], shards)
+
+		applyOn(engines, shard.Epoch{Number: 1, Payments: []shard.Payment{{Kind: pb.OpKind_OP_PROMOTE, Account: hot[0], Slices: shards}}})
+		// Skew the slices: every shard but the last is drawn down by a
+		// different amount.
+		var skew []shard.Payment
+		for s := 0; s < shards-1; s++ {
+			skew = append(skew, shard.Payment{Key: fmt.Sprint(s), From: hot[0], To: groups[s][1], Amount: int64(30 * (s + 1))})
+		}
+		applyOn(engines, shard.Epoch{Number: 2, Payments: skew})
+
+		var ops []shard.Payment
+		for _, p := range evenOutOps(tab) {
+			ops = append(ops, shard.EpochFromProto(&pb.Epoch{Payments: []*pb.Payment{p.op}}).Payments[0])
+		}
+		applyOn(engines, shard.Epoch{Number: 3, Payments: ops})
+
+		var sum, lo, hi int64
+		lo = 1 << 62
+		for _, e := range engines {
+			v, _ := exec.SliceBalance(e.State, hot[0])
+			sum += v
+			lo, hi = min(lo, v), max(hi, v)
+		}
+		want := start - int64(30*(shards-1)*shards/2)
+		if sum != want {
+			t.Fatalf("%d shards: slices sum to %d, want %d", shards, sum, want)
+		}
+		if hi-lo > int64(shards) {
+			t.Fatalf("%d shards: slices span %d..%d, not even", shards, lo, hi)
+		}
+	}
+}
+
+func TestStaticPeriodicFiresEveryNthEpoch(t *testing.T) {
+	const shards, per, start = 2, 8, int64(1000)
+	hot, _ := shardmap.Hottest(shards, per, 1)
+	seq, _ := startSeq(t, shards, per, start, Config{Escrow: EscrowStaticPeriodic, HotAccounts: hot, RebalanceEveryEpochs: 5})
+	groups, _ := shardmap.Accounts(shards, per)
+	// Keep epochs closing so the counter passes a few multiples of five.
+	for i := 0; i < 40; i++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_, err := seq.Submit(ctx, &pb.TransferRequest{IdempotencyKey: fmt.Sprint(i), From: groups[0][1], To: groups[1][1], AmountCents: 1})
+		cancel()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	epochs, err := epochlog.ReadAll(seq.cfg.LogPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	for _, ep := range epochs {
+		has := false
+		for _, p := range ep.GetPayments() {
+			if p.GetKind() == pb.OpKind_OP_REBALANCE {
+				has = true
+			}
+		}
+		if has != (ep.GetNumber()%5 == 0) {
+			t.Fatalf("epoch %d: rebalance ops present = %v", ep.GetNumber(), has)
+		}
+		if has {
+			seen++
+		}
+	}
+	if seen == 0 {
+		t.Fatal("no periodic rebalance was logged")
 	}
 }

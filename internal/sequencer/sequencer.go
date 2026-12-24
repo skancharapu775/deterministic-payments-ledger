@@ -51,7 +51,14 @@ type Config struct {
 	// EscrowSlices is the slice count per hot account; zero means one per
 	// shard.
 	EscrowSlices int
+	// RebalanceEveryEpochs is the period of the static-periodic baseline: every
+	// this many epochs each hot account is evened out across its slices. Zero
+	// uses DefaultRebalanceEveryEpochs.
+	RebalanceEveryEpochs int
 }
+
+// DefaultRebalanceEveryEpochs is 200 ms at 5 ms epochs.
+const DefaultRebalanceEveryEpochs = 40
 
 // pending is one operation waiting for an epoch. reply is nil for the
 // sequencer's own operations, which nobody waits on.
@@ -131,6 +138,9 @@ func Start(cfg Config) (*Sequencer, error) {
 	case EscrowOff, EscrowStatic, EscrowStaticPeriodic, EscrowOn:
 	default:
 		return nil, fmt.Errorf("sequencer: unknown escrow mode %q", cfg.Escrow)
+	}
+	if cfg.RebalanceEveryEpochs <= 0 {
+		cfg.RebalanceEveryEpochs = DefaultRebalanceEveryEpochs
 	}
 	if cfg.EscrowSlices <= 0 || cfg.EscrowSlices > cfg.NumShards {
 		cfg.EscrowSlices = cfg.NumShards
@@ -254,6 +264,9 @@ func (s *Sequencer) loop() {
 		s.mu.Lock()
 		sys := s.sysOps
 		s.sysOps = nil
+		if s.cfg.Escrow == EscrowStaticPeriodic && s.next%int64(s.cfg.RebalanceEveryEpochs) == 0 {
+			sys = append(sys, evenOutOps(s.table)...)
+		}
 		s.mu.Unlock()
 		if len(batch) == 0 && len(sys) == 0 {
 			return
@@ -368,6 +381,44 @@ func (s *Sequencer) noteShardBatch(shard int, batch *pb.EpochResult) {
 	if wait.left <= 0 {
 		delete(s.waiting, batch.GetEpoch())
 	}
+}
+
+// evenOutOps returns the operations that make every hot account's slices
+// equal, up to integer rounding. Per account, with home h and slice shards
+// s_1..s_{S-1}:
+//
+//	collect: for each s_i, REBALANCE(donor s_i, recipient h, divisor 1)
+//	spread:  for k = 1..S-1, REBALANCE(donor h, recipient s_k, divisor S-k+1)
+//
+// After collecting, h holds the whole balance T. Giving s_1 a 1/S share of T,
+// then s_2 a 1/(S-1) share of what is left, and so on leaves every slice with
+// about T/S. The operations are ordinary REBALANCEs, so shards need nothing
+// special to apply them.
+func evenOutOps(t *escrow.Table) []pending {
+	var ops []pending
+	add := func(account string, donor, recipient, divisor int) {
+		ops = append(ops, pending{op: &pb.Payment{
+			Kind:      pb.OpKind_OP_REBALANCE,
+			Account:   account,
+			Donor:     int32(donor),
+			Recipient: int32(recipient),
+			Divisor:   int32(divisor),
+		}})
+	}
+	for _, acct := range t.Accounts() {
+		info, _ := t.Escrowed(acct)
+		n := len(info.Shards)
+		if n < 2 {
+			continue
+		}
+		for _, sh := range info.Shards[1:] {
+			add(acct, sh, info.Home, 1)
+		}
+		for k := 1; k < n; k++ {
+			add(acct, info.Home, info.Shards[k], n-k+1)
+		}
+	}
+	return ops
 }
 
 // queueRebalance turns a shard's request into a REBALANCE operation: the
