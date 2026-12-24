@@ -144,6 +144,8 @@ func (s *Server) runEpochs(eng *Engine) {
 						Ok:        r.OK,
 						Reason:    r.Reason,
 						Duplicate: r.Duplicate,
+
+						BalanceCents: r.Balance,
 					})
 				}
 				select {

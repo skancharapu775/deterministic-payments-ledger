@@ -11,6 +11,9 @@ import (
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/epochlog"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/escrow"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/exec"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	pb "github.com/skancharapu775/deterministic-payments-ledger/internal/proto"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/shard"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/shardmap"
@@ -294,5 +297,46 @@ func TestStaticPeriodicFiresEveryNthEpoch(t *testing.T) {
 	}
 	if seen == 0 {
 		t.Fatal("no periodic rebalance was logged")
+	}
+}
+
+func TestReadSumsSlicesAndSeesEarlierOperations(t *testing.T) {
+	const shards, per, start = 3, 8, int64(1000)
+	hot, _ := shardmap.Hottest(shards, per, 1)
+	seq, _ := startSeq(t, shards, per, start, Config{Escrow: EscrowStatic, HotAccounts: hot})
+	groups, _ := shardmap.Accounts(shards, per)
+	read := func(account string) int64 {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		res, err := seq.Read(ctx, &pb.BalanceRequest{Account: account})
+		if err != nil {
+			t.Fatalf("read %s: %v", account, err)
+		}
+		return res.GetBalanceCents()
+	}
+	pay := func(key, from, to string, amt int64) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if res, err := seq.Submit(ctx, &pb.TransferRequest{IdempotencyKey: key, From: from, To: to, AmountCents: amt}); err != nil || !res.GetOk() {
+			t.Fatalf("pay %s = %+v %v", key, res, err)
+		}
+	}
+	if got := read(hot[0]); got != start {
+		t.Fatalf("hot account = %d, want %d: three slices should sum to the whole", got, start)
+	}
+	pay("a", hot[0], groups[1][1], 100)
+	pay("b", groups[2][1], hot[0], 40)
+	if got := read(hot[0]); got != start-100+40 {
+		t.Fatalf("hot account = %d, want %d", got, start-60)
+	}
+	if got := read(groups[1][1]); got != start+100 {
+		t.Fatalf("plain account = %d, want %d", got, start+100)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := seq.Read(ctx, &pb.BalanceRequest{Account: "nobody"}); status.Code(err) != codes.NotFound {
+		t.Fatalf("unknown account err = %v, want NotFound", err)
 	}
 }

@@ -16,6 +16,7 @@ const (
 	ReasonInvalidAmount     = "invalid_amount"
 	ReasonOverflow          = "overflow"
 	ReasonUnknownCommand    = "unknown_command"
+	ReasonUnknownAccount    = "unknown_account"
 	// ReasonSliceInsufficient rejects a debit of an escrowed account whose
 	// chosen slice cannot cover it, even if the account's total could.
 	ReasonSliceInsufficient = "slice_insufficient"

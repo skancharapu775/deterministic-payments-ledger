@@ -7,6 +7,7 @@ import (
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/escrow"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/exec"
 	pb "github.com/skancharapu775/deterministic-payments-ledger/internal/proto"
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/shardmap"
 )
 
 // Payment is one operation inside an epoch. Order inside the epoch is the
@@ -37,6 +38,9 @@ type Epoch struct {
 // Duplicate is true when the payer shard had already applied the payment's
 // idempotency key and returned the stored result.
 type PayResult struct {
+	// Balance is the amount a READ reports: this shard's slice of the
+	// account, or the whole balance of a plain account.
+	Balance   int64
 	Index     int32
 	OK        bool
 	Reason    string
@@ -253,6 +257,10 @@ func (e *Engine) ApplyEpoch(ep Epoch) []PayResult {
 			e.applyPromote(ep.Number, idx, p)
 		case pb.OpKind_OP_REBALANCE:
 			e.applyRebalance(ep.Number, idx, p)
+		case pb.OpKind_OP_READ:
+			if r, ok := e.applyRead(idx, p); ok {
+				out = append(out, r)
+			}
 		default:
 			if r, ok := e.applyTransfer(ep.Number, idx, p); ok {
 				out = append(out, r)
@@ -347,6 +355,28 @@ func (e *Engine) applyRebalance(epoch int64, idx int32, p Payment) {
 		d := e.decisions.wait(epoch, idx)
 		_ = exec.RebalanceGive(e.State, p.Account, d.Amount)
 	}
+}
+
+// applyRead reports this shard's part of an account's balance at this point in
+// the log. An escrowed account is reported by every shard holding a slice and
+// the sequencer adds the parts; a plain account is reported by its home shard.
+// Nothing changes.
+func (e *Engine) applyRead(idx int32, p Payment) (PayResult, bool) {
+	if info, ok := e.Table.Escrowed(p.Account); ok {
+		if !info.HasSlice(e.ShardID) {
+			return PayResult{}, false
+		}
+		bal, _ := exec.SliceBalance(e.State, p.Account)
+		return PayResult{Index: idx, OK: true, Balance: bal}, true
+	}
+	bal, ok := e.State.Balances[p.Account]
+	if ok {
+		return PayResult{Index: idx, OK: true, Balance: bal}, true
+	}
+	if shardmap.ShardOf(p.Account, e.NumShards) == e.ShardID {
+		return PayResult{Index: idx, OK: false, Reason: exec.ReasonUnknownAccount}, true
+	}
+	return PayResult{}, false
 }
 
 // RebalanceRequest asks the sequencer to top up this shard's slice.

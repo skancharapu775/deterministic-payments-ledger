@@ -6,16 +6,20 @@ import (
 	"context"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"sync"
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/epochlog"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/escrow"
 	pb "github.com/skancharapu775/deterministic-payments-ledger/internal/proto"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/rpcdelay"
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/shardmap"
 )
 
 // Escrow modes. Off runs the plain protocol. Every other mode promotes the
@@ -71,6 +75,7 @@ type outcome struct {
 	ok        bool
 	reason    string
 	duplicate bool
+	balance   int64 // READ: the sum of the reported slices
 	// dropped means the payment was applied but its reply is withheld.
 	dropped bool
 }
@@ -78,10 +83,16 @@ type outcome struct {
 // opWait collects the reports for one operation. A transfer expects exactly
 // one, from the shard that executes the debit.
 type opWait struct {
-	reply    chan outcome // nil: nobody is waiting
-	reporter int          // shard whose report counts
-	expect   int
-	got      int
+	reply     chan outcome // nil: nobody is waiting
+	kind      pb.OpKind
+	reporters []int // shards whose report counts, each once
+	seen      []bool
+	expect    int
+	got       int
+	ok        bool
+	reason    string
+	dup       bool
+	sum       int64
 }
 
 type epochWait struct {
@@ -219,19 +230,42 @@ func (s *Sequencer) Submit(ctx context.Context, req *pb.TransferRequest) (*pb.Tr
 	if req == nil {
 		return &pb.TransferResult{Ok: false, Reason: "invalid_amount"}, nil
 	}
-	reply := make(chan outcome, 1)
-	item := pending{reply: reply, op: &pb.Payment{
+	out, err := s.await(ctx, &pb.Payment{
 		IdempotencyKey: req.GetIdempotencyKey(),
 		From:           req.GetFrom(),
 		To:             req.GetTo(),
 		AmountCents:    req.GetAmountCents(),
-	}}
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &pb.TransferResult{Ok: out.ok, Reason: out.reason, Duplicate: out.duplicate}, nil
+}
+
+// Read returns an account's balance as of a READ operation placed in the log.
+// For an escrowed account no single shard knows the balance: every slice shard
+// reports its slice at that log position and the sequencer adds them. The read
+// therefore sees exactly the operations sequenced before it.
+func (s *Sequencer) Read(ctx context.Context, req *pb.BalanceRequest) (*pb.BalanceResult, error) {
+	out, err := s.await(ctx, &pb.Payment{Kind: pb.OpKind_OP_READ, Account: req.GetAccount()})
+	if err != nil {
+		return nil, err
+	}
+	if !out.ok {
+		return nil, status.Errorf(codes.NotFound, "read %q: %s", req.GetAccount(), out.reason)
+	}
+	return &pb.BalanceResult{BalanceCents: out.balance}, nil
+}
+
+// await sequences one operation and waits for its outcome.
+func (s *Sequencer) await(ctx context.Context, op *pb.Payment) (outcome, error) {
+	reply := make(chan outcome, 1)
 	select {
-	case s.inbox <- item:
+	case s.inbox <- pending{op: op, reply: reply}:
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return outcome{}, ctx.Err()
 	case <-s.stop:
-		return nil, fmt.Errorf("sequencer: stopped")
+		return outcome{}, fmt.Errorf("sequencer: stopped")
 	}
 	select {
 	case out := <-reply:
@@ -240,16 +274,16 @@ func (s *Sequencer) Submit(ctx context.Context, req *pb.TransferRequest) (*pb.Tr
 			// only its own deadline.
 			select {
 			case <-ctx.Done():
-				return nil, ctx.Err()
+				return outcome{}, ctx.Err()
 			case <-s.stop:
-				return nil, fmt.Errorf("sequencer: stopped")
+				return outcome{}, fmt.Errorf("sequencer: stopped")
 			}
 		}
-		return &pb.TransferResult{Ok: out.ok, Reason: out.reason, Duplicate: out.duplicate}, nil
+		return out, nil
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return outcome{}, ctx.Err()
 	case <-s.stop:
-		return nil, fmt.Errorf("sequencer: stopped")
+		return outcome{}, fmt.Errorf("sequencer: stopped")
 	}
 }
 
@@ -296,11 +330,14 @@ func (s *Sequencer) closeEpoch(batch []pending) {
 	wait := &epochWait{ops: make([]*opWait, len(batch)), left: s.cfg.NumShards}
 	ep := &pb.Epoch{Number: num}
 	for i, item := range batch {
-		w := &opWait{reply: item.reply}
-		if item.op.GetKind() == pb.OpKind_OP_TRANSFER {
-			w.reporter = ReporterShard(s.table, item.op.GetFrom(), item.op.GetTo())
-			w.expect = 1
+		w := &opWait{reply: item.reply, kind: item.op.GetKind(), ok: true, seen: make([]bool, s.cfg.NumShards)}
+		switch w.kind {
+		case pb.OpKind_OP_TRANSFER:
+			w.reporters = []int{ReporterShard(s.table, item.op.GetFrom(), item.op.GetTo())}
+		case pb.OpKind_OP_READ:
+			w.reporters = readers(s.table, item.op.GetAccount(), s.cfg.NumShards)
 		}
+		w.expect = len(w.reporters)
 		wait.ops[i] = w
 		ep.Payments = append(ep.Payments, item.op)
 	}
@@ -359,19 +396,28 @@ func (s *Sequencer) noteShardBatch(shard int, batch *pb.EpochResult) {
 			continue
 		}
 		w := wait.ops[idx]
-		if w.got >= w.expect || shard != w.reporter {
+		if w.got >= w.expect || shard >= len(w.seen) || w.seen[shard] || !slices.Contains(w.reporters, shard) {
 			continue
 		}
+		w.seen[shard] = true
 		w.got++
-		out := outcome{ok: r.GetOk(), reason: r.GetReason(), duplicate: r.GetDuplicate()}
-		if s.cfg.DropReplyPct > 0 && s.dropRNG.Float64()*100 < s.cfg.DropReplyPct {
+		w.sum += r.GetBalanceCents()
+		w.ok = w.ok && r.GetOk()
+		if !r.GetOk() {
+			w.reason = r.GetReason()
+		}
+		w.dup = r.GetDuplicate()
+		if w.got < w.expect || w.reply == nil {
+			continue
+		}
+		out := outcome{ok: w.ok, reason: w.reason, duplicate: w.dup, balance: w.sum}
+		// Only a transfer has a retry to provoke.
+		if w.kind == pb.OpKind_OP_TRANSFER && s.cfg.DropReplyPct > 0 && s.dropRNG.Float64()*100 < s.cfg.DropReplyPct {
 			out = outcome{dropped: true}
 		}
-		if w.reply != nil {
-			select {
-			case w.reply <- out:
-			default:
-			}
+		select {
+		case w.reply <- out:
+		default:
 		}
 	}
 	for _, rq := range batch.GetRebalanceRequests() {
@@ -452,6 +498,15 @@ func (s *Sequencer) queueRebalance(account string, recipient int) {
 		Recipient: int32(recipient),
 		Divisor:   2,
 	}})
+}
+
+// readers lists the shards that report a READ: every shard holding a slice of
+// an escrowed account, or the home shard of a plain one.
+func readers(t *escrow.Table, account string, numShards int) []int {
+	if info, ok := t.Escrowed(account); ok {
+		return info.Shards
+	}
+	return []int{shardmap.ShardOf(account, numShards)}
 }
 
 // ReporterShard returns the shard whose result answers a payment: the shard
