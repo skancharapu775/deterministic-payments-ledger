@@ -113,3 +113,13 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Invariant protected: I2
 - What I learned:
 - Status: resolved
+
+## BUG-011: retried 2PC Commit returns not_prepared after the first Commit applied
+- Date / milestone: 2026-12-24 / cross-shard-sequencer
+- Symptom: After the BUG-010 coordinator change, `cross-shard-sequencer 2pc 100pct d0` still failed I2: total 39999994909 cents, delta -5091 (`bench/results/20261224T163848Z.json`). Checker retries did not recover.
+- How it was found: Sweep retry of 2PC 100% cross-shard at 20k/s; checker output in `bench/results/20261224T163848Z.checker.json`.
+- Root cause: If Commit applies on the shard but the RPC reply is lost or the coordinator retries, the second Commit finds no prepared record and returns not_prepared. The coordinator then stops without crediting the payee, so the debit is permanent.
+- Fix:
+- Invariant protected: I2
+- What I learned:
+- Status: open

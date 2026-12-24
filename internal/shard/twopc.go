@@ -39,9 +39,10 @@ type prepared struct {
 }
 
 type twopcState struct {
-	state *exec.State
-	locks *exec.Locks
-	preps map[string]prepared // txn -> prepared account on this shard
+	state     *exec.State
+	locks     *exec.Locks
+	preps     map[string]prepared // txn -> prepared account on this shard
+	committed map[string]struct{} // txn ids whose Commit already applied
 }
 
 // Start2PC seeds the shard and runs the lock-aware executor.
@@ -68,9 +69,10 @@ func Start2PC(shardID, numShards, accountsPerShard int, startingBalance int64) (
 
 func run2PC(stop <-chan struct{}, state *exec.State, ops <-chan twopcOp, reads <-chan exec.Command) {
 	ex := &twopcState{
-		state: state,
-		locks: exec.NewLocks(),
-		preps: make(map[string]prepared),
+		state:     state,
+		locks:     exec.NewLocks(),
+		preps:     make(map[string]prepared),
+		committed: make(map[string]struct{}),
 	}
 	for {
 		select {
@@ -162,6 +164,11 @@ func (ex *twopcState) prepare(op twopcOp) exec.Result {
 }
 
 func (ex *twopcState) commit(op twopcOp) exec.Result {
+	if _, done := ex.committed[op.txn]; done {
+		// A retried Commit after the first one applied must succeed.
+		// Otherwise a lost reply leaves a debit without its credit.
+		return exec.Result{OK: true}
+	}
 	prep, ok := ex.preps[op.txn]
 	if !ok || prep.account != op.account {
 		return exec.Result{OK: false, Reason: "not_prepared"}
@@ -173,6 +180,7 @@ func (ex *twopcState) commit(op twopcOp) exec.Result {
 		res = exec.Credit(ex.state, prep.account, prep.amount)
 	}
 	delete(ex.preps, op.txn)
+	ex.committed[op.txn] = struct{}{}
 	ex.release(prep.account, op.txn)
 	return res
 }

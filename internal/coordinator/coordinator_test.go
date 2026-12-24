@@ -67,6 +67,49 @@ func TestCrossShardCommitAndAbort(t *testing.T) {
 	}
 }
 
+func TestCommitRetryIsIdempotent(t *testing.T) {
+	const (
+		shards = 2
+		per    = 4
+		start  = int64(100)
+	)
+	_, clients, stop := start2PCShardsWithClients(t, shards, per, start)
+	defer stop()
+	groups, err := shardmap.Accounts(shards, per)
+	if err != nil {
+		t.Fatal(err)
+	}
+	from, to := groups[0][0], groups[1][0]
+	ctx := context.Background()
+	if _, err := clients[0].Prepare(ctx, &pb.PrepareRequest{TxnId: "txn", Account: from, AmountCents: 7, Debit: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := clients[1].Prepare(ctx, &pb.PrepareRequest{TxnId: "txn", Account: to, AmountCents: 7, Debit: false}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		ack, err := clients[0].Commit(ctx, &pb.TxnAccount{TxnId: "txn", Account: from})
+		if err != nil || !ack.GetOk() {
+			t.Fatalf("payer commit %d = %+v %v", i, ack, err)
+		}
+		ack, err = clients[1].Commit(ctx, &pb.TxnAccount{TxnId: "txn", Account: to})
+		if err != nil || !ack.GetOk() {
+			t.Fatalf("payee commit %d = %+v %v", i, ack, err)
+		}
+	}
+	payer, err := clients[0].Balance(ctx, &pb.BalanceRequest{Account: from})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payee, err := clients[1].Balance(ctx, &pb.BalanceRequest{Account: to})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if payer.GetBalanceCents() != start-7 || payee.GetBalanceCents() != start+7 {
+		t.Fatalf("balances payer=%d payee=%d", payer.GetBalanceCents(), payee.GetBalanceCents())
+	}
+}
+
 func TestCanceledClientStillConservesAfterPrepare(t *testing.T) {
 	const (
 		shards = 2
