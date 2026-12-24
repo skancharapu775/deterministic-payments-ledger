@@ -1,0 +1,78 @@
+{
+  "timestamp": "20261224T211343Z",
+  "label": "smoke max-drain 2pc",
+  "git": {
+    "commit": "5b1099b798f9d6370d5ad60a822625abc8db2c65",
+    "dirty": true
+  },
+  "machine": {
+    "os": "darwin",
+    "arch": "arm64",
+    "cpu_model": "Apple M5",
+    "num_cpu": 10,
+    "go_version": "go1.27.3"
+  },
+  "config": {
+    "num_shards": 4,
+    "accounts_per_shard": 1000,
+    "starting_balance_cents": 10000000,
+    "rate_per_sec": 20000,
+    "duration_sec": 5,
+    "seed": 1,
+    "payer_mode": "zipf",
+    "zipf_s": 1.2,
+    "min_amount_cents": 1,
+    "max_amount_cents": 100,
+    "shard_addrs": [
+      "127.0.0.1:50051",
+      "127.0.0.1:50052",
+      "127.0.0.1:50053",
+      "127.0.0.1:50054"
+    ],
+    "mode": "2pc",
+    "cross_shard_pct": 100,
+    "epoch_ms": 5,
+    "inject_delay": "500µs",
+    "request_timeout": "2m0s",
+    "max_drain": "10s"
+  },
+  "metrics": {
+    "status": "saturated: did not drain",
+    "in_flight": 31819,
+    "throughput_ok_per_sec": 13549.6,
+    "drain_seconds": 10.000155416,
+    "p50_micros": 529407,
+    "p99_micros": 14442495,
+    "p999_micros": 14655487,
+    "ok_p50_micros": 19439,
+    "ok_p99_micros": 12935167,
+    "ok_p999_micros": 13557759,
+    "scheduled": 99567,
+    "completed": 67748,
+    "ok": 67748,
+    "rejections_by_reason": {}
+  },
+  "checker": {
+    "pass": true,
+    "invariants": [
+      {
+        "id": "I1",
+        "pass": true,
+        "detail": "all 4000 balances \u003e= 0"
+      },
+      {
+        "id": "I2",
+        "pass": true,
+        "detail": "total 40000000000 cents"
+      },
+      {
+        "id": "ACCOUNTS",
+        "pass": true,
+        "detail": "4000 accounts"
+      }
+    ],
+    "expected_total_cents": 40000000000,
+    "actual_total_cents": 40000000000,
+    "accounts": 4000
+  }
+}

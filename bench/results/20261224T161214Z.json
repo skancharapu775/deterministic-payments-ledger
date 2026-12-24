@@ -1,0 +1,74 @@
+{
+  "timestamp": "20261224T161214Z",
+  "label": "cross-shard-sequencer 2pc 0pct d0",
+  "git": {
+    "commit": "3fa01bb9bc1a3de8b4f68b7c4ddcc9d772b88183",
+    "dirty": true
+  },
+  "machine": {
+    "os": "darwin",
+    "arch": "arm64",
+    "cpu_model": "Apple M5",
+    "num_cpu": 10,
+    "go_version": "go1.27.3"
+  },
+  "config": {
+    "num_shards": 4,
+    "accounts_per_shard": 1000,
+    "starting_balance_cents": 10000000,
+    "rate_per_sec": 20000,
+    "duration_sec": 30,
+    "seed": 1,
+    "payer_mode": "zipf",
+    "zipf_s": 1.2,
+    "min_amount_cents": 1,
+    "max_amount_cents": 100,
+    "shard_addrs": [
+      "127.0.0.1:50051",
+      "127.0.0.1:50052",
+      "127.0.0.1:50053",
+      "127.0.0.1:50054"
+    ],
+    "mode": "2pc",
+    "cross_shard_pct": 0,
+    "epoch_ms": 5,
+    "inject_delay": "0s"
+  },
+  "metrics": {
+    "throughput_ok_per_sec": 19996.7,
+    "drain_seconds": 0.000205583,
+    "p50_micros": 265,
+    "p99_micros": 1089,
+    "p999_micros": 21167,
+    "ok_p50_micros": 265,
+    "ok_p99_micros": 1089,
+    "ok_p999_micros": 21167,
+    "scheduled": 599901,
+    "completed": 599901,
+    "ok": 599901,
+    "rejections_by_reason": {}
+  },
+  "checker": {
+    "pass": true,
+    "invariants": [
+      {
+        "id": "I1",
+        "pass": true,
+        "detail": "all 4000 balances \u003e= 0"
+      },
+      {
+        "id": "I2",
+        "pass": true,
+        "detail": "total 40000000000 cents"
+      },
+      {
+        "id": "ACCOUNTS",
+        "pass": true,
+        "detail": "4000 accounts"
+      }
+    ],
+    "expected_total_cents": 40000000000,
+    "actual_total_cents": 40000000000,
+    "accounts": 4000
+  }
+}
