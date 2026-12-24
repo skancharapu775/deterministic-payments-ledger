@@ -2,6 +2,9 @@
 //
 //	I1: no balance is below zero.
 //	I2: total cents across shards equals numShards * accountsPerShard * startingBalance.
+//	ACCOUNTS: the dumped account count equals numShards * accountsPerShard,
+//	and no account ID appears on two shards.
+//	I3 (sequencer mode): replaying the epoch log matches the dumped balances.
 package check
 
 import (
@@ -40,15 +43,23 @@ func Evaluate(states []map[string]int64, numShards, accountsPerShard int, starti
 	var actual int64
 	var accounts int
 	var negatives []negative
-	for _, st := range states {
+	seen := make(map[string]int)
+	var duplicates []string
+	for shard, st := range states {
 		for id, bal := range st {
 			accounts++
 			actual += bal
+			if prev, ok := seen[id]; ok {
+				duplicates = append(duplicates, fmt.Sprintf("%s on shards %d and %d", id, prev, shard))
+			} else {
+				seen[id] = shard
+			}
 			if bal < 0 {
 				negatives = append(negatives, negative{id: id, bal: bal})
 			}
 		}
 	}
+	sort.Strings(duplicates)
 	sort.Slice(negatives, func(i, j int) bool {
 		if negatives[i].id != negatives[j].id {
 			return negatives[i].id < negatives[j].id
@@ -76,9 +87,23 @@ func Evaluate(states []map[string]int64, numShards, accountsPerShard int, starti
 		i2.Detail = fmt.Sprintf("total %d cents", actual)
 	}
 
+	wantAccounts := numShards * accountsPerShard
+	acct := Invariant{ID: "ACCOUNTS"}
+	switch {
+	case numShards <= 0 || accountsPerShard <= 0:
+		acct.Detail = fmt.Sprintf("cannot compute expected account count from shards=%d accounts-per-shard=%d", numShards, accountsPerShard)
+	case len(duplicates) > 0:
+		acct.Detail = fmt.Sprintf("%d duplicate account ids: %s", len(duplicates), strings.Join(duplicates, ", "))
+	case accounts != wantAccounts:
+		acct.Detail = fmt.Sprintf("account count %d, expected %d", accounts, wantAccounts)
+	default:
+		acct.Pass = true
+		acct.Detail = fmt.Sprintf("%d accounts", accounts)
+	}
+
 	rep := Report{
-		Pass:               i1.Pass && i2.Pass,
-		Invariants:         []Invariant{i1, i2},
+		Pass:               i1.Pass && i2.Pass && acct.Pass,
+		Invariants:         []Invariant{i1, i2, acct},
 		ExpectedTotalCents: expected,
 		ActualTotalCents:   actual,
 		Accounts:           accounts,

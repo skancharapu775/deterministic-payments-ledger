@@ -45,18 +45,33 @@ type LoadConfig struct {
 	MinAmountCents   int64    `json:"min_amount_cents"`
 	MaxAmountCents   int64    `json:"max_amount_cents"`
 	ShardAddrs       []string `json:"shard_addrs"`
+	Mode             string   `json:"mode,omitempty"`
+	CrossShardPct    int      `json:"cross_shard_pct"`
+	EpochMs          int      `json:"epoch_ms,omitempty"`
+	InjectDelay      string   `json:"inject_delay,omitempty"`
+	RequestTimeout   string   `json:"request_timeout,omitempty"`
+	MaxDrain         string   `json:"max_drain,omitempty"`
 }
 
 // Metrics are load-test outcomes.
 // ThroughputOKPerSec is successful transfers per second within the scheduled
 // duration window (not including drain). DrainSeconds is wall time after the
 // scheduling window until all in-flight requests finished or timed out.
+// P50/P99/P999 are latencies of every response (ok, rejected, rpc_error).
+// OK percentiles cover successful transfers only.
+// Status is "drained", or "saturated: did not drain" when in-flight requests
+// outlasted the max-drain bound; InFlight counts those requests.
 type Metrics struct {
+	Status             string           `json:"status,omitempty"`
+	InFlight           int64            `json:"in_flight"`
 	ThroughputOKPerSec float64          `json:"throughput_ok_per_sec"`
 	DrainSeconds       float64          `json:"drain_seconds"`
 	P50Micros          int64            `json:"p50_micros"`
 	P99Micros          int64            `json:"p99_micros"`
 	P999Micros         int64            `json:"p999_micros"`
+	OKP50Micros        int64            `json:"ok_p50_micros"`
+	OKP99Micros        int64            `json:"ok_p99_micros"`
+	OKP999Micros       int64            `json:"ok_p999_micros"`
 	Scheduled          int64            `json:"scheduled"`
 	Completed          int64            `json:"completed"`
 	OK                 int64            `json:"ok"`
@@ -171,11 +186,17 @@ func AttachChecker(resultPath string, rep check.Report) error {
 	return appendIndex(filepath.Dir(resultPath), r)
 }
 
+var indexHeader = []string{
+	"timestamp", "commit", "label", "shards", "rate", "skew",
+	"throughput", "drain_seconds", "p50_micros", "p99_micros", "p999_micros", "checker",
+	"mode", "cross_shard_pct", "epoch_ms", "inject_delay",
+	"status", "in_flight",
+}
+
 func appendIndex(dir string, r Result) error {
 	path := filepath.Join(dir, IndexFile)
-	needHeader := false
-	if st, err := os.Stat(path); err != nil || st.Size() == 0 {
-		needHeader = true
+	if err := ensureIndexHeader(path); err != nil {
+		return err
 	}
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
@@ -183,12 +204,63 @@ func appendIndex(dir string, r Result) error {
 	}
 	defer f.Close()
 	w := csv.NewWriter(f)
-	if needHeader {
-		_ = w.Write([]string{
-			"timestamp", "commit", "label", "shards", "rate", "skew",
-			"throughput", "drain_seconds", "p50_micros", "p99_micros", "p999_micros", "checker",
-		})
+	_ = w.Write(indexRow(r))
+	w.Flush()
+	return w.Error()
+}
+
+func ensureIndexHeader(path string) error {
+	st, err := os.Stat(path)
+	if err != nil || st.Size() == 0 {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+		if err != nil {
+			return err
+		}
+		w := csv.NewWriter(f)
+		_ = w.Write(indexHeader)
+		w.Flush()
+		cerr := f.Close()
+		if err := w.Error(); err != nil {
+			return err
+		}
+		return cerr
 	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	rows, err := csv.NewReader(f).ReadAll()
+	_ = f.Close()
+	if err != nil {
+		return err
+	}
+	if len(rows) > 0 && len(rows[0]) == len(indexHeader) && rows[0][len(rows[0])-1] == indexHeader[len(indexHeader)-1] {
+		return nil
+	}
+	out, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	w := csv.NewWriter(out)
+	_ = w.Write(indexHeader)
+	for i, row := range rows {
+		if i == 0 {
+			continue
+		}
+		for len(row) < len(indexHeader) {
+			row = append(row, "")
+		}
+		_ = w.Write(row)
+	}
+	w.Flush()
+	cerr := out.Close()
+	if err := w.Error(); err != nil {
+		return err
+	}
+	return cerr
+}
+
+func indexRow(r Result) []string {
 	skew := r.Config.PayerMode
 	if skew == "zipf" {
 		skew = fmt.Sprintf("zipf:%g", r.Config.ZipfS)
@@ -197,7 +269,11 @@ func appendIndex(dir string, r Result) error {
 	if r.Checker != nil && r.Checker.Pass {
 		checker = "PASS"
 	}
-	_ = w.Write([]string{
+	mode := r.Config.Mode
+	if mode == "" {
+		mode = "direct"
+	}
+	return []string{
 		r.Timestamp,
 		r.Git.Commit,
 		r.Label,
@@ -210,7 +286,11 @@ func appendIndex(dir string, r Result) error {
 		fmt.Sprintf("%d", r.Metrics.P99Micros),
 		fmt.Sprintf("%d", r.Metrics.P999Micros),
 		checker,
-	})
-	w.Flush()
-	return w.Error()
+		mode,
+		fmt.Sprintf("%d", r.Config.CrossShardPct),
+		fmt.Sprintf("%d", r.Config.EpochMs),
+		r.Config.InjectDelay,
+		r.Metrics.Status,
+		fmt.Sprintf("%d", r.Metrics.InFlight),
+	}
 }

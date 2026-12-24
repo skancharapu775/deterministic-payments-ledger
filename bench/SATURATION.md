@@ -60,4 +60,10 @@ DURATION=15s RATE=180000 ./bench/investigate_180k.sh
 go tool pprof -http=:0 bench/results/saturation-*/shard0-cpu.pprof
 ```
 
-Artifacts: `bench/results/saturation-20261222T004120Z/`
+Artifacts:
+
+- `bench/results/saturation-20261222T004120Z/`: the run described above (fresh shards).
+- `bench/results/saturation-20261222T004039Z/`: first `investigate_180k.sh` attempt, run without fresh shards; every RPC failed (BUG-002).
+- `bench/results/saturation-150k-baseline-20261222T004314Z/shard0.pprof`: shard-0 profile for the 150k reference above.
+
+`bench/find_ceiling.sh` produced the `day1 sweep <rate>` rows in `index.csv`: it steps the rate up until completions fall below 95% of the scheduled rate.

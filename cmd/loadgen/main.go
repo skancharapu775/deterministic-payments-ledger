@@ -29,6 +29,14 @@ func main() {
 	label := flag.String("label", "", "run label stored in the result JSON")
 	resultsDir := flag.String("results-dir", "", "if set, write bench/results-style JSON here")
 	timestamp := flag.String("timestamp", "", "result filename stamp (default: UTC now)")
+	modeFlag := flag.String("mode", "direct", "direct, sequencer, or 2pc")
+	crossPct := flag.Int("cross-shard-pct", 0, "percent of transfers whose payee is on another shard")
+	sequencerAddr := flag.String("sequencer", "", "sequencer address for --mode=sequencer")
+	coordinators := flag.String("coordinators", "", "comma-separated coordinator addresses for --mode=2pc")
+	injectDelay := flag.Duration("inject-delay", 0, "sleep before each outbound RPC")
+	requestTimeout := flag.Duration("request-timeout", 0, "per-transfer RPC deadline; 0 uses mode default (30s direct, 15m sequencer/2pc)")
+	epochMs := flag.Int("epoch-ms", 5, "sequencer epoch period, recorded in the result config")
+	maxDrain := flag.Duration("max-drain", 60*time.Second, "stop waiting for in-flight requests this long after the load window and mark the run saturated; 0 waits forever")
 	flag.Parse()
 
 	addrs := splitAddrs(*addrsFlag)
@@ -46,6 +54,21 @@ func main() {
 		log.Fatalf("loadgen: --payer must be uniform or zipf, got %q", *payerMode)
 	}
 
+	execMode := strings.ToLower(strings.TrimSpace(*modeFlag))
+	var targets []string
+	switch execMode {
+	case loadgen.ModeSequencer:
+		if strings.TrimSpace(*sequencerAddr) == "" {
+			log.Fatal("loadgen: --sequencer is required for --mode=sequencer")
+		}
+		targets = []string{strings.TrimSpace(*sequencerAddr)}
+	case loadgen.Mode2PC:
+		targets = splitAddrs(*coordinators)
+		if len(targets) == 0 {
+			log.Fatal("loadgen: --coordinators is required for --mode=2pc")
+		}
+	}
+
 	cfg := loadgen.Config{
 		ShardAddrs:       addrs,
 		NumShards:        *numShards,
@@ -57,6 +80,12 @@ func main() {
 		ZipfS:            *zipfS,
 		MinAmountCents:   *minAmt,
 		MaxAmountCents:   *maxAmt,
+		Mode:             execMode,
+		CrossShardPct:    *crossPct,
+		Targets:          targets,
+		InjectDelay:      *injectDelay,
+		RequestTimeout:   *requestTimeout,
+		MaxDrain:         *maxDrain,
 	}
 	st, err := loadgen.Run(context.Background(), cfg)
 	if err != nil {
@@ -67,6 +96,10 @@ func main() {
 	ts := *timestamp
 	if ts == "" {
 		ts = runrec.NewTimestamp()
+	}
+	status := "drained"
+	if st.Saturated {
+		status = loadgen.StatusSaturated
 	}
 	if *resultsDir != "" {
 		result := runrec.Result{
@@ -86,13 +119,24 @@ func main() {
 				MinAmountCents:   *minAmt,
 				MaxAmountCents:   *maxAmt,
 				ShardAddrs:       addrs,
+				Mode:             execMode,
+				CrossShardPct:    *crossPct,
+				EpochMs:          *epochMs,
+				InjectDelay:      injectDelay.String(),
+				RequestTimeout:   loadgen.RequestDeadline(cfg).String(),
+				MaxDrain:         maxDrain.String(),
 			},
 			Metrics: runrec.Metrics{
+				Status:             status,
+				InFlight:           st.InFlight,
 				ThroughputOKPerSec: st.ThroughputOKPerSec,
 				DrainSeconds:       st.DrainSeconds,
 				P50Micros:          st.P50Micros,
 				P99Micros:          st.P99Micros,
 				P999Micros:         st.P999Micros,
+				OKP50Micros:        st.OKP50Micros,
+				OKP99Micros:        st.OKP99Micros,
+				OKP999Micros:       st.OKP999Micros,
 				Scheduled:          st.Scheduled,
 				Completed:          st.Completed,
 				OK:                 st.OK,

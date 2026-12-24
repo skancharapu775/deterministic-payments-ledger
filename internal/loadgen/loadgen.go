@@ -14,6 +14,7 @@ import (
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
 
 	pb "github.com/skancharapu775/deterministic-payments-ledger/internal/proto"
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/rpcdelay"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/shardmap"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -22,6 +23,13 @@ import (
 const (
 	PayerUniform = "uniform"
 	PayerZipf    = "zipf"
+
+	// StatusSaturated marks a run whose in-flight requests outlasted MaxDrain.
+	StatusSaturated = "saturated: did not drain"
+
+	ModeDirect    = "direct"
+	ModeSequencer = "sequencer"
+	Mode2PC       = "2pc"
 )
 
 // Config controls one open-loop run.
@@ -36,18 +44,39 @@ type Config struct {
 	ZipfS            float64
 	MinAmountCents   int64
 	MaxAmountCents   int64
+	Mode             string
+	CrossShardPct    int
+	// Targets are sequencer or coordinator addresses. Direct mode ignores them
+	// and sends each transfer to the payer's shard.
+	Targets        []string
+	InjectDelay    time.Duration
+	RequestTimeout time.Duration
+	// MaxDrain bounds the wait for in-flight requests after the scheduling
+	// window. Zero waits until every request finishes.
+	MaxDrain time.Duration
 }
 
 // Stats summarizes a completed run.
+// P50/P99/P999 cover every response: ok, rejected, and rpc_error. If the
+// run did not drain, each request still in flight at the cutoff is also
+// counted, at its age at the cutoff, which is a lower bound on its latency.
+// OKP50/OKP99/OKP999 cover successful transfers only.
 type Stats struct {
 	Scheduled          int64
 	Completed          int64
 	OK                 int64
 	ThroughputOKPerSec float64
 	DrainSeconds       float64
+	// Saturated is true when in-flight requests did not finish within
+	// MaxDrain. InFlight is how many were still outstanding at the cutoff.
+	Saturated          bool
+	InFlight           int64
 	P50Micros          int64
 	P99Micros          int64
 	P999Micros         int64
+	OKP50Micros        int64
+	OKP99Micros        int64
+	OKP999Micros       int64
 	RejectionsByReason map[string]int64
 }
 
@@ -55,10 +84,14 @@ type Stats struct {
 // clock regardless of in-flight replies. Latency is measured from each
 // request's scheduled time, not its actual send time.
 func Run(ctx context.Context, cfg Config) (Stats, error) {
+	if cfg.Mode == "" {
+		cfg.Mode = ModeDirect
+	}
 	if err := validate(cfg); err != nil {
 		return Stats{}, err
 	}
-	clients, cleanup, err := dialAll(cfg.ShardAddrs)
+	reqTimeout := RequestDeadline(cfg)
+	send, cleanup, err := dialTargets(cfg)
 	if err != nil {
 		return Stats{}, err
 	}
@@ -73,7 +106,12 @@ func Run(ctx context.Context, cfg Config) (Stats, error) {
 		return Stats{}, err
 	}
 
-	hist := hdr.New(1, 60_000_000, 3)
+	histAll := hdr.New(1, 60_000_000, 3)
+	histOK := hdr.New(1, 60_000_000, 3)
+	// histMu guards both histograms, the in-flight set, and cutoff.
+	var histMu sync.Mutex
+	inflight := make(map[uint64]time.Time)
+	cutoff := false
 	var scheduled, completed, okCount atomic.Int64
 	rej := make(map[string]int64)
 	var rejMu sync.Mutex
@@ -81,6 +119,10 @@ func Run(ctx context.Context, cfg Config) (Stats, error) {
 
 	runCtx, cancel := context.WithTimeout(ctx, cfg.Duration)
 	defer cancel()
+	// Canceling abandon tells servers the client gave up on every request
+	// still in flight when the drain bound expires.
+	abandon, abandonAll := context.WithCancel(context.Background())
+	defer abandonAll()
 
 	var wg sync.WaitGroup
 
@@ -102,7 +144,7 @@ func Run(ctx context.Context, cfg Config) (Stats, error) {
 		case <-timer.C:
 		}
 		scheduled.Add(1)
-		from, to, shardID, err := plan.pick(rng)
+		from, to, shardID, err := plan.pick(rng, cfg.CrossShardPct)
 		if err != nil {
 			rejMu.Lock()
 			rej["pick_error"]++
@@ -111,26 +153,45 @@ func Run(ctx context.Context, cfg Config) (Stats, error) {
 			continue
 		}
 		amount := pickAmount(rng, cfg.MinAmountCents, cfg.MaxAmountCents)
-		idem := fmt.Sprintf("%d-%d", cfg.Seed, seq.Add(1))
+		id := seq.Add(1)
+		idem := fmt.Sprintf("%d-%d", cfg.Seed, id)
 		scheduledAt := scheduleAt
-		client := clients[shardID]
+		target := send(shardID)
 
+		histMu.Lock()
+		inflight[id] = scheduledAt
+		histMu.Unlock()
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			reqCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			reqCtx, cancel := context.WithTimeout(abandon, reqTimeout)
 			defer cancel()
-			res, err := client.Transfer(reqCtx, &pb.TransferRequest{
+			res, err := target(reqCtx, &pb.TransferRequest{
 				IdempotencyKey: idem,
 				From:           from,
 				To:             to,
 				AmountCents:    amount,
 			})
-			completed.Add(1)
 			latMicros := time.Since(scheduledAt).Microseconds()
 			if latMicros < 1 {
 				latMicros = 1
 			}
+			// Every response is a latency sample, including rejections and
+			// transport errors. Coordinated omission is already handled by
+			// measuring from the scheduled send time.
+			histMu.Lock()
+			if cutoff {
+				// Already counted as in flight at the drain cutoff.
+				histMu.Unlock()
+				return
+			}
+			delete(inflight, id)
+			completed.Add(1)
+			recordLatency(histAll, latMicros)
+			if err == nil && res.Ok {
+				recordLatency(histOK, latMicros)
+			}
+			histMu.Unlock()
 			if err != nil {
 				rejMu.Lock()
 				rej["rpc_error"]++
@@ -139,7 +200,6 @@ func Run(ctx context.Context, cfg Config) (Stats, error) {
 			}
 			if res.Ok {
 				okCount.Add(1)
-				_ = hist.RecordValue(latMicros)
 				return
 			}
 			reason := res.Reason
@@ -154,24 +214,80 @@ func Run(ctx context.Context, cfg Config) (Stats, error) {
 
 waitInflight:
 	scheduleEnd := time.Now()
-	wg.Wait()
-	drainSec := time.Since(scheduleEnd).Seconds()
+	drained := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(drained)
+	}()
+	var bound <-chan time.Time
+	if cfg.MaxDrain > 0 {
+		t := time.NewTimer(cfg.MaxDrain)
+		defer t.Stop()
+		bound = t.C
+	}
+	saturated := false
+	select {
+	case <-drained:
+	case <-bound:
+		saturated = true
+	}
+
+	histMu.Lock()
+	cutoff = true
+	now := time.Now()
+	inFlight := int64(len(inflight))
+	for _, at := range inflight {
+		recordLatency(histAll, max(now.Sub(at).Microseconds(), 1))
+	}
+	histMu.Unlock()
+	drainSec := now.Sub(scheduleEnd).Seconds()
+	if saturated {
+		abandonAll()
+	}
+
 	windowSec := cfg.Duration.Seconds()
 	if windowSec <= 0 {
 		windowSec = 1
 	}
+	rejMu.Lock()
+	rejCopy := make(map[string]int64, len(rej))
+	for k, v := range rej {
+		rejCopy[k] = v
+	}
+	rejMu.Unlock()
 	st := Stats{
 		Scheduled:          scheduled.Load(),
 		Completed:          completed.Load(),
 		OK:                 okCount.Load(),
 		ThroughputOKPerSec: float64(okCount.Load()) / windowSec,
 		DrainSeconds:       drainSec,
-		P50Micros:          hist.ValueAtPercentile(50),
-		P99Micros:          hist.ValueAtPercentile(99),
-		P999Micros:         hist.ValueAtPercentile(99.9),
-		RejectionsByReason: rej,
+		Saturated:          saturated,
+		InFlight:           inFlight,
+		P50Micros:          percentile(histAll, &histMu, 50),
+		P99Micros:          percentile(histAll, &histMu, 99),
+		P999Micros:         percentile(histAll, &histMu, 99.9),
+		OKP50Micros:        percentile(histOK, &histMu, 50),
+		OKP99Micros:        percentile(histOK, &histMu, 99),
+		OKP999Micros:       percentile(histOK, &histMu, 99.9),
+		RejectionsByReason: rejCopy,
 	}
 	return st, nil
+}
+
+func percentile(hist *hdr.Histogram, mu *sync.Mutex, p float64) int64 {
+	mu.Lock()
+	defer mu.Unlock()
+	if hist.TotalCount() == 0 {
+		return 0
+	}
+	return hist.ValueAtPercentile(p)
+}
+
+func recordLatency(hist *hdr.Histogram, micros int64) {
+	if micros > 60_000_000 {
+		micros = 60_000_000
+	}
+	_ = hist.RecordValue(micros)
 }
 
 func validate(cfg Config) error {
@@ -193,6 +309,24 @@ func validate(cfg Config) error {
 	if cfg.MinAmountCents <= 0 || cfg.MaxAmountCents < cfg.MinAmountCents {
 		return fmt.Errorf("loadgen: invalid amount range")
 	}
+	if cfg.Mode == "" {
+		cfg.Mode = ModeDirect
+	}
+	switch cfg.Mode {
+	case ModeDirect:
+	case ModeSequencer, Mode2PC:
+		if len(cfg.Targets) == 0 {
+			return fmt.Errorf("loadgen: mode %s requires target addresses", cfg.Mode)
+		}
+	default:
+		return fmt.Errorf("loadgen: mode %q", cfg.Mode)
+	}
+	if cfg.CrossShardPct < 0 || cfg.CrossShardPct > 100 {
+		return fmt.Errorf("loadgen: cross-shard-pct must be 0-100")
+	}
+	if cfg.CrossShardPct > 0 && cfg.NumShards < 2 {
+		return fmt.Errorf("loadgen: cross-shard transfers need at least 2 shards")
+	}
 	switch cfg.PayerMode {
 	case PayerUniform:
 	case PayerZipf:
@@ -203,6 +337,27 @@ func validate(cfg Config) error {
 		return fmt.Errorf("loadgen: payer mode %q", cfg.PayerMode)
 	}
 	return nil
+}
+
+// RequestDeadline is the per-transfer RPC timeout when RequestTimeout is zero.
+func RequestDeadline(cfg Config) time.Duration {
+	if cfg.RequestTimeout > 0 {
+		return cfg.RequestTimeout
+	}
+	switch cfg.Mode {
+	case ModeSequencer:
+		// Submit stays open until the payer shard reports; backlog can run
+		// many minutes past the scheduling window under open-loop load.
+		return 15 * time.Minute
+	case Mode2PC:
+		// Cross-shard 2PC cannot complete 600k transfers at 20k/s within
+		// 30s, but a multi-minute deadline would pin one goroutine per
+		// scheduled transfer. Two minutes is enough for saturated runs to
+		// drain without rpc_error storms.
+		return 2 * time.Minute
+	default:
+		return 30 * time.Second
+	}
 }
 
 func exponentialInterarrival(rng *rand.Rand, rate float64) time.Duration {
@@ -219,11 +374,70 @@ func pickAmount(rng *rand.Rand, minC, maxC int64) int64 {
 	return minC + rng.Int64N(span)
 }
 
-func dialAll(addrs []string) ([]pb.LedgerClient, func(), error) {
+type transferFunc func(context.Context, *pb.TransferRequest) (*pb.TransferResult, error)
+
+func dialTargets(cfg Config) (func(shardID int) transferFunc, func(), error) {
+	mode := cfg.Mode
+	if mode == "" {
+		mode = ModeDirect
+	}
+	switch mode {
+	case ModeDirect:
+		clients, cleanup, err := dialLedger(cfg.ShardAddrs, cfg.InjectDelay)
+		if err != nil {
+			return nil, nil, err
+		}
+		return func(shardID int) transferFunc {
+			c := clients[shardID]
+			return func(ctx context.Context, req *pb.TransferRequest) (*pb.TransferResult, error) {
+				return c.Transfer(ctx, req)
+			}
+		}, cleanup, nil
+	case ModeSequencer:
+		conn, err := grpc.NewClient(cfg.Targets[0], dialOpts(cfg.InjectDelay)...)
+		if err != nil {
+			return nil, nil, err
+		}
+		client := pb.NewSequencerClient(conn)
+		return func(int) transferFunc {
+			return func(ctx context.Context, req *pb.TransferRequest) (*pb.TransferResult, error) {
+				return client.Submit(ctx, req)
+			}
+		}, func() { _ = conn.Close() }, nil
+	case Mode2PC:
+		clients := make([]pb.CoordinatorClient, len(cfg.Targets))
+		conns := make([]*grpc.ClientConn, len(cfg.Targets))
+		for i, addr := range cfg.Targets {
+			conn, err := grpc.NewClient(addr, dialOpts(cfg.InjectDelay)...)
+			if err != nil {
+				closeConns(conns[:i])
+				return nil, nil, err
+			}
+			conns[i] = conn
+			clients[i] = pb.NewCoordinatorClient(conn)
+		}
+		var next atomic.Uint64
+		return func(int) transferFunc {
+			c := clients[int(next.Add(1)-1)%len(clients)]
+			return func(ctx context.Context, req *pb.TransferRequest) (*pb.TransferResult, error) {
+				return c.Transfer(ctx, req)
+			}
+		}, func() { closeConns(conns) }, nil
+	default:
+		return nil, nil, fmt.Errorf("loadgen: mode %q", mode)
+	}
+}
+
+func dialOpts(delay time.Duration) []grpc.DialOption {
+	opts := []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
+	return append(opts, rpcdelay.DialOptions(delay)...)
+}
+
+func dialLedger(addrs []string, delay time.Duration) ([]pb.LedgerClient, func(), error) {
 	out := make([]pb.LedgerClient, len(addrs))
 	conns := make([]*grpc.ClientConn, len(addrs))
 	for i, addr := range addrs {
-		conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		conn, err := grpc.NewClient(addr, dialOpts(delay)...)
 		if err != nil {
 			closeConns(conns[:i])
 			return nil, nil, fmt.Errorf("shard %d %s: %w", i, addr, err)
@@ -281,13 +495,24 @@ func newPayerPlan(groups [][]string, cfg Config) (*payerPlan, error) {
 	return p, nil
 }
 
-func (p *payerPlan) pick(rng *rand.Rand) (from, to string, shardID int, err error) {
+func (p *payerPlan) pick(rng *rand.Rand, crossPct int) (from, to string, shardID int, err error) {
 	if p.zipf != nil {
 		from = p.flat[p.zipf.Uint64()]
 	} else {
 		from = p.flat[rng.IntN(len(p.flat))]
 	}
 	shardID = p.shardOf[from]
+	if crossPct > 0 && rng.IntN(100) < crossPct {
+		other := rng.IntN(len(p.byShardAccounts) - 1)
+		if other >= shardID {
+			other++
+		}
+		peers := p.byShardAccounts[other]
+		if len(peers) == 0 {
+			return "", "", 0, fmt.Errorf("shard %d has no accounts", other)
+		}
+		return from, peers[rng.IntN(len(peers))], shardID, nil
+	}
 	accts := p.byShardAccounts[shardID]
 	if len(accts) < 2 {
 		return "", "", 0, fmt.Errorf("shard %d has <2 accounts", shardID)
@@ -312,8 +537,13 @@ func FormatStats(st Stats, duration time.Duration) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "duration=%s scheduled=%d completed=%d ok=%d throughput_ok_per_sec=%.2f drain_seconds=%.2f\n",
 		duration, st.Scheduled, st.Completed, st.OK, st.ThroughputOKPerSec, st.DrainSeconds)
-	fmt.Fprintf(&b, "latency_ok_micros p50=%d p99=%d p99.9=%d\n",
+	if st.Saturated {
+		fmt.Fprintf(&b, "%s: %d requests still in flight at the drain cutoff\n", StatusSaturated, st.InFlight)
+	}
+	fmt.Fprintf(&b, "latency_all_micros p50=%d p99=%d p99.9=%d\n",
 		st.P50Micros, st.P99Micros, st.P999Micros)
+	fmt.Fprintf(&b, "latency_ok_micros p50=%d p99=%d p99.9=%d\n",
+		st.OKP50Micros, st.OKP99Micros, st.OKP999Micros)
 	fmt.Fprint(&b, "rejections:")
 	if len(st.RejectionsByReason) == 0 {
 		fmt.Fprint(&b, " none\n")

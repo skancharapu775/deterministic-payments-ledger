@@ -52,7 +52,7 @@ func TestPayerPlanSameShardPayee(t *testing.T) {
 	}
 	rng := rand.New(rand.NewPCG(9, 9))
 	for i := 0; i < 200; i++ {
-		from, to, shardID, err := plan.pick(rng)
+		from, to, shardID, err := plan.pick(rng, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -61,6 +61,67 @@ func TestPayerPlanSameShardPayee(t *testing.T) {
 		}
 		if plan.shardOf[from] != shardID || plan.shardOf[to] != shardID {
 			t.Fatalf("cross-shard pick %s -> %s shard %d", from, to, shardID)
+		}
+	}
+}
+
+func TestRejectedResponsesAreInAllLatencyHistogram(t *testing.T) {
+	const (
+		shards = 1
+		per    = 8
+		start  = int64(1)
+	)
+	addrs, stop := startTestShards(t, shards, per, start)
+	defer stop()
+
+	st, err := Run(context.Background(), Config{
+		ShardAddrs:       addrs,
+		NumShards:        shards,
+		AccountsPerShard: per,
+		Rate:             200,
+		Duration:         150 * time.Millisecond,
+		Seed:             3,
+		PayerMode:        PayerUniform,
+		MinAmountCents:   50,
+		MaxAmountCents:   50,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.OK != 0 {
+		t.Fatalf("ok=%d, want every transfer rejected", st.OK)
+	}
+	if st.RejectionsByReason["insufficient_funds"] == 0 {
+		t.Fatalf("rejections = %v", st.RejectionsByReason)
+	}
+	if st.P50Micros <= 0 || st.P99Micros <= 0 {
+		t.Fatalf("all-response latency missing: p50=%d p99=%d", st.P50Micros, st.P99Micros)
+	}
+	if st.OKP50Micros != 0 {
+		t.Fatalf("ok-only p50=%d, want 0 when nothing succeeded", st.OKP50Micros)
+	}
+}
+
+func TestPickCrossShardPayee(t *testing.T) {
+	groups, err := shardmap.Accounts(4, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := newPayerPlan(groups, Config{NumShards: 4, AccountsPerShard: 20, PayerMode: PayerUniform, Seed: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rng := rand.New(rand.NewPCG(4, 5))
+	for i := 0; i < 100; i++ {
+		from, to, shardID, err := plan.pick(rng, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if plan.shardOf[from] != shardID {
+			t.Fatalf("payer shard %d != %d", plan.shardOf[from], shardID)
+		}
+		if plan.shardOf[to] == shardID {
+			t.Fatalf("expected cross-shard payee, got %s -> %s", from, to)
 		}
 	}
 }

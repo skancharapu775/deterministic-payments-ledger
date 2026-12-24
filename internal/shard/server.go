@@ -19,11 +19,19 @@ type Server struct {
 	pb.UnimplementedLedgerServer
 	// ingress is the executor's command stream. Handlers are the only
 	// producer today. A sequencer would submit here instead.
-	ingress chan<- exec.Command
+	ingress chan exec.Command
+
+	// Sequencer mode. Direct mode leaves these nil.
+	mode    string
+	engine  *Engine
+	epochs  chan Epoch
+	results chan *pb.EpochResult
+	stop    chan struct{}
+	ops     chan twopcOp
 }
 
 // New wraps an executor command stream. The caller starts exec.Run.
-func New(ingress chan<- exec.Command) *Server {
+func New(ingress chan exec.Command) *Server {
 	return &Server{ingress: ingress}
 }
 
@@ -62,6 +70,12 @@ func (s *Server) submit(ctx context.Context, cmd exec.Command) (exec.Result, err
 // Transfer applies one same-shard payment. Cross-shard pairs are rejected
 // with reason wrong_shard. The idempotency key is forwarded and not checked.
 func (s *Server) Transfer(ctx context.Context, req *pb.TransferRequest) (*pb.TransferResult, error) {
+	if s.mode == "sequencer" {
+		return nil, status.Error(codes.FailedPrecondition, "sequencer mode applies epochs, not direct transfers")
+	}
+	if s.mode == "2pc" {
+		return s.transfer2PC(ctx, req)
+	}
 	if req == nil {
 		return &pb.TransferResult{Ok: false, Reason: exec.ReasonInvalidAmount}, nil
 	}

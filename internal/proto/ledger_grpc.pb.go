@@ -19,9 +19,14 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	Ledger_Transfer_FullMethodName  = "/ledger.v1.Ledger/Transfer"
-	Ledger_Balance_FullMethodName   = "/ledger.v1.Ledger/Balance"
-	Ledger_DumpState_FullMethodName = "/ledger.v1.Ledger/DumpState"
+	Ledger_Transfer_FullMethodName       = "/ledger.v1.Ledger/Transfer"
+	Ledger_Balance_FullMethodName        = "/ledger.v1.Ledger/Balance"
+	Ledger_DumpState_FullMethodName      = "/ledger.v1.Ledger/DumpState"
+	Ledger_EpochStream_FullMethodName    = "/ledger.v1.Ledger/EpochStream"
+	Ledger_ExchangeChecks_FullMethodName = "/ledger.v1.Ledger/ExchangeChecks"
+	Ledger_Prepare_FullMethodName        = "/ledger.v1.Ledger/Prepare"
+	Ledger_Commit_FullMethodName         = "/ledger.v1.Ledger/Commit"
+	Ledger_Abort_FullMethodName          = "/ledger.v1.Ledger/Abort"
 )
 
 // LedgerClient is the client API for Ledger service.
@@ -29,12 +34,24 @@ const (
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
 // Ledger is the per-shard payments API.
-// Day 1 accepts same-shard transfers only. idempotency_key is part of the
-// request so a later milestone can dedupe, but servers do not check it yet.
+// Direct mode accepts same-shard Transfer only. Sequencer mode applies
+// epochs from EpochStream and exchanges cross-shard decisions with
+// ExchangeChecks. 2PC mode uses Prepare, Commit, and Abort for cross-shard
+// transfers, and Transfer for same-shard transfers.
+// idempotency_key is carried for a later milestone and is not checked yet.
 type LedgerClient interface {
 	Transfer(ctx context.Context, in *TransferRequest, opts ...grpc.CallOption) (*TransferResult, error)
 	Balance(ctx context.Context, in *BalanceRequest, opts ...grpc.CallOption) (*BalanceResult, error)
 	DumpState(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*State, error)
+	// EpochStream is the long-lived sequencer-to-shard stream. The sequencer
+	// sends epochs; the shard replies with one result batch per epoch.
+	EpochStream(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[Epoch, EpochResult], error)
+	// ExchangeChecks delivers a batch of cross-shard decisions from the payer
+	// shard to one payee shard.
+	ExchangeChecks(ctx context.Context, in *DecisionBatch, opts ...grpc.CallOption) (*Empty, error)
+	Prepare(ctx context.Context, in *PrepareRequest, opts ...grpc.CallOption) (*PrepareResult, error)
+	Commit(ctx context.Context, in *TxnAccount, opts ...grpc.CallOption) (*TxnAck, error)
+	Abort(ctx context.Context, in *TxnAccount, opts ...grpc.CallOption) (*TxnAck, error)
 }
 
 type ledgerClient struct {
@@ -75,17 +92,82 @@ func (c *ledgerClient) DumpState(ctx context.Context, in *Empty, opts ...grpc.Ca
 	return out, nil
 }
 
+func (c *ledgerClient) EpochStream(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[Epoch, EpochResult], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &Ledger_ServiceDesc.Streams[0], Ledger_EpochStream_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[Epoch, EpochResult]{ClientStream: stream}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type Ledger_EpochStreamClient = grpc.BidiStreamingClient[Epoch, EpochResult]
+
+func (c *ledgerClient) ExchangeChecks(ctx context.Context, in *DecisionBatch, opts ...grpc.CallOption) (*Empty, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(Empty)
+	err := c.cc.Invoke(ctx, Ledger_ExchangeChecks_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *ledgerClient) Prepare(ctx context.Context, in *PrepareRequest, opts ...grpc.CallOption) (*PrepareResult, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PrepareResult)
+	err := c.cc.Invoke(ctx, Ledger_Prepare_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *ledgerClient) Commit(ctx context.Context, in *TxnAccount, opts ...grpc.CallOption) (*TxnAck, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TxnAck)
+	err := c.cc.Invoke(ctx, Ledger_Commit_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *ledgerClient) Abort(ctx context.Context, in *TxnAccount, opts ...grpc.CallOption) (*TxnAck, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TxnAck)
+	err := c.cc.Invoke(ctx, Ledger_Abort_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // LedgerServer is the server API for Ledger service.
 // All implementations must embed UnimplementedLedgerServer
 // for forward compatibility.
 //
 // Ledger is the per-shard payments API.
-// Day 1 accepts same-shard transfers only. idempotency_key is part of the
-// request so a later milestone can dedupe, but servers do not check it yet.
+// Direct mode accepts same-shard Transfer only. Sequencer mode applies
+// epochs from EpochStream and exchanges cross-shard decisions with
+// ExchangeChecks. 2PC mode uses Prepare, Commit, and Abort for cross-shard
+// transfers, and Transfer for same-shard transfers.
+// idempotency_key is carried for a later milestone and is not checked yet.
 type LedgerServer interface {
 	Transfer(context.Context, *TransferRequest) (*TransferResult, error)
 	Balance(context.Context, *BalanceRequest) (*BalanceResult, error)
 	DumpState(context.Context, *Empty) (*State, error)
+	// EpochStream is the long-lived sequencer-to-shard stream. The sequencer
+	// sends epochs; the shard replies with one result batch per epoch.
+	EpochStream(grpc.BidiStreamingServer[Epoch, EpochResult]) error
+	// ExchangeChecks delivers a batch of cross-shard decisions from the payer
+	// shard to one payee shard.
+	ExchangeChecks(context.Context, *DecisionBatch) (*Empty, error)
+	Prepare(context.Context, *PrepareRequest) (*PrepareResult, error)
+	Commit(context.Context, *TxnAccount) (*TxnAck, error)
+	Abort(context.Context, *TxnAccount) (*TxnAck, error)
 	mustEmbedUnimplementedLedgerServer()
 }
 
@@ -104,6 +186,21 @@ func (UnimplementedLedgerServer) Balance(context.Context, *BalanceRequest) (*Bal
 }
 func (UnimplementedLedgerServer) DumpState(context.Context, *Empty) (*State, error) {
 	return nil, status.Error(codes.Unimplemented, "method DumpState not implemented")
+}
+func (UnimplementedLedgerServer) EpochStream(grpc.BidiStreamingServer[Epoch, EpochResult]) error {
+	return status.Error(codes.Unimplemented, "method EpochStream not implemented")
+}
+func (UnimplementedLedgerServer) ExchangeChecks(context.Context, *DecisionBatch) (*Empty, error) {
+	return nil, status.Error(codes.Unimplemented, "method ExchangeChecks not implemented")
+}
+func (UnimplementedLedgerServer) Prepare(context.Context, *PrepareRequest) (*PrepareResult, error) {
+	return nil, status.Error(codes.Unimplemented, "method Prepare not implemented")
+}
+func (UnimplementedLedgerServer) Commit(context.Context, *TxnAccount) (*TxnAck, error) {
+	return nil, status.Error(codes.Unimplemented, "method Commit not implemented")
+}
+func (UnimplementedLedgerServer) Abort(context.Context, *TxnAccount) (*TxnAck, error) {
+	return nil, status.Error(codes.Unimplemented, "method Abort not implemented")
 }
 func (UnimplementedLedgerServer) mustEmbedUnimplementedLedgerServer() {}
 func (UnimplementedLedgerServer) testEmbeddedByValue()                {}
@@ -180,6 +277,85 @@ func _Ledger_DumpState_Handler(srv interface{}, ctx context.Context, dec func(in
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Ledger_EpochStream_Handler(srv interface{}, stream grpc.ServerStream) error {
+	return srv.(LedgerServer).EpochStream(&grpc.GenericServerStream[Epoch, EpochResult]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type Ledger_EpochStreamServer = grpc.BidiStreamingServer[Epoch, EpochResult]
+
+func _Ledger_ExchangeChecks_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DecisionBatch)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(LedgerServer).ExchangeChecks(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Ledger_ExchangeChecks_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(LedgerServer).ExchangeChecks(ctx, req.(*DecisionBatch))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Ledger_Prepare_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PrepareRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(LedgerServer).Prepare(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Ledger_Prepare_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(LedgerServer).Prepare(ctx, req.(*PrepareRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Ledger_Commit_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(TxnAccount)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(LedgerServer).Commit(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Ledger_Commit_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(LedgerServer).Commit(ctx, req.(*TxnAccount))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Ledger_Abort_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(TxnAccount)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(LedgerServer).Abort(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Ledger_Abort_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(LedgerServer).Abort(ctx, req.(*TxnAccount))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // Ledger_ServiceDesc is the grpc.ServiceDesc for Ledger service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -198,6 +374,243 @@ var Ledger_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "DumpState",
 			Handler:    _Ledger_DumpState_Handler,
+		},
+		{
+			MethodName: "ExchangeChecks",
+			Handler:    _Ledger_ExchangeChecks_Handler,
+		},
+		{
+			MethodName: "Prepare",
+			Handler:    _Ledger_Prepare_Handler,
+		},
+		{
+			MethodName: "Commit",
+			Handler:    _Ledger_Commit_Handler,
+		},
+		{
+			MethodName: "Abort",
+			Handler:    _Ledger_Abort_Handler,
+		},
+	},
+	Streams: []grpc.StreamDesc{
+		{
+			StreamName:    "EpochStream",
+			Handler:       _Ledger_EpochStream_Handler,
+			ServerStreams: true,
+			ClientStreams: true,
+		},
+	},
+	Metadata: "internal/proto/ledger.proto",
+}
+
+const (
+	Sequencer_Submit_FullMethodName = "/ledger.v1.Sequencer/Submit"
+)
+
+// SequencerClient is the client API for Sequencer service.
+//
+// For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
+//
+// Sequencer orders transfers into epochs and returns each payment's result.
+type SequencerClient interface {
+	Submit(ctx context.Context, in *TransferRequest, opts ...grpc.CallOption) (*TransferResult, error)
+}
+
+type sequencerClient struct {
+	cc grpc.ClientConnInterface
+}
+
+func NewSequencerClient(cc grpc.ClientConnInterface) SequencerClient {
+	return &sequencerClient{cc}
+}
+
+func (c *sequencerClient) Submit(ctx context.Context, in *TransferRequest, opts ...grpc.CallOption) (*TransferResult, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TransferResult)
+	err := c.cc.Invoke(ctx, Sequencer_Submit_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// SequencerServer is the server API for Sequencer service.
+// All implementations must embed UnimplementedSequencerServer
+// for forward compatibility.
+//
+// Sequencer orders transfers into epochs and returns each payment's result.
+type SequencerServer interface {
+	Submit(context.Context, *TransferRequest) (*TransferResult, error)
+	mustEmbedUnimplementedSequencerServer()
+}
+
+// UnimplementedSequencerServer must be embedded to have
+// forward compatible implementations.
+//
+// NOTE: this should be embedded by value instead of pointer to avoid a nil
+// pointer dereference when methods are called.
+type UnimplementedSequencerServer struct{}
+
+func (UnimplementedSequencerServer) Submit(context.Context, *TransferRequest) (*TransferResult, error) {
+	return nil, status.Error(codes.Unimplemented, "method Submit not implemented")
+}
+func (UnimplementedSequencerServer) mustEmbedUnimplementedSequencerServer() {}
+func (UnimplementedSequencerServer) testEmbeddedByValue()                   {}
+
+// UnsafeSequencerServer may be embedded to opt out of forward compatibility for this service.
+// Use of this interface is not recommended, as added methods to SequencerServer will
+// result in compilation errors.
+type UnsafeSequencerServer interface {
+	mustEmbedUnimplementedSequencerServer()
+}
+
+func RegisterSequencerServer(s grpc.ServiceRegistrar, srv SequencerServer) {
+	// If the following call panics, it indicates UnimplementedSequencerServer was
+	// embedded by pointer and is nil.  This will cause panics if an
+	// unimplemented method is ever invoked, so we test this at initialization
+	// time to prevent it from happening at runtime later due to I/O.
+	if t, ok := srv.(interface{ testEmbeddedByValue() }); ok {
+		t.testEmbeddedByValue()
+	}
+	s.RegisterService(&Sequencer_ServiceDesc, srv)
+}
+
+func _Sequencer_Submit_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(TransferRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SequencerServer).Submit(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Sequencer_Submit_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SequencerServer).Submit(ctx, req.(*TransferRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+// Sequencer_ServiceDesc is the grpc.ServiceDesc for Sequencer service.
+// It's only intended for direct use with grpc.RegisterService,
+// and not to be introspected or modified (even as a copy)
+var Sequencer_ServiceDesc = grpc.ServiceDesc{
+	ServiceName: "ledger.v1.Sequencer",
+	HandlerType: (*SequencerServer)(nil),
+	Methods: []grpc.MethodDesc{
+		{
+			MethodName: "Submit",
+			Handler:    _Sequencer_Submit_Handler,
+		},
+	},
+	Streams:  []grpc.StreamDesc{},
+	Metadata: "internal/proto/ledger.proto",
+}
+
+const (
+	Coordinator_Transfer_FullMethodName = "/ledger.v1.Coordinator/Transfer"
+)
+
+// CoordinatorClient is the client API for Coordinator service.
+//
+// For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
+//
+// Coordinator runs same-shard transfers in one round and cross-shard
+// transfers with two-phase commit.
+type CoordinatorClient interface {
+	Transfer(ctx context.Context, in *TransferRequest, opts ...grpc.CallOption) (*TransferResult, error)
+}
+
+type coordinatorClient struct {
+	cc grpc.ClientConnInterface
+}
+
+func NewCoordinatorClient(cc grpc.ClientConnInterface) CoordinatorClient {
+	return &coordinatorClient{cc}
+}
+
+func (c *coordinatorClient) Transfer(ctx context.Context, in *TransferRequest, opts ...grpc.CallOption) (*TransferResult, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TransferResult)
+	err := c.cc.Invoke(ctx, Coordinator_Transfer_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// CoordinatorServer is the server API for Coordinator service.
+// All implementations must embed UnimplementedCoordinatorServer
+// for forward compatibility.
+//
+// Coordinator runs same-shard transfers in one round and cross-shard
+// transfers with two-phase commit.
+type CoordinatorServer interface {
+	Transfer(context.Context, *TransferRequest) (*TransferResult, error)
+	mustEmbedUnimplementedCoordinatorServer()
+}
+
+// UnimplementedCoordinatorServer must be embedded to have
+// forward compatible implementations.
+//
+// NOTE: this should be embedded by value instead of pointer to avoid a nil
+// pointer dereference when methods are called.
+type UnimplementedCoordinatorServer struct{}
+
+func (UnimplementedCoordinatorServer) Transfer(context.Context, *TransferRequest) (*TransferResult, error) {
+	return nil, status.Error(codes.Unimplemented, "method Transfer not implemented")
+}
+func (UnimplementedCoordinatorServer) mustEmbedUnimplementedCoordinatorServer() {}
+func (UnimplementedCoordinatorServer) testEmbeddedByValue()                     {}
+
+// UnsafeCoordinatorServer may be embedded to opt out of forward compatibility for this service.
+// Use of this interface is not recommended, as added methods to CoordinatorServer will
+// result in compilation errors.
+type UnsafeCoordinatorServer interface {
+	mustEmbedUnimplementedCoordinatorServer()
+}
+
+func RegisterCoordinatorServer(s grpc.ServiceRegistrar, srv CoordinatorServer) {
+	// If the following call panics, it indicates UnimplementedCoordinatorServer was
+	// embedded by pointer and is nil.  This will cause panics if an
+	// unimplemented method is ever invoked, so we test this at initialization
+	// time to prevent it from happening at runtime later due to I/O.
+	if t, ok := srv.(interface{ testEmbeddedByValue() }); ok {
+		t.testEmbeddedByValue()
+	}
+	s.RegisterService(&Coordinator_ServiceDesc, srv)
+}
+
+func _Coordinator_Transfer_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(TransferRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CoordinatorServer).Transfer(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Coordinator_Transfer_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CoordinatorServer).Transfer(ctx, req.(*TransferRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+// Coordinator_ServiceDesc is the grpc.ServiceDesc for Coordinator service.
+// It's only intended for direct use with grpc.RegisterService,
+// and not to be introspected or modified (even as a copy)
+var Coordinator_ServiceDesc = grpc.ServiceDesc{
+	ServiceName: "ledger.v1.Coordinator",
+	HandlerType: (*CoordinatorServer)(nil),
+	Methods: []grpc.MethodDesc{
+		{
+			MethodName: "Transfer",
+			Handler:    _Coordinator_Transfer_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

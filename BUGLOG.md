@@ -63,3 +63,83 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Invariant protected: none
 - What I learned:
 - Status: open
+
+## BUG-008: coordinator leaves locks when Commit RPC fails
+- Date / milestone: 2026-12-24 / cross-shard-sequencer
+- Symptom: After a saturated 2PC run (`cross-shard-sequencer 2pc 100pct d0`), I2 reported total 39999999963 cents, 37 cents short, while rpc_error rejections were still high. Prepared funds stayed reserved when the client deadline canceled Commit.
+- How it was found: Failed checker retries on `bench/results/20261224T161524Z.json` during the cross-shard sweep.
+- Root cause: crossShard returned on Commit RPC error without calling Abort, so prepared funds stayed reserved when gRPC canceled the coordinator context at the loadgen deadline.
+- Fix: c180fb2652ccaa947dcaee4021d35ff9e4935cb6
+- Invariant protected: I2
+- What I learned: A failed RPC means "outcome unknown", not "didn't happen". The Commit I treated as failed could already have applied on the shard, and reacting to the error with Abort was wrong in a way that only showed up later as BUG-010. The fix I wrote here was itself half a bug. Any error handler on a state-changing call has to ask whether the other side might have acted anyway.
+- Status: resolved
+
+## BUG-009: 30s loadgen deadline under 2PC saturation
+- Date / milestone: 2026-12-24 / cross-shard-sequencer
+- Symptom: 2PC runs at 20k/s and high cross-shard percentage report `rpc_error` and all-response latency p50 at about 30s while the checker still sees money drift if drain ends early.
+- How it was found: Cross-shard sweep `bench/results/20261224T161319Z.json` and `bench/results/20261224T161524Z.json`.
+- Root cause: Every transfer RPC used a fixed 30s context timeout. Cross-shard 2PC queueing regularly exceeds that under open-loop load.
+- Fix: c180fb2652ccaa947dcaee4021d35ff9e4935cb6
+- Invariant protected: I2
+- What I learned: A client deadline ends the client's wait, not the server's work. The transfer keeps moving through prepare and commit after the client has given up, so a timeout is one more source of messages arriving after their sender stopped caring. Raising the deadline only hid the overload. Measuring it honestly needed a bound on the harness (`--max-drain`, BUG-012), and correctness needed the server to react to cancellation.
+- Status: resolved
+
+## BUG-006: loadgen histogram is updated without synchronization
+- Date / milestone: 2026-12-24 / cross-shard-sequencer
+- Symptom: The race detector reports concurrent reads and writes inside hdrhistogram while open-loop request goroutines record latency. Percentiles from a run can be wrong or the process can panic.
+- How it was found: `go test -race -count=1 ./internal/loadgen/`, TestOpenLoopSchedulesManyRequests. The race is on `hist.RecordValue` in `internal/loadgen/loadgen.go`.
+- Root cause: Request goroutines called RecordValue on one histogram with no lock. hdrhistogram mutates internal counts and is not concurrency-safe.
+- Fix: 1d7910f983973231e81154c056d2a65e89115c6b
+- Invariant protected: none
+- What I learned: The measurement tool is code too, and it can be wrong in the same ways as the system it measures. Percentiles from day 1 were computed by a racy histogram and looked plausible. Run the race detector on the harness, not just the ledger, and check whether a library type is safe for concurrent use before sharing it across goroutines.
+- Status: resolved
+
+## BUG-007: per-payment cross-shard decisions cause head-of-line blocking
+- Date / milestone: 2026-12-24 / cross-shard-sequencer
+- Symptom: In sequencer mode each cross-shard payment sends one ExchangeChecks RPC. The payee shard waits once per such payment, so one network wait sits on the head of the epoch. A first sweep at 20k/s with inject-delay 500us showed sequencer throughput collapsing and client timeouts once cross-shard traffic rose (see `bench/results/20261224T155748Z.json` and `bench/results/20261224T160002Z.json`). Naive end-of-epoch batching would deadlock: two shards can each wait for a decision the other is still holding.
+- How it was found: Design review of sequencer-mode execution, then the interrupted 20k/s cross-shard sweep (`cross-shard-sequencer seq 25pct d500` and `seq 50pct d500`).
+- Root cause: Decisions were sent per payment, and the payee executor blocked on each one. Buffering until epoch end without flushing before a wait lets two shards stall on each other.
+- Fix: 318d3bb3f5f4bf29b0ea4aeacf3dacf38b4d867a
+- Invariant protected: none
+- What I learned: Batching changes a system's liveness, not just its cost. Per-message sends paid one network wait per payment. Plain end-of-epoch batching would have traded that for a deadlock, with two shards each holding the decision the other needs. The rule that makes it safe is simple and general: anything that buffers outgoing messages must flush them before it blocks waiting on incoming ones.
+- Status: resolved
+
+## BUG-010: abort after a successful 2PC commit drops money
+- Date / milestone: 2026-12-24 / cross-shard-sequencer
+- Symptom: A saturated 2PC run left I2 short by 37 cents (`bench/results/20261224T161524Z.json`). Prepare only locks and checks funds; it does not change balances. A short total means a debit committed without the matching credit.
+- How it was found: Checker I2 FAIL on `cross-shard-sequencer 2pc 100pct d0` after the load generator hit its RPC deadline.
+- Root cause: Commit on the payer can succeed and then the payee Commit can fail or be canceled. Abort after that point cannot undo a finished debit, because Abort only releases a still-prepared lock. The earlier BUG-008 change aborted on Commit RPC error, which cannot restore a debit that already committed.
+- Fix: 7121034a2c643b1b09bfc88c5fd564613638b549
+- Invariant protected: I2
+- What I learned: 2PC has a commit point, and it is the moment both prepares say yes, not the moment the Commit RPCs land. Before that point the only safe direction is backward (abort). After it, the only safe direction is forward: retry Commit until both sides have applied it, no matter what errors or cancellations arrive. My code let a late error, a canceled context arriving after the decision, push a decided transaction backward. Abort cannot undo a finished debit, so the money vanished. Two consequences matter for later milestones. First, the decision is currently held only in coordinator memory, so a coordinator crash between the two commits still loses money; making the decision durable and recoverable is the real fix. Second, only the I2 total check caught this, as 37 cents out of 40 billion. Unit tests of each step passed, because each step was correct on its own; the bug was in the order of messages.
+- Status: resolved
+
+## BUG-011: retried 2PC Commit returns not_prepared after the first Commit applied
+- Date / milestone: 2026-12-24 / cross-shard-sequencer
+- Symptom: After the BUG-010 coordinator change, `cross-shard-sequencer 2pc 100pct d0` still failed I2: total 39999994909 cents, delta -5091 (`bench/results/20261224T163848Z.json`). Checker retries did not recover.
+- How it was found: Sweep retry of 2PC 100% cross-shard at 20k/s; checker output in `bench/results/20261224T163848Z.checker.json`.
+- Root cause: If Commit applies on the shard but the RPC reply is lost or the coordinator retries, the second Commit finds no prepared record and returns not_prepared. The coordinator then stops without crediting the payee, so the debit is permanent.
+- Fix: 1e3cb143712fec684e517f55469bc30d4c0f83c1
+- Invariant protected: I2
+- What I learned: Once BUG-010 made the coordinator retry Commit, Commit had to be idempotent, and it wasn't. Each fix for one kind of late message created the next one. The shard's state only described in-progress work (the prepared record). After a Commit applied, the record was gone, and "no record" meant three things: never prepared, already committed, or already aborted. The retry hit that ambiguity and got the wrong answer. Any message that can be retried needs the receiver to remember finished outcomes, not just pending ones. The same pattern came back in BUG-012 as an abort tombstone for an Abort that arrives before its Prepare. Both maps grow without limit today. Deciding when a remembered outcome can be forgotten, which depends on knowing no more retries can arrive, is a question replication and recovery will have to answer.
+- Status: resolved
+
+## BUG-012: 2PC at 20k/s with 500us delay builds an unbounded backlog behind hot-account locks
+- Date / milestone: 2026-12-24 / cross-shard-sequencer
+- Symptom: `cross-shard-sequencer 2pc 50pct d500` completed only 348658 of 570396 transfers (11622 ok/s against 20000/s offered), with 221738 `rpc_error`, all-response p50 18.9s and p99 at the 60s histogram ceiling, and drain_seconds 120 (`bench/results/20261224T202720Z.json`). The 75% and 100% points never finished: drain grew past 40 minutes and the runs had to be killed. Sequencer mode at the same settings drained in under 8s.
+- How it was found: Completing the 20k/s cross-shard sweep; the bench driver waited on in-flight requests with no upper bound.
+- Root cause: Under Zipf 1.2 the hottest accounts are locked for at least two delayed round trips (prepare, then commit, each paying the 500us injected delay) per cross-shard transfer, so each hot account serializes at a few hundred transfers per second while the open-loop generator keeps offering 20k/s. Commands queue in the per-account lock queues without bound. Two things made it worse. First, when a client deadline expired, its Prepare stayed parked in the shard's lock queue and later acquired the lock for a transfer nobody would commit. Second, the coordinator's Abort for an account it never locked waited in that same queue behind the hot lock. The harness also had no drain bound, so one saturated point could stall the sweep indefinitely.
+- Fix: `5b1099b798f9d6370d5ad60a822625abc8db2c65` (coordinator aborts and releases locks once the client context is canceled; shards refuse a Prepare whose context is already canceled, answer Abort/Commit for unprepared transactions without queueing behind the lock, and tombstone an Abort that arrives before its Prepare) and `0d6b867decbb109c3a2c82edca70584856896d99` (loadgen `--max-drain`, default 60s, records the run as `saturated: did not drain` with the in-flight count; the bench driver then stops the sequencer/coordinators and runs the checker against the still-running shards). The overload itself is a capacity limit of 2PC on hot accounts, not removed by this fix; the run now ends in bounded time and reports it.
+- Invariant protected: none (liveness and benchmark validity)
+- What I learned: A lock held across a network round trip caps an account at about 1/(lock hold time), however many cores there are. Zipf skew puts the whole load on exactly those accounts, so 2PC's throughput is set by the hottest account and the network delay, not by the hardware. The sequencer never holds a lock across the network, which is why it degraded gracefully at the same settings. Under overload, work nobody is waiting for must be dropped as early as possible: canceled prepares should never take a lock, and an abort should not queue behind the lock it is trying to release. A benchmark harness also needs its own bound, or one saturated point turns a sweep into a 40-minute hang.
+- Status: resolved
+
+## BUG-013: 2PC coordinator gives up on a decided commit after 30s, losing money at the drain cutoff
+- Date / milestone: 2026-12-24 / cross-shard-sequencer
+- Symptom: Rerunning `cross-shard-sequencer 2pc 50pct d0` with `--max-drain` failed I2 with a stable delta of -160 cents (`bench/results/20261224T213626Z.json`). A repeat with coordinator logging failed with -1853 cents (`bench/results/20261224T214320Z.json`); the coordinators logged 44 `payer commit gave up` and 2 `payee commit gave up after payer commit`, all `DeadlineExceeded`. A 15s run with a 10s drain bound passed (`bench/results/20261224T214201Z.json`).
+- How it was found: Rerunning the 2PC sweep points that predated `--max-drain`, as requested, so the whole table uses one harness.
+- Root cause: Two problems combine. First, the coordinator does not keep its own rule from BUG-010: once both prepares succeed it must finish both commits, but `commitWithRetry` stops after 5 attempts or a 30s deadline. If the payer Commit applied on the shard but its reply missed the deadline, or the payee Commit never got through, the coordinator returns an error, the payee is never credited, and the payee lock stays held forever. Second, shard commits on hot accounts take that long because lock release is linear in the queue length: `Locks.Release` hands back every waiter parked on the account, and the executor re-runs each one, so one takes the lock and the rest park again. With around 100k transfers queued behind a hot account, every Commit costs a full pass over that queue on the single executor goroutine, and commits wait behind that work in the shard's op channel. The drain cutoff makes it worse: the load generator cancels about 270k requests at once, and the resulting Abort storm competes with the commits still in progress.
+- Fix: `0e64a0b250f6a8cd59910f1d0e588c2799685e42`. Once both prepares succeed, the coordinator retries each Commit until the shard answers, with a 10s timeout per attempt, backoff from 10ms up to 1s, and no overall deadline. The shard's lock release now wakes waiters one at a time in arrival order and stops at the first one that takes the lock, so a release no longer re-runs the whole queue. The bench driver's grace before force-killing a coordinator went from 30s to 120s, because killing one mid-commit is a coordinator crash, which is still unrecoverable. Verified on the failing configuration (`bench/results/20261224T214837Z.json`): I2 passes, one commit needed a retry and then succeeded, and successful transfers rose from 6240/s to 12594/s.
+- Invariant protected: I2
+- What I learned:
+- Status: resolved

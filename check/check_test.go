@@ -17,6 +17,9 @@ func TestEvaluatePass(t *testing.T) {
 	if rep.Invariants[1].ID != "I2" || !rep.Invariants[1].Pass {
 		t.Fatalf("I2 = %+v", rep.Invariants[1])
 	}
+	if len(rep.Invariants) < 3 || rep.Invariants[2].ID != "ACCOUNTS" || !rep.Invariants[2].Pass {
+		t.Fatalf("ACCOUNTS = %+v", rep.Invariants)
+	}
 	if rep.ActualTotalCents != 40 || rep.ExpectedTotalCents != 40 {
 		t.Fatalf("totals actual=%d expected=%d", rep.ActualTotalCents, rep.ExpectedTotalCents)
 	}
@@ -93,5 +96,44 @@ func TestEvaluateZeroBalanceAllowed(t *testing.T) {
 	rep := Evaluate(states, 1, 2, 0)
 	if !rep.Pass {
 		t.Fatalf("report = %+v", rep)
+	}
+}
+
+func TestEvaluateMissingAccount(t *testing.T) {
+	states := []map[string]int64{
+		{"acct-a": 10},
+		{"acct-c": 10, "acct-d": 10},
+	}
+	rep := Evaluate(states, 2, 2, 10)
+	if rep.Pass {
+		t.Fatal("expected failure for missing account")
+	}
+	if rep.Invariants[2].Pass || rep.Invariants[2].Detail != "account count 3, expected 4" {
+		t.Fatalf("ACCOUNTS = %+v", rep.Invariants[2])
+	}
+}
+
+func TestEvaluateExtraAccount(t *testing.T) {
+	states := []map[string]int64{
+		{"acct-a": 10, "acct-b": 10, "acct-x": 0},
+		{"acct-c": 10, "acct-d": 10},
+	}
+	rep := Evaluate(states, 2, 2, 10)
+	if rep.Pass || rep.Invariants[2].Pass {
+		t.Fatalf("expected extra account to fail: %+v", rep)
+	}
+	if rep.Invariants[2].Detail != "account count 5, expected 4" {
+		t.Fatalf("detail = %q", rep.Invariants[2].Detail)
+	}
+}
+
+func TestEvaluateDuplicateAccount(t *testing.T) {
+	states := []map[string]int64{
+		{"acct-a": 10, "acct-b": 10},
+		{"acct-a": 10, "acct-d": 10},
+	}
+	rep := Evaluate(states, 2, 2, 10)
+	if rep.Pass || rep.Invariants[2].Pass {
+		t.Fatalf("expected duplicate to fail: %+v", rep)
 	}
 }
