@@ -1,0 +1,214 @@
+package shard
+
+import (
+	"context"
+	"fmt"
+	"io"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
+
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/exec"
+	pb "github.com/skancharapu775/deterministic-payments-ledger/internal/proto"
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/shardmap"
+)
+
+// Runtime is a running shard executor. Close stops the loop after callers
+// have stopped sending.
+type Runtime struct {
+	Server *Server
+	stop   chan struct{}
+	cmds   chan exec.Command
+	conns  []*grpc.ClientConn
+}
+
+// Close ends the executor loop and closes shard-to-shard connections.
+func (r *Runtime) Close() {
+	select {
+	case <-r.stop:
+	default:
+		close(r.stop)
+	}
+	for _, c := range r.conns {
+		_ = c.Close()
+	}
+}
+
+// StartSequencer seeds the shard and runs the epoch executor.
+// shardAddrs is indexed by shard id and is used only to send ExchangeChecks.
+func StartSequencer(shardID, numShards, accountsPerShard int, startingBalance int64, shardAddrs []string) (*Runtime, error) {
+	if len(shardAddrs) != numShards {
+		return nil, fmt.Errorf("shard: need %d shard addresses, got %d", numShards, len(shardAddrs))
+	}
+	eng, err := NewEngine(shardID, numShards, accountsPerShard, startingBalance)
+	if err != nil {
+		return nil, err
+	}
+	rt := &Runtime{
+		stop: make(chan struct{}),
+		cmds: make(chan exec.Command, 1024),
+	}
+	clients := make([]pb.LedgerClient, numShards)
+	for i, addr := range shardAddrs {
+		if i == shardID {
+			continue
+		}
+		conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		if err != nil {
+			rt.Close()
+			return nil, fmt.Errorf("shard: dial %s: %w", addr, err)
+		}
+		rt.conns = append(rt.conns, conn)
+		clients[i] = pb.NewLedgerClient(conn)
+	}
+	outbound := make(chan Decision, 4096)
+	eng.Send = func(d Decision) {
+		outbound <- d
+	}
+	srv := &Server{
+		mode:    "sequencer",
+		ingress: rt.cmds,
+		engine:  eng,
+		epochs:  make(chan Epoch, 64),
+		results: make(chan *pb.EpochResult, 64),
+		stop:    rt.stop,
+	}
+	rt.Server = srv
+
+	go func() {
+		for {
+			select {
+			case <-rt.stop:
+				return
+			case d := <-outbound:
+				to := shardmap.ShardOf(d.To, numShards)
+				client := clients[to]
+				if client == nil {
+					continue
+				}
+				_, _ = client.ExchangeChecks(context.Background(), &pb.Decision{
+					Epoch:       d.Epoch,
+					Index:       d.Index,
+					Ok:          d.OK,
+					Reason:      d.Reason,
+					From:        d.From,
+					To:          d.To,
+					AmountCents: d.Amount,
+				})
+			}
+		}
+	}()
+
+	go srv.runEpochs(eng)
+	return rt, nil
+}
+
+func (s *Server) runEpochs(eng *Engine) {
+	gate := newEpochGate()
+	for {
+		select {
+		case <-s.stop:
+			return
+		case ep := <-s.epochs:
+			for _, ready := range gate.push(ep) {
+				results := eng.ApplyEpoch(ready)
+				batch := &pb.EpochResult{Epoch: ready.Number}
+				for _, r := range results {
+					batch.Results = append(batch.Results, &pb.PaymentResult{
+						Index:  r.Index,
+						Ok:     r.OK,
+						Reason: r.Reason,
+					})
+				}
+				select {
+				case s.results <- batch:
+				case <-s.stop:
+					return
+				}
+			}
+		case cmd := <-s.ingress:
+			// Balance and DumpState share the executor with epoch apply so
+			// they never read the map concurrently. They do not change it.
+			res := exec.Apply(eng.State, cmd)
+			if cmd.Reply != nil {
+				cmd.Reply <- res
+			}
+		}
+	}
+}
+
+// EpochStream receives epochs and returns one result batch per epoch.
+func (s *Server) EpochStream(stream pb.Ledger_EpochStreamServer) error {
+	if s.mode != "sequencer" {
+		return status.Error(codes.FailedPrecondition, "EpochStream requires sequencer mode")
+	}
+	errCh := make(chan error, 1)
+	go func() {
+		for {
+			ep, err := stream.Recv()
+			if err == io.EOF {
+				errCh <- nil
+				return
+			}
+			if err != nil {
+				errCh <- err
+				return
+			}
+			converted := Epoch{Number: ep.GetNumber()}
+			for _, p := range ep.GetPayments() {
+				converted.Payments = append(converted.Payments, Payment{
+					Key:    p.GetIdempotencyKey(),
+					From:   p.GetFrom(),
+					To:     p.GetTo(),
+					Amount: p.GetAmountCents(),
+				})
+			}
+			select {
+			case s.epochs <- converted:
+			case <-s.stop:
+				errCh <- nil
+				return
+			case <-stream.Context().Done():
+				errCh <- stream.Context().Err()
+				return
+			}
+		}
+	}()
+	for {
+		select {
+		case <-s.stop:
+			return nil
+		case err := <-errCh:
+			return err
+		case batch := <-s.results:
+			if err := stream.Send(batch); err != nil {
+				return err
+			}
+		case <-stream.Context().Done():
+			return stream.Context().Err()
+		}
+	}
+}
+
+// ExchangeChecks delivers a payer decision to this shard's executor.
+// The handler does not touch balances.
+func (s *Server) ExchangeChecks(ctx context.Context, d *pb.Decision) (*pb.Empty, error) {
+	if s.mode != "sequencer" || s.engine == nil {
+		return nil, status.Error(codes.FailedPrecondition, "ExchangeChecks requires sequencer mode")
+	}
+	if d == nil {
+		return &pb.Empty{}, nil
+	}
+	s.engine.DeliverDecision(Decision{
+		Epoch:  d.GetEpoch(),
+		Index:  d.GetIndex(),
+		OK:     d.GetOk(),
+		Reason: d.GetReason(),
+		From:   d.GetFrom(),
+		To:     d.GetTo(),
+		Amount: d.GetAmountCents(),
+	})
+	return &pb.Empty{}, nil
+}

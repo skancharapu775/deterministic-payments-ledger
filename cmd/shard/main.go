@@ -11,6 +11,7 @@ import (
 	_ "net/http/pprof"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"google.golang.org/grpc"
@@ -27,6 +28,8 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:50051", "listen address")
 	queue := flag.Int("queue", 8192, "executor command queue length")
 	pprofAddr := flag.String("pprof", "", "if set, serve Go pprof on this address (e.g. 127.0.0.1:6060)")
+	mode := flag.String("mode", "direct", "direct, sequencer, or 2pc")
+	shardAddrs := flag.String("shard-addrs", "", "comma-separated shard addresses, required in sequencer mode")
 	flag.Parse()
 
 	if *pprofAddr != "" {
@@ -45,9 +48,26 @@ func main() {
 		}()
 	}
 
-	srv, _, err := shard.Launch(*shardID, *numShards, *accounts, *balance, *queue)
-	if err != nil {
-		log.Fatal(err)
+	var srv *shard.Server
+	var runtime *shard.Runtime
+	switch *mode {
+	case "direct", "":
+		var err error
+		srv, _, err = shard.Launch(*shardID, *numShards, *accounts, *balance, *queue)
+		if err != nil {
+			log.Fatal(err)
+		}
+	case "sequencer":
+		addrs := splitAddrs(*shardAddrs)
+		var err error
+		runtime, err = shard.StartSequencer(*shardID, *numShards, *accounts, *balance, addrs)
+		if err != nil {
+			log.Fatal(err)
+		}
+		srv = runtime.Server
+		defer runtime.Close()
+	default:
+		log.Fatalf("shard: unsupported mode %q", *mode)
 	}
 	lis, err := net.Listen("tcp", *addr)
 	if err != nil {
@@ -68,4 +88,19 @@ func main() {
 	if err := gs.Serve(lis); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 		log.Fatal(err)
 	}
+}
+
+func splitAddrs(s string) []string {
+	if strings.TrimSpace(s) == "" {
+		return nil
+	}
+	parts := strings.Split(s, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
