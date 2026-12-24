@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Start shards, run open-loop load, verify invariants, record results.
+# Start the chosen mode, run open-loop load, drain, verify invariants, record results.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -18,13 +18,23 @@ PAYER="${PAYER:-zipf}"
 ZIPF_S="${ZIPF_S:-1.2}"
 MIN_AMOUNT="${MIN_AMOUNT:-1}"
 MAX_AMOUNT="${MAX_AMOUNT:-100}"
+MODE="${MODE:-direct}"
+CROSS_SHARD_PCT="${CROSS_SHARD_PCT:-0}"
+EPOCH_MS="${EPOCH_MS:-5}"
+EPOCH_MAX="${EPOCH_MAX:-4096}"
+INJECT_DELAY="${INJECT_DELAY:-0}"
+COORDINATORS="${COORDINATORS:-2}"
 LABEL="${LABEL:-day1 baseline}"
+DRAIN_TIMEOUT_SEC="${DRAIN_TIMEOUT_SEC:-30}"
 
 RESULTS_DIR="$ROOT/bench/results"
 mkdir -p "$RESULTS_DIR"
 TS="$(date -u +%Y%m%dT%H%M%SZ)"
 RESULT_JSON="$RESULTS_DIR/${TS}.json"
 CHECK_JSON="$RESULTS_DIR/${TS}.checker.json"
+EPOCH_LOG="$RESULTS_DIR/${TS}.epochs.log"
+LOG_DIR="$RESULTS_DIR/${TS}.logs"
+mkdir -p "$LOG_DIR"
 
 build() {
   go build -o "$ROOT/bin/shard" ./cmd/shard
@@ -32,40 +42,83 @@ build() {
   go build -o "$ROOT/bin/check" ./cmd/check
   go build -o "$ROOT/bin/attach-checker" ./cmd/attach-checker
   go build -o "$ROOT/bin/wait-shards" ./cmd/wait-shards
+  go build -o "$ROOT/bin/sequencer" ./cmd/sequencer
+  go build -o "$ROOT/bin/coordinator" ./cmd/coordinator
 }
 
 build
 
 trap bench_cleanup EXIT
 
-bench_start_shards "$RESULTS_DIR"
+bench_start_shards "$LOG_DIR"
 ADDRS_CSV="$BENCH_ADDRS_CSV"
 
-echo "Running loadgen label=$LABEL rate=$RATE duration=$DURATION payer=$PAYER zipf-s=$ZIPF_S"
-"$ROOT/bin/loadgen" \
-  -addrs "$ADDRS_CSV" \
-  -num-shards "$SHARDS" \
-  -accounts-per-shard "$ACCOUNTS" \
-  -starting-balance "$BALANCE" \
-  -rate "$RATE" \
-  -duration "$DURATION" \
-  -seed "$SEED" \
-  -payer "$PAYER" \
-  -zipf-s "$ZIPF_S" \
-  -min-amount "$MIN_AMOUNT" \
-  -max-amount "$MAX_AMOUNT" \
-  -label "$LABEL" \
-  -results-dir "$RESULTS_DIR" \
+LOADGEN_ARGS=(
+  -addrs "$ADDRS_CSV"
+  -num-shards "$SHARDS"
+  -accounts-per-shard "$ACCOUNTS"
+  -starting-balance "$BALANCE"
+  -rate "$RATE"
+  -duration "$DURATION"
+  -seed "$SEED"
+  -payer "$PAYER"
+  -zipf-s "$ZIPF_S"
+  -min-amount "$MIN_AMOUNT"
+  -max-amount "$MAX_AMOUNT"
+  -label "$LABEL"
+  -results-dir "$RESULTS_DIR"
   -timestamp "$TS"
+  -mode "$MODE"
+  -cross-shard-pct "$CROSS_SHARD_PCT"
+  -inject-delay "$INJECT_DELAY"
+  -epoch-ms "$EPOCH_MS"
+)
 
-CHECK_FAIL=0
-if ! "$ROOT/bin/check" \
-  -addrs "$ADDRS_CSV" \
-  -num-shards "$SHARDS" \
-  -accounts-per-shard "$ACCOUNTS" \
-  -starting-balance "$BALANCE" \
-  -json-out "$CHECK_JSON"; then
-  CHECK_FAIL=1
+case "$MODE" in
+  direct)
+    ;;
+  sequencer)
+    bench_start_sequencer "$LOG_DIR" "$EPOCH_LOG"
+    LOADGEN_ARGS+=(-sequencer "$BENCH_SEQUENCER_ADDR")
+    ;;
+  2pc)
+    bench_start_coordinators "$LOG_DIR"
+    LOADGEN_ARGS+=(-coordinators "$BENCH_COORD_CSV")
+    ;;
+  *)
+    echo "bench: unknown MODE=$MODE" >&2
+    exit 1
+    ;;
+esac
+
+echo "Running loadgen mode=$MODE label=$LABEL rate=$RATE duration=$DURATION cross-shard-pct=$CROSS_SHARD_PCT inject-delay=$INJECT_DELAY"
+"$ROOT/bin/loadgen" "${LOADGEN_ARGS[@]}"
+
+CHECK_ARGS=(
+  -addrs "$ADDRS_CSV"
+  -num-shards "$SHARDS"
+  -accounts-per-shard "$ACCOUNTS"
+  -starting-balance "$BALANCE"
+  -mode "$MODE"
+  -json-out "$CHECK_JSON"
+)
+if [[ "$MODE" == "sequencer" ]]; then
+  CHECK_ARGS+=(-epoch-log "$EPOCH_LOG")
+fi
+
+# Loadgen waits for client RPCs. Sequencer payee credits can still be in
+# flight after that, so retry the checker until the cluster has drained.
+CHECK_FAIL=1
+deadline=$((SECONDS + DRAIN_TIMEOUT_SEC))
+while (( SECONDS <= deadline )); do
+  if "$ROOT/bin/check" "${CHECK_ARGS[@]}"; then
+    CHECK_FAIL=0
+    break
+  fi
+  sleep 0.2
+done
+if [[ "$CHECK_FAIL" -ne 0 ]]; then
+  "$ROOT/bin/check" "${CHECK_ARGS[@]}" || true
 fi
 
 if [[ -f "$CHECK_JSON" ]]; then

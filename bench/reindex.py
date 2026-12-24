@@ -37,6 +37,10 @@ def main() -> None:
                 str(m.get("p99_micros", 0)),
                 str(m.get("p999_micros", 0)),
                 checker,
+                c.get("mode") or "direct",
+                str(c.get("cross_shard_pct", 0)),
+                str(c.get("epoch_ms", "")),
+                c.get("inject_delay", ""),
             ]
         )
     out = os.path.join(RESULTS, "index.csv")
@@ -56,6 +60,10 @@ def main() -> None:
                 "p99_micros",
                 "p999_micros",
                 "checker",
+                "mode",
+                "cross_shard_pct",
+                "epoch_ms",
+                "inject_delay",
             ]
         )
         w.writerows(rows)

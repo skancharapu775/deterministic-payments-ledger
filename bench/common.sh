@@ -1,23 +1,37 @@
 #!/usr/bin/env bash
-# Shared shard lifecycle for bench scripts (bash 3.2+).
+# Shared process lifecycle for bench scripts (bash 3.2+).
 # Set ROOT, SHARDS, BASE_PORT before sourcing.
 
 BENCH_SHARD_PIDS=()
 BENCH_LOADGEN_PIDS=()
+BENCH_EXTRA_PIDS=()
 BENCH_ADDRS=()
 BENCH_ADDRS_CSV=""
+BENCH_COORD_ADDRS=()
+BENCH_COORD_CSV=""
 
 bench_kill_stale() {
   local port base_port="${BASE_PORT:-50051}" shards="${SHARDS:-4}"
+  local seq_port="${SEQUENCER_PORT:-50061}"
+  local coord_port="${COORD_BASE_PORT:-50071}"
+  local coords="${COORDINATORS:-2}"
   if [[ -n "${ROOT:-}" ]]; then
     pkill -f "${ROOT}/bin/shard" 2>/dev/null || true
     pkill -f "${ROOT}/bin/loadgen" 2>/dev/null || true
+    pkill -f "${ROOT}/bin/sequencer" 2>/dev/null || true
+    pkill -f "${ROOT}/bin/coordinator" 2>/dev/null || true
   fi
   for ((port = base_port; port < base_port + shards; port++)); do
     if command -v lsof >/dev/null 2>&1; then
       lsof -ti :"$port" 2>/dev/null | xargs kill -9 2>/dev/null || true
     fi
   done
+  if command -v lsof >/dev/null 2>&1; then
+    lsof -ti :"$seq_port" 2>/dev/null | xargs kill -9 2>/dev/null || true
+    for ((port = coord_port; port < coord_port + coords; port++)); do
+      lsof -ti :"$port" 2>/dev/null | xargs kill -9 2>/dev/null || true
+    done
+  fi
   sleep 0.4
 }
 
@@ -26,20 +40,42 @@ bench_cleanup() {
   for pid in "${BENCH_LOADGEN_PIDS[@]:-}"; do
     kill "$pid" 2>/dev/null || true
   done
+  for pid in "${BENCH_EXTRA_PIDS[@]:-}"; do
+    kill "$pid" 2>/dev/null || true
+  done
   for pid in "${BENCH_SHARD_PIDS[@]:-}"; do
     kill "$pid" 2>/dev/null || true
   done
   BENCH_LOADGEN_PIDS=()
+  BENCH_EXTRA_PIDS=()
   BENCH_SHARD_PIDS=()
   wait 2>/dev/null || true
   if [[ -n "${ROOT:-}" ]]; then
     pkill -f "${ROOT}/bin/loadgen" 2>/dev/null || true
+    pkill -f "${ROOT}/bin/sequencer" 2>/dev/null || true
+    pkill -f "${ROOT}/bin/coordinator" 2>/dev/null || true
     pkill -f "${ROOT}/bin/shard" 2>/dev/null || true
   fi
 }
 
+bench_wait_tcp() {
+  local addr="$1"
+  local host="${addr%:*}"
+  local port="${addr##*:}"
+  local i
+  for ((i = 0; i < 100; i++)); do
+    if nc -z "$host" "$port" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 0.1
+  done
+  echo "bench: timed out waiting for $addr" >&2
+  return 1
+}
+
 # Starts shards; sets BENCH_ADDRS, BENCH_ADDRS_CSV, BENCH_SHARD_PIDS.
 # Optional: SHARD_0_EXTRA_ARGS=( -pprof 127.0.0.1:6070 ) for shard 0 only.
+# MODE, INJECT_DELAY, ACCOUNTS_PER_SHARD, STARTING_BALANCE are read from the environment.
 bench_start_shards() {
   local log_dir="${1:-/dev/null}"
   bench_kill_stale
@@ -50,9 +86,19 @@ bench_start_shards() {
     port=$((BASE_PORT + i))
     addr="127.0.0.1:${port}"
     BENCH_ADDRS+=("$addr")
+  done
+  BENCH_ADDRS_CSV=$(IFS=,; echo "${BENCH_ADDRS[*]}")
+  local mode="${MODE:-direct}"
+  local delay="${INJECT_DELAY:-0}"
+  for ((i = 0; i < SHARDS; i++)); do
+    addr="${BENCH_ADDRS[$i]}"
     local -a extra=()
     if (( i == 0 )) && declare -p SHARD_0_EXTRA_ARGS &>/dev/null; then
       extra=("${SHARD_0_EXTRA_ARGS[@]}")
+    fi
+    local -a mode_args=(-mode "$mode" -inject-delay "$delay")
+    if [[ "$mode" == "sequencer" ]]; then
+      mode_args+=(-shard-addrs "$BENCH_ADDRS_CSV")
     fi
     if [[ ${#extra[@]} -gt 0 ]]; then
       "$ROOT/bin/shard" \
@@ -61,6 +107,7 @@ bench_start_shards() {
         -accounts-per-shard "${ACCOUNTS_PER_SHARD:-1000}" \
         -starting-balance "${STARTING_BALANCE:-10000000}" \
         -addr "$addr" \
+        "${mode_args[@]}" \
         "${extra[@]}" \
         >"${log_dir}/shard-${i}.log" 2>&1 &
     else
@@ -70,11 +117,11 @@ bench_start_shards() {
         -accounts-per-shard "${ACCOUNTS_PER_SHARD:-1000}" \
         -starting-balance "${STARTING_BALANCE:-10000000}" \
         -addr "$addr" \
+        "${mode_args[@]}" \
         >"${log_dir}/shard-${i}.log" 2>&1 &
     fi
     BENCH_SHARD_PIDS+=("$!")
   done
-  BENCH_ADDRS_CSV=$(IFS=,; echo "${BENCH_ADDRS[*]}")
   if ! "$ROOT/bin/wait-shards" \
     -addrs "$BENCH_ADDRS_CSV" \
     -num-shards "$SHARDS" \
@@ -83,4 +130,53 @@ bench_start_shards() {
     echo "bench: shard health check failed (Balance probe)" >&2
     exit 1
   fi
+}
+
+bench_start_sequencer() {
+  local log_dir="$1"
+  local log_path="$2"
+  local addr="127.0.0.1:${SEQUENCER_PORT:-50061}"
+  "$ROOT/bin/sequencer" \
+    -addr "$addr" \
+    -shard-addrs "$BENCH_ADDRS_CSV" \
+    -num-shards "$SHARDS" \
+    -epoch-ms "${EPOCH_MS:-5}" \
+    -epoch-max "${EPOCH_MAX:-4096}" \
+    -log "$log_path" \
+    -inject-delay "${INJECT_DELAY:-0}" \
+    >"${log_dir}/sequencer.log" 2>&1 &
+  BENCH_EXTRA_PIDS+=("$!")
+  if ! bench_wait_tcp "$addr"; then
+    echo "bench: sequencer health check failed" >&2
+    cat "${log_dir}/sequencer.log" >&2 || true
+    exit 1
+  fi
+  BENCH_SEQUENCER_ADDR="$addr"
+}
+
+bench_start_coordinators() {
+  local log_dir="$1"
+  local n="${COORDINATORS:-2}"
+  local base="${COORD_BASE_PORT:-50071}"
+  BENCH_COORD_ADDRS=()
+  local i port addr
+  for ((i = 0; i < n; i++)); do
+    port=$((base + i))
+    addr="127.0.0.1:${port}"
+    BENCH_COORD_ADDRS+=("$addr")
+    "$ROOT/bin/coordinator" \
+      -addr "$addr" \
+      -id "c${i}" \
+      -shard-addrs "$BENCH_ADDRS_CSV" \
+      -inject-delay "${INJECT_DELAY:-0}" \
+      >"${log_dir}/coordinator-${i}.log" 2>&1 &
+    BENCH_EXTRA_PIDS+=("$!")
+  done
+  BENCH_COORD_CSV=$(IFS=,; echo "${BENCH_COORD_ADDRS[*]}")
+  for addr in "${BENCH_COORD_ADDRS[@]}"; do
+    if ! bench_wait_tcp "$addr"; then
+      echo "bench: coordinator health check failed for $addr" >&2
+      exit 1
+    fi
+  done
 }

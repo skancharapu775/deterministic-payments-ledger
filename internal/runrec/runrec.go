@@ -180,11 +180,16 @@ func AttachChecker(resultPath string, rep check.Report) error {
 	return appendIndex(filepath.Dir(resultPath), r)
 }
 
+var indexHeader = []string{
+	"timestamp", "commit", "label", "shards", "rate", "skew",
+	"throughput", "drain_seconds", "p50_micros", "p99_micros", "p999_micros", "checker",
+	"mode", "cross_shard_pct", "epoch_ms", "inject_delay",
+}
+
 func appendIndex(dir string, r Result) error {
 	path := filepath.Join(dir, IndexFile)
-	needHeader := false
-	if st, err := os.Stat(path); err != nil || st.Size() == 0 {
-		needHeader = true
+	if err := ensureIndexHeader(path); err != nil {
+		return err
 	}
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
@@ -192,12 +197,63 @@ func appendIndex(dir string, r Result) error {
 	}
 	defer f.Close()
 	w := csv.NewWriter(f)
-	if needHeader {
-		_ = w.Write([]string{
-			"timestamp", "commit", "label", "shards", "rate", "skew",
-			"throughput", "drain_seconds", "p50_micros", "p99_micros", "p999_micros", "checker",
-		})
+	_ = w.Write(indexRow(r))
+	w.Flush()
+	return w.Error()
+}
+
+func ensureIndexHeader(path string) error {
+	st, err := os.Stat(path)
+	if err != nil || st.Size() == 0 {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+		if err != nil {
+			return err
+		}
+		w := csv.NewWriter(f)
+		_ = w.Write(indexHeader)
+		w.Flush()
+		cerr := f.Close()
+		if err := w.Error(); err != nil {
+			return err
+		}
+		return cerr
 	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	rows, err := csv.NewReader(f).ReadAll()
+	_ = f.Close()
+	if err != nil {
+		return err
+	}
+	if len(rows) > 0 && len(rows[0]) >= len(indexHeader) && rows[0][len(rows[0])-1] == "inject_delay" {
+		return nil
+	}
+	out, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	w := csv.NewWriter(out)
+	_ = w.Write(indexHeader)
+	for i, row := range rows {
+		if i == 0 {
+			continue
+		}
+		for len(row) < len(indexHeader) {
+			row = append(row, "")
+		}
+		_ = w.Write(row)
+	}
+	w.Flush()
+	cerr := out.Close()
+	if err := w.Error(); err != nil {
+		return err
+	}
+	return cerr
+}
+
+func indexRow(r Result) []string {
 	skew := r.Config.PayerMode
 	if skew == "zipf" {
 		skew = fmt.Sprintf("zipf:%g", r.Config.ZipfS)
@@ -206,7 +262,11 @@ func appendIndex(dir string, r Result) error {
 	if r.Checker != nil && r.Checker.Pass {
 		checker = "PASS"
 	}
-	_ = w.Write([]string{
+	mode := r.Config.Mode
+	if mode == "" {
+		mode = "direct"
+	}
+	return []string{
 		r.Timestamp,
 		r.Git.Commit,
 		r.Label,
@@ -219,7 +279,9 @@ func appendIndex(dir string, r Result) error {
 		fmt.Sprintf("%d", r.Metrics.P99Micros),
 		fmt.Sprintf("%d", r.Metrics.P999Micros),
 		checker,
-	})
-	w.Flush()
-	return w.Error()
+		mode,
+		fmt.Sprintf("%d", r.Config.CrossShardPct),
+		fmt.Sprintf("%d", r.Config.EpochMs),
+		r.Config.InjectDelay,
+	}
 }
