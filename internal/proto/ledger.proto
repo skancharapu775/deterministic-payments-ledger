@@ -5,12 +5,38 @@ package ledger.v1;
 option go_package = "github.com/skancharapu775/deterministic-payments-ledger/internal/proto";
 
 // Ledger is the per-shard payments API.
-// Day 1 accepts same-shard transfers only. idempotency_key is part of the
-// request so a later milestone can dedupe, but servers do not check it yet.
+// Direct mode accepts same-shard Transfer only. Sequencer mode applies
+// epochs from EpochStream and exchanges cross-shard decisions with
+// ExchangeChecks. 2PC mode uses Prepare, Commit, and Abort for cross-shard
+// transfers, and Transfer for same-shard transfers.
+// idempotency_key is carried for a later milestone and is not checked yet.
 service Ledger {
   rpc Transfer(TransferRequest) returns (TransferResult);
   rpc Balance(BalanceRequest) returns (BalanceResult);
   rpc DumpState(Empty) returns (State);
+
+  // EpochStream is the long-lived sequencer-to-shard stream. The sequencer
+  // sends epochs; the shard replies with one result batch per epoch.
+  rpc EpochStream(stream Epoch) returns (stream EpochResult);
+
+  // ExchangeChecks delivers one cross-shard decision from the payer shard
+  // to the payee shard.
+  rpc ExchangeChecks(Decision) returns (Empty);
+
+  rpc Prepare(PrepareRequest) returns (PrepareResult);
+  rpc Commit(TxnAccount) returns (TxnAck);
+  rpc Abort(TxnAccount) returns (TxnAck);
+}
+
+// Sequencer orders transfers into epochs and returns each payment's result.
+service Sequencer {
+  rpc Submit(TransferRequest) returns (TransferResult);
+}
+
+// Coordinator runs same-shard transfers in one round and cross-shard
+// transfers with two-phase commit.
+service Coordinator {
+  rpc Transfer(TransferRequest) returns (TransferResult);
 }
 
 message TransferRequest {
@@ -37,4 +63,61 @@ message Empty {}
 
 message State {
   map<string, int64> balances = 1;
+}
+
+message Payment {
+  string idempotency_key = 1;
+  string from = 2;
+  string to = 3;
+  int64 amount_cents = 4;
+}
+
+message Epoch {
+  int64 number = 1;
+  repeated Payment payments = 2;
+}
+
+message PaymentResult {
+  int32 index = 1;
+  bool ok = 2;
+  string reason = 3;
+}
+
+message EpochResult {
+  int64 epoch = 1;
+  repeated PaymentResult results = 2;
+}
+
+message Decision {
+  int64 epoch = 1;
+  int32 index = 2;
+  bool ok = 3;
+  string reason = 4;
+  string from = 5;
+  string to = 6;
+  int64 amount_cents = 7;
+}
+
+message PrepareRequest {
+  string txn_id = 1;
+  string account = 2;
+  // amount_cents is the debit amount when debit is true. Payee prepares
+  // lock the account and ignore the amount.
+  int64 amount_cents = 3;
+  bool debit = 4;
+}
+
+message PrepareResult {
+  bool ok = 1;
+  string reason = 2;
+}
+
+message TxnAccount {
+  string txn_id = 1;
+  string account = 2;
+}
+
+message TxnAck {
+  bool ok = 1;
+  string reason = 2;
 }
