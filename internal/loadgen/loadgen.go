@@ -39,6 +39,8 @@ type Config struct {
 }
 
 // Stats summarizes a completed run.
+// P50/P99/P999 cover every response: ok, rejected, and rpc_error.
+// OKP50/OKP99/OKP999 cover successful transfers only.
 type Stats struct {
 	Scheduled          int64
 	Completed          int64
@@ -48,6 +50,9 @@ type Stats struct {
 	P50Micros          int64
 	P99Micros          int64
 	P999Micros         int64
+	OKP50Micros        int64
+	OKP99Micros        int64
+	OKP999Micros       int64
 	RejectionsByReason map[string]int64
 }
 
@@ -73,7 +78,8 @@ func Run(ctx context.Context, cfg Config) (Stats, error) {
 		return Stats{}, err
 	}
 
-	hist := hdr.New(1, 60_000_000, 3)
+	histAll := hdr.New(1, 60_000_000, 3)
+	histOK := hdr.New(1, 60_000_000, 3)
 	var histMu sync.Mutex
 	var scheduled, completed, okCount atomic.Int64
 	rej := make(map[string]int64)
@@ -132,6 +138,15 @@ func Run(ctx context.Context, cfg Config) (Stats, error) {
 			if latMicros < 1 {
 				latMicros = 1
 			}
+			// Every response is a latency sample, including rejections and
+			// transport errors. Coordinated omission is already handled by
+			// measuring from the scheduled send time.
+			histMu.Lock()
+			recordLatency(histAll, latMicros)
+			if err == nil && res.Ok {
+				recordLatency(histOK, latMicros)
+			}
+			histMu.Unlock()
 			if err != nil {
 				rejMu.Lock()
 				rej["rpc_error"]++
@@ -140,9 +155,6 @@ func Run(ctx context.Context, cfg Config) (Stats, error) {
 			}
 			if res.Ok {
 				okCount.Add(1)
-				histMu.Lock()
-				_ = hist.RecordValue(latMicros)
-				histMu.Unlock()
 				return
 			}
 			reason := res.Reason
@@ -169,9 +181,12 @@ waitInflight:
 		OK:                 okCount.Load(),
 		ThroughputOKPerSec: float64(okCount.Load()) / windowSec,
 		DrainSeconds:       drainSec,
-		P50Micros:          percentile(hist, &histMu, 50),
-		P99Micros:          percentile(hist, &histMu, 99),
-		P999Micros:         percentile(hist, &histMu, 99.9),
+		P50Micros:          percentile(histAll, &histMu, 50),
+		P99Micros:          percentile(histAll, &histMu, 99),
+		P999Micros:         percentile(histAll, &histMu, 99.9),
+		OKP50Micros:        percentile(histOK, &histMu, 50),
+		OKP99Micros:        percentile(histOK, &histMu, 99),
+		OKP999Micros:       percentile(histOK, &histMu, 99.9),
 		RejectionsByReason: rej,
 	}
 	return st, nil
@@ -180,7 +195,17 @@ waitInflight:
 func percentile(hist *hdr.Histogram, mu *sync.Mutex, p float64) int64 {
 	mu.Lock()
 	defer mu.Unlock()
+	if hist.TotalCount() == 0 {
+		return 0
+	}
 	return hist.ValueAtPercentile(p)
+}
+
+func recordLatency(hist *hdr.Histogram, micros int64) {
+	if micros > 60_000_000 {
+		micros = 60_000_000
+	}
+	_ = hist.RecordValue(micros)
 }
 
 func validate(cfg Config) error {
@@ -321,8 +346,10 @@ func FormatStats(st Stats, duration time.Duration) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "duration=%s scheduled=%d completed=%d ok=%d throughput_ok_per_sec=%.2f drain_seconds=%.2f\n",
 		duration, st.Scheduled, st.Completed, st.OK, st.ThroughputOKPerSec, st.DrainSeconds)
-	fmt.Fprintf(&b, "latency_ok_micros p50=%d p99=%d p99.9=%d\n",
+	fmt.Fprintf(&b, "latency_all_micros p50=%d p99=%d p99.9=%d\n",
 		st.P50Micros, st.P99Micros, st.P999Micros)
+	fmt.Fprintf(&b, "latency_ok_micros p50=%d p99=%d p99.9=%d\n",
+		st.OKP50Micros, st.OKP99Micros, st.OKP999Micros)
 	fmt.Fprint(&b, "rejections:")
 	if len(st.RejectionsByReason) == 0 {
 		fmt.Fprint(&b, " none\n")

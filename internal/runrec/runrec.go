@@ -51,12 +51,17 @@ type LoadConfig struct {
 // ThroughputOKPerSec is successful transfers per second within the scheduled
 // duration window (not including drain). DrainSeconds is wall time after the
 // scheduling window until all in-flight requests finished or timed out.
+// P50/P99/P999 are latencies of every response (ok, rejected, rpc_error).
+// OK percentiles cover successful transfers only.
 type Metrics struct {
 	ThroughputOKPerSec float64          `json:"throughput_ok_per_sec"`
 	DrainSeconds       float64          `json:"drain_seconds"`
 	P50Micros          int64            `json:"p50_micros"`
 	P99Micros          int64            `json:"p99_micros"`
 	P999Micros         int64            `json:"p999_micros"`
+	OKP50Micros        int64            `json:"ok_p50_micros"`
+	OKP99Micros        int64            `json:"ok_p99_micros"`
+	OKP999Micros       int64            `json:"ok_p999_micros"`
 	Scheduled          int64            `json:"scheduled"`
 	Completed          int64            `json:"completed"`
 	OK                 int64            `json:"ok"`
