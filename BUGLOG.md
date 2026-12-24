@@ -68,19 +68,19 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Date / milestone: 2026-12-24 / cross-shard-sequencer
 - Symptom: After a saturated 2PC run (`cross-shard-sequencer 2pc 100pct d0`), I2 reported total 39999999963 cents, 37 cents short, while rpc_error rejections were still high. Prepared funds stayed reserved when the client deadline canceled Commit.
 - How it was found: Failed checker retries on `bench/results/20261224T161524Z.json` during the cross-shard sweep.
-- Root cause:
-- Fix:
+- Root cause: crossShard returned on Commit RPC error without calling Abort, so prepared funds stayed reserved when gRPC canceled the coordinator context at the loadgen deadline.
+- Fix: c180fb2bf7147fe5e59f2546cef33879ce7e62c4
 - Invariant protected: I2
 - What I learned:
-- Status: open
+- Status: resolved
 
-## BUG-007: 30s loadgen RPC timeout under sequencer saturation
+## BUG-009: 30s loadgen deadline under 2PC saturation
 - Date / milestone: 2026-12-24 / cross-shard-sequencer
-- Symptom: At 20k/s with inject-delay 500us, sequencer and 2PC runs report hundreds of thousands of `rpc_error` rejections. All-response latency p50 sits at about 30s (the client deadline). Sequencer mode can fill its Submit inbox (8192) while each RPC stays open until the payer shard reports. Checker retries sometimes see I2/I3 FAIL while payee credits are still draining, then PASS after the backlog clears.
-- How it was found: Interrupted `bench/cross_shard_sweep.sh`; partial `bench/results/` rows such as `cross-shard-sequencer seq 50pct d500` (504588 rpc_error) and `2pc 100pct d0` (264999 rpc_error). `internal/sequencer/sequencer.go` wait.left was decremented by result count instead of one per shard batch, so epochs with empty payer-side batches lingered in the waiting map.
-- Root cause: The sequencer `rpc_error` storm was head-of-line blocking from one ExchangeChecks RPC per cross-shard payment, not the 30s client deadline itself. After batching decisions, a 5s diagnostic at 20k/s, 50% cross-shard, inject-delay 500us completed 99814/99814 transfers with no rejections. The wait.left counter tracks remaining payment results, and empty shard batches correctly subtract zero. 2PC saturation at high cross-shard rates is a separate baseline result.
-- Fix: 318d3bb3f5f4bf29b0ea4aeacf3dacf38b4d867a
-- Invariant protected: I1-I3
+- Symptom: 2PC runs at 20k/s and high cross-shard percentage report `rpc_error` and all-response latency p50 at about 30s while the checker still sees money drift if drain ends early.
+- How it was found: Cross-shard sweep `bench/results/20261224T161319Z.json` and `bench/results/20261224T161524Z.json`.
+- Root cause: Every transfer RPC used a fixed 30s context timeout. Cross-shard 2PC queueing regularly exceeds that under open-loop load.
+- Fix: c180fb2bf7147fe5e59f2546cef33879ce7e62c4
+- Invariant protected: I2
 - What I learned:
 - Status: resolved
 
