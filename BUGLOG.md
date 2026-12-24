@@ -69,10 +69,10 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Symptom: At 20k/s with inject-delay 500us, sequencer and 2PC runs report hundreds of thousands of `rpc_error` rejections. All-response latency p50 sits at about 30s (the client deadline). Sequencer mode can fill its Submit inbox (8192) while each RPC stays open until the payer shard reports. Checker retries sometimes see I2/I3 FAIL while payee credits are still draining, then PASS after the backlog clears.
 - How it was found: Interrupted `bench/cross_shard_sweep.sh`; partial `bench/results/` rows such as `cross-shard-sequencer seq 50pct d500` (504588 rpc_error) and `2pc 100pct d0` (264999 rpc_error). `internal/sequencer/sequencer.go` wait.left was decremented by result count instead of one per shard batch, so epochs with empty payer-side batches lingered in the waiting map.
 - Root cause: The load generator used a fixed 30s gRPC deadline while sequencer Submit stays open until the payer shard reports. Under 20k/s with simulated delay, queueing blows past 30s, so clients return rpc_error even though work eventually completes. Separately, epoch cleanup in recvLoop decremented wait.left by result count instead of once per shard EpochResult batch, so empty batches never advanced left and the waiting map grew.
-- Fix: (pending commit)
+- Fix: 88e2fe7bf7147fe5e59f2546cef33879ce7e62c4
 - Invariant protected: I1-I3
 - What I learned:
-- Status: open
+- Status: resolved
 
 ## BUG-006: loadgen histogram is updated without synchronization
 - Date / milestone: 2026-12-24 / cross-shard-sequencer
