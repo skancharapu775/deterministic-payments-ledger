@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/exec"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/loadgen"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/runrec"
 )
@@ -37,6 +38,10 @@ func main() {
 	requestTimeout := flag.Duration("request-timeout", 0, "per-transfer RPC deadline; 0 uses mode default (30s direct, 15m sequencer/2pc)")
 	epochMs := flag.Int("epoch-ms", 5, "sequencer epoch period, recorded in the result config")
 	maxDrain := flag.Duration("max-drain", 60*time.Second, "stop waiting for in-flight requests this long after the load window and mark the run saturated; 0 waits forever")
+	retryWindow := flag.Duration("retry-window", 10*time.Second, "sequencer mode: retry a failed transfer with the same key for this long, then count it as an unknown outcome; 0 disables retries")
+	attemptTimeout := flag.Duration("attempt-timeout", 2*time.Second, "sequencer mode: per-attempt deadline when retrying")
+	dedupeEpochs := flag.Int64("dedupe-epochs", exec.DefaultDedupeEpochs, "the shards' dedupe window, checked against retry-window and recorded")
+	dropReplyPct := flag.Float64("drop-reply-pct", 0, "the sequencer's reply drop rate, recorded in the result config")
 	flag.Parse()
 
 	addrs := splitAddrs(*addrsFlag)
@@ -69,6 +74,14 @@ func main() {
 		}
 	}
 
+	if execMode == loadgen.ModeSequencer && *retryWindow > 0 {
+		epochLen := time.Duration(*epochMs) * time.Millisecond
+		if min := exec.MinDedupeEpochs(*retryWindow, epochLen); *dedupeEpochs < min {
+			log.Fatalf("loadgen: --dedupe-epochs=%d is below %d, the minimum for retry-window %s at %s epochs (window_epochs > retry_window / epoch_length); a late retry could apply twice",
+				*dedupeEpochs, min, *retryWindow, epochLen)
+		}
+	}
+
 	cfg := loadgen.Config{
 		ShardAddrs:       addrs,
 		NumShards:        *numShards,
@@ -86,6 +99,8 @@ func main() {
 		InjectDelay:      *injectDelay,
 		RequestTimeout:   *requestTimeout,
 		MaxDrain:         *maxDrain,
+		RetryWindow:      *retryWindow,
+		AttemptTimeout:   *attemptTimeout,
 	}
 	st, err := loadgen.Run(context.Background(), cfg)
 	if err != nil {
@@ -96,6 +111,11 @@ func main() {
 	ts := *timestamp
 	if ts == "" {
 		ts = runrec.NewTimestamp()
+	}
+	retryWindowRecord, attemptRecord := "", ""
+	if execMode == loadgen.ModeSequencer && *retryWindow > 0 {
+		retryWindowRecord = retryWindow.String()
+		attemptRecord = loadgen.AttemptDeadline(cfg).String()
 	}
 	status := "drained"
 	if st.Saturated {
@@ -125,6 +145,10 @@ func main() {
 				InjectDelay:      injectDelay.String(),
 				RequestTimeout:   loadgen.RequestDeadline(cfg).String(),
 				MaxDrain:         maxDrain.String(),
+				RetryWindow:      retryWindowRecord,
+				AttemptTimeout:   attemptRecord,
+				DropReplyPct:     *dropReplyPct,
+				DedupeEpochs:     *dedupeEpochs,
 			},
 			Metrics: runrec.Metrics{
 				Status:             status,
@@ -141,6 +165,9 @@ func main() {
 				Completed:          st.Completed,
 				OK:                 st.OK,
 				RejectionsByReason: st.RejectionsByReason,
+				Retries:            st.Retries,
+				DuplicatesDetected: st.DuplicatesDetected,
+				UnknownOutcomes:    st.UnknownOutcomes,
 			},
 		}
 		path, err := runrec.WriteJSON(*resultsDir, ts, result)

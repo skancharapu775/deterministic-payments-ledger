@@ -51,6 +51,12 @@ type LoadConfig struct {
 	InjectDelay      string   `json:"inject_delay,omitempty"`
 	RequestTimeout   string   `json:"request_timeout,omitempty"`
 	MaxDrain         string   `json:"max_drain,omitempty"`
+	// Retry and dedupe settings. DedupeEpochs and DropReplyPct configure the
+	// shards and sequencer; the load generator records them.
+	RetryWindow    string  `json:"retry_window,omitempty"`
+	AttemptTimeout string  `json:"attempt_timeout,omitempty"`
+	DedupeEpochs   int64   `json:"dedupe_epochs,omitempty"`
+	DropReplyPct   float64 `json:"drop_reply_pct,omitempty"`
 }
 
 // Metrics are load-test outcomes.
@@ -76,6 +82,12 @@ type Metrics struct {
 	Completed          int64            `json:"completed"`
 	OK                 int64            `json:"ok"`
 	RejectionsByReason map[string]int64 `json:"rejections_by_reason"`
+	// Retries are extra attempts with the same key; DuplicatesDetected are
+	// responses the payer shard flagged as already applied; UnknownOutcomes
+	// are payments whose retry window ended with no response.
+	Retries            int64 `json:"retries,omitempty"`
+	DuplicatesDetected int64 `json:"duplicates_detected,omitempty"`
+	UnknownOutcomes    int64 `json:"unknown_outcomes,omitempty"`
 }
 
 // Result is stored as bench/results/<timestamp>.json.
