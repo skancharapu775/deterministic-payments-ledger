@@ -109,7 +109,7 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Symptom: A saturated 2PC run left I2 short by 37 cents (`bench/results/20261224T161524Z.json`). Prepare only locks and checks funds; it does not change balances. A short total means a debit committed without the matching credit.
 - How it was found: Checker I2 FAIL on `cross-shard-sequencer 2pc 100pct d0` after the load generator hit its RPC deadline.
 - Root cause: Commit on the payer can succeed and then the payee Commit can fail or be canceled. Abort after that point cannot undo a finished debit, because Abort only releases a still-prepared lock. The earlier BUG-008 change aborted on Commit RPC error, which cannot restore a debit that already committed.
-- Fix:
+- Fix: 7121034a2c643b1b09bfc88c5fd564613638b549
 - Invariant protected: I2
 - What I learned:
-- Status: open
+- Status: resolved
