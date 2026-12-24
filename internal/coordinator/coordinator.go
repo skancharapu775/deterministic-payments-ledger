@@ -112,14 +112,16 @@ func (c *Coordinator) crossShard(ctx context.Context, req *pb.TransferRequest, f
 		return &pb.TransferResult{Ok: false, Reason: r2.GetReason()}, nil
 	}
 
-	c1, err := c.shards[fromShard].Commit(ctx, &pb.TxnAccount{TxnId: txn, Account: req.GetFrom()})
+	// Both prepares succeeded. Finish both commits even if the client
+	// deadline fires. Abort cannot undo a debit that already committed.
+	commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	c1, err := commitWithRetry(commitCtx, c.shards[fromShard], txn, req.GetFrom())
 	if err != nil {
-		abortBoth()
 		return nil, err
 	}
-	c2, err := c.shards[toShard].Commit(ctx, &pb.TxnAccount{TxnId: txn, Account: req.GetTo()})
+	c2, err := commitWithRetry(commitCtx, c.shards[toShard], txn, req.GetTo())
 	if err != nil {
-		abortBoth()
 		return nil, err
 	}
 	if !c1.GetOk() || !c2.GetOk() {
@@ -130,4 +132,19 @@ func (c *Coordinator) crossShard(ctx context.Context, req *pb.TransferRequest, f
 		return &pb.TransferResult{Ok: false, Reason: reason}, nil
 	}
 	return &pb.TransferResult{Ok: true}, nil
+}
+
+func commitWithRetry(ctx context.Context, shard pb.LedgerClient, txn, account string) (*pb.TxnAck, error) {
+	var last error
+	for attempt := 0; attempt < 5; attempt++ {
+		ack, err := shard.Commit(ctx, &pb.TxnAccount{TxnId: txn, Account: account})
+		if err == nil {
+			return ack, nil
+		}
+		last = err
+		if ctx.Err() != nil {
+			return nil, err
+		}
+	}
+	return nil, last
 }

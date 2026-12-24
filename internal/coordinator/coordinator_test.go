@@ -10,6 +10,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
+	"github.com/skancharapu775/deterministic-payments-ledger/check"
 	pb "github.com/skancharapu775/deterministic-payments-ledger/internal/proto"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/shard"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/shardmap"
@@ -66,6 +67,60 @@ func TestCrossShardCommitAndAbort(t *testing.T) {
 	}
 }
 
+func TestCanceledClientStillConservesAfterPrepare(t *testing.T) {
+	const (
+		shards = 2
+		per    = 6
+		start  = int64(1000)
+		n      = 30
+	)
+	addrs, clients, stop := start2PCShardsWithClients(t, shards, per, start)
+	defer stop()
+	co, err := Dial("t", addrs, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer co.Close()
+	groups, err := shardmap.Accounts(shards, per)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	wg.Add(n)
+	for i := 0; i < n; i++ {
+		go func(i int) {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(context.Background(), time.Duration(1+i%3)*time.Millisecond)
+			defer cancel()
+			from, to := groups[0][i%per], groups[1][(i+1)%per]
+			_, _ = co.Transfer(ctx, &pb.TransferRequest{
+				From: from, To: to, AmountCents: 1,
+			})
+		}(i)
+	}
+	wg.Wait()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		states := make([]map[string]int64, shards)
+		for i, c := range clients {
+			dump, err := c.DumpState(context.Background(), &pb.Empty{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			states[i] = dump.GetBalances()
+		}
+		rep := check.Evaluate(states, shards, per, start)
+		if rep.Pass {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("I2 after canceled clients: %+v", rep)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 func TestConcurrentCrossShardConserves(t *testing.T) {
 	const (
 		shards = 2
@@ -117,9 +172,17 @@ func TestConcurrentCrossShardConserves(t *testing.T) {
 
 func start2PCShards(t *testing.T, shards, per int, bal int64) ([]string, func()) {
 	t.Helper()
+	addrs, _, stop := start2PCShardsWithClients(t, shards, per, bal)
+	return addrs, stop
+}
+
+func start2PCShardsWithClients(t *testing.T, shards, per int, bal int64) ([]string, []pb.LedgerClient, func()) {
+	t.Helper()
 	addrs := make([]string, shards)
 	var servers []*grpc.Server
 	var runtimes []*shard.Runtime
+	var conns []*grpc.ClientConn
+	clients := make([]pb.LedgerClient, shards)
 	for i := 0; i < shards; i++ {
 		rt, err := shard.Start2PC(i, shards, per, bal)
 		if err != nil {
@@ -136,7 +199,18 @@ func start2PCShards(t *testing.T, shards, per int, bal int64) ([]string, func())
 		servers = append(servers, gs)
 		go func() { _ = gs.Serve(lis) }()
 	}
-	return addrs, func() {
+	for i, addr := range addrs {
+		conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		conns = append(conns, conn)
+		clients[i] = pb.NewLedgerClient(conn)
+	}
+	return addrs, clients, func() {
+		for _, c := range conns {
+			_ = c.Close()
+		}
 		for _, gs := range servers {
 			gs.Stop()
 		}
