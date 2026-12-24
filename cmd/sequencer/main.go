@@ -24,6 +24,7 @@ func main() {
 	epochMs := flag.Int("epoch-ms", 5, "close an epoch after this many milliseconds")
 	epochMax := flag.Int("epoch-max", 4096, "close an epoch after this many payments")
 	logPath := flag.String("log", "", "append-only epoch log path")
+	injectDelay := flag.Duration("inject-delay", 0, "sleep before each RPC to a shard")
 	flag.Parse()
 
 	addrs := splitAddrs(*shardAddrs)
@@ -37,11 +38,12 @@ func main() {
 		log.Fatal("sequencer: --log is required")
 	}
 	seq, err := sequencer.Start(sequencer.Config{
-		ShardAddrs: addrs,
-		NumShards:  *numShards,
-		EpochMs:    *epochMs,
-		EpochMax:   *epochMax,
-		LogPath:    *logPath,
+		ShardAddrs:  addrs,
+		NumShards:   *numShards,
+		EpochMs:     *epochMs,
+		EpochMax:    *epochMax,
+		LogPath:     *logPath,
+		InjectDelay: *injectDelay,
 	})
 	if err != nil {
 		log.Fatal(err)

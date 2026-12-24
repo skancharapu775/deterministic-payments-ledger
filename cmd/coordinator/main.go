@@ -21,13 +21,14 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:50071", "listen address")
 	id := flag.String("id", "c0", "coordinator id, unique among coordinators")
 	shardAddrs := flag.String("shard-addrs", "", "comma-separated shard addresses in shard-id order")
+	injectDelay := flag.Duration("inject-delay", 0, "sleep before each RPC to a shard")
 	flag.Parse()
 
 	addrs := splitAddrs(*shardAddrs)
 	if len(addrs) == 0 {
 		log.Fatal("coordinator: --shard-addrs is required")
 	}
-	co, err := coordinator.Dial(*id, addrs)
+	co, err := coordinator.Dial(*id, addrs, *injectDelay)
 	if err != nil {
 		log.Fatal(err)
 	}

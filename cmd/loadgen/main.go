@@ -33,6 +33,8 @@ func main() {
 	crossPct := flag.Int("cross-shard-pct", 0, "percent of transfers whose payee is on another shard")
 	sequencerAddr := flag.String("sequencer", "", "sequencer address for --mode=sequencer")
 	coordinators := flag.String("coordinators", "", "comma-separated coordinator addresses for --mode=2pc")
+	injectDelay := flag.Duration("inject-delay", 0, "sleep before each outbound RPC")
+	epochMs := flag.Int("epoch-ms", 5, "sequencer epoch period, recorded in the result config")
 	flag.Parse()
 
 	addrs := splitAddrs(*addrsFlag)
@@ -79,6 +81,7 @@ func main() {
 		Mode:             execMode,
 		CrossShardPct:    *crossPct,
 		Targets:          targets,
+		InjectDelay:      *injectDelay,
 	}
 	st, err := loadgen.Run(context.Background(), cfg)
 	if err != nil {
@@ -110,6 +113,8 @@ func main() {
 				ShardAddrs:       addrs,
 				Mode:             execMode,
 				CrossShardPct:    *crossPct,
+				EpochMs:          *epochMs,
+				InjectDelay:      injectDelay.String(),
 			},
 			Metrics: runrec.Metrics{
 				ThroughputOKPerSec: st.ThroughputOKPerSec,

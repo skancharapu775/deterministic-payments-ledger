@@ -24,7 +24,7 @@ func TestCrossShardCommitAndAbort(t *testing.T) {
 	addrs, stop := start2PCShards(t, shards, per, start)
 	defer stop()
 
-	co, err := Dial("t", addrs)
+	co, err := Dial("t", addrs, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +75,7 @@ func TestConcurrentCrossShardConserves(t *testing.T) {
 	)
 	addrs, stop := start2PCShards(t, shards, per, start)
 	defer stop()
-	co, err := Dial("t", addrs)
+	co, err := Dial("t", addrs, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

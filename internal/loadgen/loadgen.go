@@ -14,6 +14,7 @@ import (
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
 
 	pb "github.com/skancharapu775/deterministic-payments-ledger/internal/proto"
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/rpcdelay"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/shardmap"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -44,7 +45,8 @@ type Config struct {
 	CrossShardPct    int
 	// Targets are sequencer or coordinator addresses. Direct mode ignores them
 	// and sends each transfer to the payer's shard.
-	Targets []string
+	Targets     []string
+	InjectDelay time.Duration
 }
 
 // Stats summarizes a completed run.
@@ -292,7 +294,7 @@ func dialTargets(cfg Config) (func(shardID int) transferFunc, func(), error) {
 	}
 	switch mode {
 	case ModeDirect:
-		clients, cleanup, err := dialLedger(cfg.ShardAddrs)
+		clients, cleanup, err := dialLedger(cfg.ShardAddrs, cfg.InjectDelay)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -303,7 +305,7 @@ func dialTargets(cfg Config) (func(shardID int) transferFunc, func(), error) {
 			}
 		}, cleanup, nil
 	case ModeSequencer:
-		conn, err := grpc.NewClient(cfg.Targets[0], grpc.WithTransportCredentials(insecure.NewCredentials()))
+		conn, err := grpc.NewClient(cfg.Targets[0], dialOpts(cfg.InjectDelay)...)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -317,7 +319,7 @@ func dialTargets(cfg Config) (func(shardID int) transferFunc, func(), error) {
 		clients := make([]pb.CoordinatorClient, len(cfg.Targets))
 		conns := make([]*grpc.ClientConn, len(cfg.Targets))
 		for i, addr := range cfg.Targets {
-			conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+			conn, err := grpc.NewClient(addr, dialOpts(cfg.InjectDelay)...)
 			if err != nil {
 				closeConns(conns[:i])
 				return nil, nil, err
@@ -337,11 +339,16 @@ func dialTargets(cfg Config) (func(shardID int) transferFunc, func(), error) {
 	}
 }
 
-func dialLedger(addrs []string) ([]pb.LedgerClient, func(), error) {
+func dialOpts(delay time.Duration) []grpc.DialOption {
+	opts := []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
+	return append(opts, rpcdelay.DialOptions(delay)...)
+}
+
+func dialLedger(addrs []string, delay time.Duration) ([]pb.LedgerClient, func(), error) {
 	out := make([]pb.LedgerClient, len(addrs))
 	conns := make([]*grpc.ClientConn, len(addrs))
 	for i, addr := range addrs {
-		conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		conn, err := grpc.NewClient(addr, dialOpts(delay)...)
 		if err != nil {
 			closeConns(conns[:i])
 			return nil, nil, fmt.Errorf("shard %d %s: %w", i, addr, err)

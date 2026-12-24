@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/exec"
 	pb "github.com/skancharapu775/deterministic-payments-ledger/internal/proto"
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/rpcdelay"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/shardmap"
 )
 
@@ -38,7 +40,7 @@ func (r *Runtime) Close() {
 
 // StartSequencer seeds the shard and runs the epoch executor.
 // shardAddrs is indexed by shard id and is used only to send ExchangeChecks.
-func StartSequencer(shardID, numShards, accountsPerShard int, startingBalance int64, shardAddrs []string) (*Runtime, error) {
+func StartSequencer(shardID, numShards, accountsPerShard int, startingBalance int64, shardAddrs []string, injectDelay time.Duration) (*Runtime, error) {
 	if len(shardAddrs) != numShards {
 		return nil, fmt.Errorf("shard: need %d shard addresses, got %d", numShards, len(shardAddrs))
 	}
@@ -55,7 +57,9 @@ func StartSequencer(shardID, numShards, accountsPerShard int, startingBalance in
 		if i == shardID {
 			continue
 		}
-		conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		opts := []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
+		opts = append(opts, rpcdelay.DialOptions(injectDelay)...)
+		conn, err := grpc.NewClient(addr, opts...)
 		if err != nil {
 			rt.Close()
 			return nil, fmt.Errorf("shard: dial %s: %w", addr, err)

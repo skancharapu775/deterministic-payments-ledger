@@ -13,16 +13,18 @@ import (
 
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/epochlog"
 	pb "github.com/skancharapu775/deterministic-payments-ledger/internal/proto"
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/rpcdelay"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/shardmap"
 )
 
 // Config controls epoching and shard connections.
 type Config struct {
-	ShardAddrs []string
-	NumShards  int
-	EpochMs    int
-	EpochMax   int
-	LogPath    string
+	ShardAddrs  []string
+	NumShards   int
+	EpochMs     int
+	EpochMax    int
+	LogPath     string
+	InjectDelay time.Duration
 }
 
 type pending struct {
@@ -86,7 +88,9 @@ func Start(cfg Config) (*Sequencer, error) {
 		stop:    make(chan struct{}),
 	}
 	for i, addr := range cfg.ShardAddrs {
-		conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		opts := []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
+		opts = append(opts, rpcdelay.DialOptions(cfg.InjectDelay)...)
+		conn, err := grpc.NewClient(addr, opts...)
 		if err != nil {
 			s.Close()
 			return nil, fmt.Errorf("sequencer: dial shard %d: %w", i, err)

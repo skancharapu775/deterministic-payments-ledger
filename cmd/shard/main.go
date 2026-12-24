@@ -30,6 +30,7 @@ func main() {
 	pprofAddr := flag.String("pprof", "", "if set, serve Go pprof on this address (e.g. 127.0.0.1:6060)")
 	mode := flag.String("mode", "direct", "direct, sequencer, or 2pc")
 	shardAddrs := flag.String("shard-addrs", "", "comma-separated shard addresses, required in sequencer mode")
+	injectDelay := flag.Duration("inject-delay", 0, "sleep before each outbound shard-to-shard RPC")
 	flag.Parse()
 
 	if *pprofAddr != "" {
@@ -68,7 +69,7 @@ func main() {
 	case "sequencer":
 		addrs := splitAddrs(*shardAddrs)
 		var err error
-		runtime, err = shard.StartSequencer(*shardID, *numShards, *accounts, *balance, addrs)
+		runtime, err = shard.StartSequencer(*shardID, *numShards, *accounts, *balance, addrs, *injectDelay)
 		if err != nil {
 			log.Fatal(err)
 		}

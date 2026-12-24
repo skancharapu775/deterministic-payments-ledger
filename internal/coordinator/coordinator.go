@@ -9,9 +9,12 @@ import (
 	"sync/atomic"
 
 	"google.golang.org/grpc"
+	"time"
+
 	"google.golang.org/grpc/credentials/insecure"
 
 	pb "github.com/skancharapu775/deterministic-payments-ledger/internal/proto"
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/rpcdelay"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/shardmap"
 )
 
@@ -26,13 +29,15 @@ type Coordinator struct {
 }
 
 // Dial connects to every shard.
-func Dial(id string, shardAddrs []string) (*Coordinator, error) {
+func Dial(id string, shardAddrs []string, injectDelay time.Duration) (*Coordinator, error) {
 	if len(shardAddrs) == 0 {
 		return nil, fmt.Errorf("coordinator: shard addresses required")
 	}
 	c := &Coordinator{id: id, numShards: len(shardAddrs)}
 	for i, addr := range shardAddrs {
-		conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		opts := []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
+		opts = append(opts, rpcdelay.DialOptions(injectDelay)...)
+		conn, err := grpc.NewClient(addr, opts...)
 		if err != nil {
 			c.Close()
 			return nil, fmt.Errorf("coordinator: dial shard %d: %w", i, err)

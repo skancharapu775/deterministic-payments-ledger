@@ -135,7 +135,7 @@ func startShards(t *testing.T, shards, per int, bal int64) ([]string, []pb.Ledge
 	var runtimes []*shard.Runtime
 	var servers []*grpc.Server
 	for i := 0; i < shards; i++ {
-		rt, err := shard.StartSequencer(i, shards, per, bal, addrs)
+		rt, err := shard.StartSequencer(i, shards, per, bal, addrs, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
