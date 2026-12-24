@@ -122,6 +122,11 @@ func TestSubmitSameAndCrossShard(t *testing.T) {
 
 func startShards(t *testing.T, shards, per int, bal int64) ([]string, []pb.LedgerClient, func()) {
 	t.Helper()
+	return startShardsWith(t, shards, per, bal, shard.Options{})
+}
+
+func startShardsWith(t *testing.T, shards, per int, bal int64, opts shard.Options) ([]string, []pb.LedgerClient, func()) {
+	t.Helper()
 	listeners := make([]net.Listener, shards)
 	addrs := make([]string, shards)
 	for i := 0; i < shards; i++ {
@@ -135,7 +140,7 @@ func startShards(t *testing.T, shards, per int, bal int64) ([]string, []pb.Ledge
 	var runtimes []*shard.Runtime
 	var servers []*grpc.Server
 	for i := 0; i < shards; i++ {
-		rt, err := shard.StartSequencer(i, shards, per, bal, addrs, 0)
+		rt, err := shard.StartSequencerWith(i, shards, per, bal, addrs, 0, opts)
 		if err != nil {
 			t.Fatal(err)
 		}

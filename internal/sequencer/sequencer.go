@@ -101,6 +101,11 @@ type Sequencer struct {
 	// so the loop goroutine may read it without a lock.
 	table *escrow.Table
 
+	// Rebalance operations asked for by shards, waiting for the next epoch.
+	// donorTurn picks donors round-robin per account. Both guarded by mu.
+	sysOps    []pending
+	donorTurn map[string]int
+
 	stop chan struct{}
 	wg   sync.WaitGroup
 }
@@ -142,7 +147,9 @@ func Start(cfg Config) (*Sequencer, error) {
 		waiting: make(map[int64]*epochWait),
 		dropRNG: rand.New(rand.NewPCG(cfg.DropSeed, cfg.DropSeed^0x9e3779b97f4a7c15)),
 		table:   escrow.NewTable(cfg.NumShards),
-		stop:    make(chan struct{}),
+
+		donorTurn: make(map[string]int),
+		stop:      make(chan struct{}),
 	}
 	for i, addr := range cfg.ShardAddrs {
 		opts := []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
@@ -242,10 +249,16 @@ func (s *Sequencer) loop() {
 	defer ticker.Stop()
 	var batch []pending
 	flush := func() {
-		if len(batch) == 0 {
+		// The sequencer's own operations go first, so a rebalance asked for
+		// in one epoch is in effect before that epoch's payments.
+		s.mu.Lock()
+		sys := s.sysOps
+		s.sysOps = nil
+		s.mu.Unlock()
+		if len(batch) == 0 && len(sys) == 0 {
 			return
 		}
-		s.closeEpoch(batch)
+		s.closeEpoch(append(sys, batch...))
 		batch = nil
 	}
 	for {
@@ -348,10 +361,46 @@ func (s *Sequencer) noteShardBatch(shard int, batch *pb.EpochResult) {
 			}
 		}
 	}
+	for _, rq := range batch.GetRebalanceRequests() {
+		s.queueRebalance(rq.GetAccount(), int(rq.GetShard()))
+	}
 	wait.left--
 	if wait.left <= 0 {
 		delete(s.waiting, batch.GetEpoch())
 	}
+}
+
+// queueRebalance turns a shard's request into a REBALANCE operation: the
+// recipient is the asking shard, the donor is the next other slice shard in
+// round-robin order, and the donor gives half its slice. The choice is made
+// here, once, and written to the log; no shard repeats it from its own state.
+// The caller holds s.mu.
+func (s *Sequencer) queueRebalance(account string, recipient int) {
+	if s.cfg.Escrow != EscrowOn {
+		return
+	}
+	info, ok := s.table.Escrowed(account)
+	if !ok || !info.HasSlice(recipient) {
+		return
+	}
+	var donors []int
+	for _, sh := range info.Shards {
+		if sh != recipient {
+			donors = append(donors, sh)
+		}
+	}
+	if len(donors) == 0 {
+		return
+	}
+	donor := donors[s.donorTurn[account]%len(donors)]
+	s.donorTurn[account]++
+	s.sysOps = append(s.sysOps, pending{op: &pb.Payment{
+		Kind:      pb.OpKind_OP_REBALANCE,
+		Account:   account,
+		Donor:     int32(donor),
+		Recipient: int32(recipient),
+		Divisor:   2,
+	}})
 }
 
 // ReporterShard returns the shard whose result answers a payment: the shard

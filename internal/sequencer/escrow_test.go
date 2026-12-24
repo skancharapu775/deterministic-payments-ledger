@@ -2,10 +2,14 @@ package sequencer
 
 import (
 	"context"
+	"reflect"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/epochlog"
 	pb "github.com/skancharapu775/deterministic-payments-ledger/internal/proto"
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/shard"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/shardmap"
 )
 
@@ -92,5 +96,106 @@ func TestOffModeNeverPromotes(t *testing.T) {
 func TestUnknownEscrowModeIsRejected(t *testing.T) {
 	if _, err := Start(Config{ShardAddrs: []string{"a"}, NumShards: 1, LogPath: t.TempDir() + "/l", Escrow: "bogus"}); err == nil {
 		t.Fatal("bogus escrow mode accepted")
+	}
+}
+
+// A shard that runs short of a hot account's slice asks; the sequencer logs a
+// REBALANCE choosing the donor and amount; replaying the log from scratch
+// rebuilds exactly the state the live shards reached.
+func TestOnModeRebalancesAndTheLogReplaysToTheSameState(t *testing.T) {
+	const shards, per, start = 2, 8, int64(1000)
+	hot, _ := shardmap.Hottest(shards, per, 1)
+	seq, clients := startSeqWith(t, shards, per, start,
+		Config{Escrow: EscrowOn, HotAccounts: hot},
+		shard.Options{RebalanceThreshold: 0.5})
+	logPath := seq.cfg.LogPath
+	groups, _ := shardmap.Accounts(shards, per)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	// Shard 1's slice starts at 500; drawing 300 leaves 200 < 250.
+	res, err := seq.Submit(ctx, &pb.TransferRequest{IdempotencyKey: "a", From: hot[0], To: groups[1][1], AmountCents: 300})
+	if err != nil || !res.GetOk() {
+		t.Fatalf("payment = %+v %v", res, err)
+	}
+	sliceOn1 := func() int64 {
+		st, err := clients[1].DumpState(context.Background(), &pb.Empty{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st.GetSlices()[hot[0]]
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for sliceOn1() <= 200 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := sliceOn1(); got != 450 {
+		t.Fatalf("shard 1 slice = %d after the rebalance, want 450 (200 + half of shard 0's 500)", got)
+	}
+
+	epochs, err := epochlog.ReadAll(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rebalances int
+	for _, ep := range epochs {
+		for _, p := range ep.GetPayments() {
+			if p.GetKind() == pb.OpKind_OP_REBALANCE {
+				rebalances++
+				if p.GetRecipient() != 1 || p.GetDonor() != 0 || p.GetDivisor() != 2 {
+					t.Fatalf("logged rebalance = %+v", p)
+				}
+			}
+		}
+	}
+	if rebalances != 1 {
+		t.Fatalf("log holds %d rebalances, want 1", rebalances)
+	}
+
+	// Replay the log on fresh engines.
+	engines := make([]*shard.Engine, shards)
+	for i := range engines {
+		eng, err := shard.NewEngine(i, shards, per, start)
+		if err != nil {
+			t.Fatal(err)
+		}
+		engines[i] = eng
+	}
+	for _, eng := range engines {
+		eng.SendBatch = func(dest int, ds []shard.Decision) {
+			for _, d := range ds {
+				engines[dest].DeliverDecision(d)
+			}
+		}
+	}
+	for _, ep := range epochs {
+		var wg sync.WaitGroup
+		for _, eng := range engines {
+			wg.Add(1)
+			go func() { defer wg.Done(); eng.ApplyEpoch(shard.EpochFromProto(ep)) }()
+		}
+		wg.Wait()
+	}
+	for i, eng := range engines {
+		live, err := clients[i].DumpState(context.Background(), &pb.Empty{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(eng.State.Balances, live.GetBalances()) {
+			t.Fatalf("shard %d balances differ after replay", i)
+		}
+		if len(eng.State.Slices) != len(live.GetSlices()) || (len(live.GetSlices()) > 0 && !reflect.DeepEqual(eng.State.Slices, live.GetSlices())) {
+			t.Fatalf("shard %d slices differ after replay: %v vs %v", i, eng.State.Slices, live.GetSlices())
+		}
+	}
+}
+
+func TestRebalanceRequestsAreIgnoredOutsideOnMode(t *testing.T) {
+	for _, mode := range []string{EscrowStatic, EscrowStaticPeriodic} {
+		s := &Sequencer{cfg: Config{Escrow: mode}, donorTurn: map[string]int{}}
+		s.queueRebalance("x", 0)
+		if len(s.sysOps) != 0 {
+			t.Fatalf("%s queued a rebalance", mode)
+		}
 	}
 }

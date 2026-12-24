@@ -8,12 +8,18 @@ import (
 	"time"
 
 	pb "github.com/skancharapu775/deterministic-payments-ledger/internal/proto"
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/shard"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/shardmap"
 )
 
 func startSeq(t *testing.T, shards, per int, start int64, cfg Config) (*Sequencer, []pb.LedgerClient) {
 	t.Helper()
-	addrs, clients, stop := startShards(t, shards, per, start)
+	return startSeqWith(t, shards, per, start, cfg, shard.Options{})
+}
+
+func startSeqWith(t *testing.T, shards, per int, start int64, cfg Config, opts shard.Options) (*Sequencer, []pb.LedgerClient) {
+	t.Helper()
+	addrs, clients, stop := startShardsWith(t, shards, per, start, opts)
 	t.Cleanup(stop)
 	cfg.ShardAddrs = addrs
 	cfg.NumShards = shards

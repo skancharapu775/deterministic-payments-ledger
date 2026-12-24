@@ -132,6 +132,12 @@ func (s *Server) runEpochs(eng *Engine) {
 			for _, ready := range gate.push(ep) {
 				results := eng.ApplyEpoch(ready)
 				batch := &pb.EpochResult{Epoch: ready.Number}
+				for _, rq := range eng.RebalanceRequests() {
+					batch.RebalanceRequests = append(batch.RebalanceRequests, &pb.RebalanceRequest{
+						Account: rq.Account,
+						Shard:   int32(rq.Shard),
+					})
+				}
 				for _, r := range results {
 					batch.Results = append(batch.Results, &pb.PaymentResult{
 						Index:     r.Index,
@@ -174,21 +180,7 @@ func (s *Server) EpochStream(stream pb.Ledger_EpochStreamServer) error {
 				errCh <- err
 				return
 			}
-			converted := Epoch{Number: ep.GetNumber()}
-			for _, p := range ep.GetPayments() {
-				converted.Payments = append(converted.Payments, Payment{
-					Key:       p.GetIdempotencyKey(),
-					From:      p.GetFrom(),
-					To:        p.GetTo(),
-					Amount:    p.GetAmountCents(),
-					Kind:      p.GetKind(),
-					Account:   p.GetAccount(),
-					Slices:    int(p.GetSlices()),
-					Donor:     int(p.GetDonor()),
-					Recipient: int(p.GetRecipient()),
-					Divisor:   int(p.GetDivisor()),
-				})
-			}
+			converted := EpochFromProto(ep)
 			select {
 			case s.epochs <- converted:
 			case <-s.stop:
@@ -241,4 +233,25 @@ func (s *Server) ExchangeChecks(ctx context.Context, batch *pb.DecisionBatch) (*
 		})
 	}
 	return &pb.Empty{}, nil
+}
+
+// EpochFromProto converts a logged epoch into the engine's form. The shards
+// and any replay of the epoch log use this one conversion.
+func EpochFromProto(ep *pb.Epoch) Epoch {
+	converted := Epoch{Number: ep.GetNumber()}
+	for _, p := range ep.GetPayments() {
+		converted.Payments = append(converted.Payments, Payment{
+			Key:       p.GetIdempotencyKey(),
+			From:      p.GetFrom(),
+			To:        p.GetTo(),
+			Amount:    p.GetAmountCents(),
+			Kind:      p.GetKind(),
+			Account:   p.GetAccount(),
+			Slices:    int(p.GetSlices()),
+			Donor:     int(p.GetDonor()),
+			Recipient: int(p.GetRecipient()),
+			Divisor:   int(p.GetDivisor()),
+		})
+	}
+	return converted
 }

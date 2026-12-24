@@ -141,6 +141,13 @@ type Engine struct {
 	// Table says which accounts are escrowed. It is built only from PROMOTE
 	// operations in the log, so every shard and the sequencer agree on it.
 	Table *escrow.Table
+	// RebalanceThreshold, when above zero, makes this shard ask for a
+	// rebalance of any slice that falls below this fraction of its initial
+	// size. Zero disables requests. The shard only asks; the sequencer decides
+	// and logs the REBALANCE, so the log stays the one source of truth.
+	RebalanceThreshold float64
+	sliceInit          map[string]int64 // account -> slice size at promotion
+	rebalPending       map[string]bool  // account -> a request is outstanding
 	// DedupeEpochs is how many epochs an idempotency key is remembered.
 	// Expiry is by epoch number, so every replica of the log agrees on it.
 	DedupeEpochs int64
@@ -157,6 +164,8 @@ type Options struct {
 	Overrides map[string]int64
 	// DedupeEpochs is the idempotency-key window; zero uses the default.
 	DedupeEpochs int64
+	// RebalanceThreshold enables on-demand rebalance requests; see Engine.
+	RebalanceThreshold float64
 }
 
 // NewEngine seeds one shard's balances.
@@ -181,8 +190,12 @@ func NewEngineWith(shardID, numShards, accountsPerShard int, startingBalance int
 		State:        st,
 		Table:        escrow.NewTable(numShards),
 		DedupeEpochs: window,
-		decisions:    newDecisionBox(),
-		pending:      make(map[int][]Decision),
+
+		RebalanceThreshold: opts.RebalanceThreshold,
+		sliceInit:          make(map[string]int64),
+		rebalPending:       make(map[string]bool),
+		decisions:          newDecisionBox(),
+		pending:            make(map[int][]Decision),
 	}, nil
 }
 
@@ -238,6 +251,8 @@ func (e *Engine) ApplyEpoch(ep Epoch) []PayResult {
 		switch p.Kind {
 		case pb.OpKind_OP_PROMOTE:
 			e.applyPromote(ep.Number, idx, p)
+		case pb.OpKind_OP_REBALANCE:
+			e.applyRebalance(ep.Number, idx, p)
 		default:
 			if r, ok := e.applyTransfer(ep.Number, idx, p); ok {
 				out = append(out, r)
@@ -295,6 +310,7 @@ func (e *Engine) applyPromote(epoch int64, idx int32, p Payment) {
 	switch {
 	case e.ShardID == info.Home:
 		each, _ := exec.PromoteOwner(e.State, p.Account, len(info.Shards))
+		e.sliceInit[p.Account] = each
 		for _, s := range info.Shards[1:] {
 			e.bufferDecision(s, Decision{Epoch: epoch, Index: idx, OK: true, From: p.Account, To: p.Account, Amount: each})
 		}
@@ -302,7 +318,65 @@ func (e *Engine) applyPromote(epoch int64, idx int32, p Payment) {
 		e.flushDecisions()
 		d := e.decisions.wait(epoch, idx)
 		exec.InstallSlice(e.State, p.Account, d.Amount)
+		e.sliceInit[p.Account] = d.Amount
 	}
+}
+
+// applyRebalance moves floor(slice/divisor) of an account's slice from the
+// donor shard to the recipient shard. The donor and recipient are named in the
+// operation, so no shard consults its own state to choose them. Every shard
+// evaluates the guard the same way; an operation naming a shard without a
+// slice moves nothing anywhere.
+func (e *Engine) applyRebalance(epoch int64, idx int32, p Payment) {
+	donor, recipient := p.Donor, p.Recipient
+	info, escrowed := e.Table.Escrowed(p.Account)
+	valid := escrowed && donor != recipient && info.HasSlice(donor) && info.HasSlice(recipient)
+	if e.ShardID == recipient {
+		// Whatever happens to the operation, this shard's request is answered.
+		defer delete(e.rebalPending, p.Account)
+	}
+	if !valid {
+		return
+	}
+	switch e.ShardID {
+	case donor:
+		amt := exec.RebalanceTake(e.State, p.Account, p.Divisor)
+		e.bufferDecision(recipient, Decision{Epoch: epoch, Index: idx, OK: true, From: p.Account, To: p.Account, Amount: amt})
+	case recipient:
+		e.flushDecisions()
+		d := e.decisions.wait(epoch, idx)
+		_ = exec.RebalanceGive(e.State, p.Account, d.Amount)
+	}
+}
+
+// RebalanceRequest asks the sequencer to top up this shard's slice.
+type RebalanceRequest struct {
+	Account string
+	Shard   int
+}
+
+// RebalanceRequests lists the slices on this shard that have fallen below the
+// threshold and have no request outstanding. The executor calls it after each
+// epoch. A request stays outstanding until a REBALANCE naming this shard as
+// recipient is applied, so a shard asks at most once at a time per account.
+func (e *Engine) RebalanceRequests() []RebalanceRequest {
+	if e.RebalanceThreshold <= 0 {
+		return nil
+	}
+	var out []RebalanceRequest
+	for _, acct := range e.Table.Accounts() {
+		init := e.sliceInit[acct]
+		if init <= 0 || e.rebalPending[acct] {
+			continue
+		}
+		bal, ok := exec.SliceBalance(e.State, acct)
+		if !ok || float64(bal) >= e.RebalanceThreshold*float64(init) {
+			continue
+		}
+		e.rebalPending[acct] = true
+		out = append(out, RebalanceRequest{Account: acct, Shard: e.ShardID})
+	}
+	return out
 }
 
 // Snapshot copies balances. The caller must be the executor, or must call

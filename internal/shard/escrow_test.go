@@ -241,3 +241,100 @@ func TestEscrowWorkloadConservesMoneyAndIsDeterministic(t *testing.T) {
 		t.Fatal("two runs of the same log diverged")
 	}
 }
+
+func rebalanceOp(account string, donor, recipient, divisor int) Payment {
+	return Payment{Kind: pb.OpKind_OP_REBALANCE, Account: account, Donor: donor, Recipient: recipient, Divisor: divisor}
+}
+
+func sliceAt(t *testing.T, e *Engine, account string) int64 {
+	t.Helper()
+	v, ok := exec.SliceBalance(e.State, account)
+	if !ok {
+		t.Fatalf("shard %d has no slice of %s", e.ShardID, account)
+	}
+	return v
+}
+
+func TestRebalanceMovesAFractionOfTheDonorsSlice(t *testing.T) {
+	engines, _, hot := escrowSetup(t, escShards)
+	applyAll(engines, Epoch{Number: 2, Payments: []Payment{rebalanceOp(hot, 1, 3, 2)}})
+	if got := sliceAt(t, engines[1], hot); got != 125 {
+		t.Fatalf("donor slice = %d, want 125", got)
+	}
+	if got := sliceAt(t, engines[3], hot); got != 375 {
+		t.Fatalf("recipient slice = %d, want 375", got)
+	}
+	if got := sliceAt(t, engines[0], hot); got != 250 {
+		t.Fatalf("bystander slice = %d, want 250", got)
+	}
+	if got, want := total(engines), int64(escShards*escPer)*escBal; got != want {
+		t.Fatalf("total = %d, want %d", got, want)
+	}
+	// Divisor 1 gives the whole slice.
+	applyAll(engines, Epoch{Number: 3, Payments: []Payment{rebalanceOp(hot, 3, 0, 1)}})
+	if sliceAt(t, engines[3], hot) != 0 || sliceAt(t, engines[0], hot) != 625 {
+		t.Fatalf("divisor 1: %d %d", sliceAt(t, engines[3], hot), sliceAt(t, engines[0], hot))
+	}
+}
+
+func TestRebalanceNamingAShardWithoutASliceMovesNothing(t *testing.T) {
+	engines, _, hot := escrowSetup(t, 2) // slices on shards 0 and 1
+	before := total(engines)
+	applyAll(engines, Epoch{Number: 2, Payments: []Payment{
+		rebalanceOp(hot, 0, 3, 2), // recipient has no slice
+		rebalanceOp(hot, 3, 1, 2), // donor has no slice
+		rebalanceOp(hot, 1, 1, 2), // donor is recipient
+		rebalanceOp("nobody", 0, 1, 2),
+	}})
+	if sliceAt(t, engines[0], hot) != 500 || sliceAt(t, engines[1], hot) != 500 {
+		t.Fatalf("an invalid rebalance moved money: %d %d", sliceAt(t, engines[0], hot), sliceAt(t, engines[1], hot))
+	}
+	if total(engines) != before {
+		t.Fatal("money changed")
+	}
+}
+
+func TestShardAsksOnceUntilTheRebalanceIsApplied(t *testing.T) {
+	engines, groups, hot := escrowSetup(t, escShards)
+	for _, e := range engines {
+		e.RebalanceThreshold = 0.5
+	}
+	// Shard 2's slice is 250; draw it down to 100, below half of 250.
+	payee := groups[2][1]
+	applyAll(engines, Epoch{Number: 2, Payments: []Payment{{Key: "a", From: hot, To: payee, Amount: 150}}})
+	for s, e := range engines {
+		reqs := e.RebalanceRequests()
+		if s == 2 {
+			if len(reqs) != 1 || reqs[0] != (RebalanceRequest{Account: hot, Shard: 2}) {
+				t.Fatalf("shard 2 requests = %+v", reqs)
+			}
+		} else if len(reqs) != 0 {
+			t.Fatalf("shard %d asked without being short: %+v", s, reqs)
+		}
+	}
+	// Still short, but a request is outstanding.
+	if reqs := engines[2].RebalanceRequests(); len(reqs) != 0 {
+		t.Fatalf("asked twice: %+v", reqs)
+	}
+	// The sequencer logs the rebalance. Once applied, the shard is topped up
+	// and answered, and asks again only if it falls short again.
+	applyAll(engines, Epoch{Number: 3, Payments: []Payment{rebalanceOp(hot, 0, 2, 2)}})
+	if got := sliceAt(t, engines[2], hot); got != 225 {
+		t.Fatalf("slice after top-up = %d, want 225", got)
+	}
+	if reqs := engines[2].RebalanceRequests(); len(reqs) != 0 {
+		t.Fatalf("asked although topped up: %+v", reqs)
+	}
+	applyAll(engines, Epoch{Number: 4, Payments: []Payment{{Key: "b", From: hot, To: payee, Amount: 200}}})
+	if reqs := engines[2].RebalanceRequests(); len(reqs) != 1 {
+		t.Fatalf("did not ask again after falling short: %+v", reqs)
+	}
+}
+
+func TestNoRequestsWhenThresholdIsZero(t *testing.T) {
+	engines, groups, hot := escrowSetup(t, escShards)
+	applyAll(engines, Epoch{Number: 2, Payments: []Payment{{Key: "a", From: hot, To: groups[2][1], Amount: 249}}})
+	if reqs := engines[2].RebalanceRequests(); len(reqs) != 0 {
+		t.Fatalf("requests = %+v with the threshold off", reqs)
+	}
+}

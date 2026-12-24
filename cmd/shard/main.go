@@ -33,6 +33,7 @@ func main() {
 	shardAddrs := flag.String("shard-addrs", "", "comma-separated shard addresses, required in sequencer mode")
 	injectDelay := flag.Duration("inject-delay", 0, "sleep before each outbound shard-to-shard RPC")
 	dedupeEpochs := flag.Int64("dedupe-epochs", exec.DefaultDedupeEpochs, "sequencer mode: epochs an idempotency key is remembered; must exceed retry-window / epoch length (see exec.MinDedupeEpochs)")
+	rebalanceThreshold := flag.Float64("rebalance-threshold", 0, "sequencer mode: ask for a rebalance when a hot-account slice falls below this fraction of its initial size; 0 disables (escrow \"on\" mode)")
 	hotBalances := flag.String("hot-balances", "", "comma-separated starting balances for the hottest accounts, in rank order")
 	flag.Parse()
 
@@ -76,7 +77,7 @@ func main() {
 			log.Fatal(err)
 		}
 		runtime, err = shard.StartSequencerWith(*shardID, *numShards, *accounts, *balance, addrs, *injectDelay,
-			shard.Options{Overrides: overrides, DedupeEpochs: *dedupeEpochs})
+			shard.Options{Overrides: overrides, DedupeEpochs: *dedupeEpochs, RebalanceThreshold: *rebalanceThreshold})
 		if err != nil {
 			log.Fatal(err)
 		}
