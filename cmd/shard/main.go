@@ -16,6 +16,7 @@ import (
 
 	"google.golang.org/grpc"
 
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/exec"
 	pb "github.com/skancharapu775/deterministic-payments-ledger/internal/proto"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/shard"
 )
@@ -31,6 +32,8 @@ func main() {
 	mode := flag.String("mode", "direct", "direct, sequencer, or 2pc")
 	shardAddrs := flag.String("shard-addrs", "", "comma-separated shard addresses, required in sequencer mode")
 	injectDelay := flag.Duration("inject-delay", 0, "sleep before each outbound shard-to-shard RPC")
+	dedupeEpochs := flag.Int64("dedupe-epochs", exec.DefaultDedupeEpochs, "sequencer mode: epochs an idempotency key is remembered; must exceed retry-window / epoch length (see exec.MinDedupeEpochs)")
+	hotBalances := flag.String("hot-balances", "", "comma-separated starting balances for the hottest accounts, in rank order")
 	flag.Parse()
 
 	if *pprofAddr != "" {
@@ -68,8 +71,12 @@ func main() {
 		defer runtime.Close()
 	case "sequencer":
 		addrs := splitAddrs(*shardAddrs)
-		var err error
-		runtime, err = shard.StartSequencer(*shardID, *numShards, *accounts, *balance, addrs, *injectDelay)
+		overrides, err := exec.ParseHotBalances(*numShards, *accounts, *hotBalances)
+		if err != nil {
+			log.Fatal(err)
+		}
+		runtime, err = shard.StartSequencerWith(*shardID, *numShards, *accounts, *balance, addrs, *injectDelay,
+			shard.Options{Overrides: overrides, DedupeEpochs: *dedupeEpochs})
 		if err != nil {
 			log.Fatal(err)
 		}

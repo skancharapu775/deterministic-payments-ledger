@@ -24,21 +24,27 @@ type Epoch struct {
 }
 
 // PayResult is the outcome of one payment, reported by the payer's shard.
+// Duplicate is true when the payer shard had already applied the payment's
+// idempotency key and returned the stored result.
 type PayResult struct {
-	Index  int32
-	OK     bool
-	Reason string
+	Index     int32
+	OK        bool
+	Reason    string
+	Duplicate bool
 }
 
 // Decision is the payer shard's verdict for one cross-shard payment.
+// Duplicate tells the payee shard to skip the credit: the payer shard already
+// applied this idempotency key.
 type Decision struct {
-	Epoch  int64
-	Index  int32
-	OK     bool
-	Reason string
-	From   string
-	To     string
-	Amount int64
+	Epoch     int64
+	Index     int32
+	OK        bool
+	Duplicate bool
+	Reason    string
+	From      string
+	To        string
+	Amount    int64
 }
 
 type decisionKey struct {
@@ -122,25 +128,47 @@ type Engine struct {
 	ShardID   int
 	NumShards int
 	State     *exec.State
-	decisions *decisionBox
-	pending   map[int][]Decision
+	// DedupeEpochs is how many epochs an idempotency key is remembered.
+	// Expiry is by epoch number, so every replica of the log agrees on it.
+	DedupeEpochs int64
+	decisions    *decisionBox
+	pending      map[int][]Decision
 	// SendBatch delivers every buffered decision for one destination shard.
 	// It must not perform the RPC itself; the executor does no network I/O.
 	SendBatch func(toShard int, decisions []Decision)
 }
 
+// Options tunes an Engine beyond the seed arguments.
+type Options struct {
+	// Overrides replaces the starting balance of the named accounts.
+	Overrides map[string]int64
+	// DedupeEpochs is the idempotency-key window; zero uses the default.
+	DedupeEpochs int64
+}
+
 // NewEngine seeds one shard's balances.
 func NewEngine(shardID, numShards, accountsPerShard int, startingBalance int64) (*Engine, error) {
-	st, err := exec.Seed(shardID, numShards, accountsPerShard, startingBalance)
+	return NewEngineWith(shardID, numShards, accountsPerShard, startingBalance, Options{})
+}
+
+// NewEngineWith is NewEngine with options.
+func NewEngineWith(shardID, numShards, accountsPerShard int, startingBalance int64, opts Options) (*Engine, error) {
+	st, err := exec.SeedWith(shardID, numShards, accountsPerShard, startingBalance, opts.Overrides)
 	if err != nil {
 		return nil, err
 	}
+	st.Applied = exec.NewAppliedTable()
+	window := opts.DedupeEpochs
+	if window <= 0 {
+		window = exec.DefaultDedupeEpochs
+	}
 	return &Engine{
-		ShardID:   shardID,
-		NumShards: numShards,
-		State:     st,
-		decisions: newDecisionBox(),
-		pending:   make(map[int][]Decision),
+		ShardID:      shardID,
+		NumShards:    numShards,
+		State:        st,
+		DedupeEpochs: window,
+		decisions:    newDecisionBox(),
+		pending:      make(map[int][]Decision),
 	}, nil
 }
 
@@ -181,7 +209,13 @@ func (e *Engine) DeliverDecision(d Decision) {
 // in-memory channel. Before any wait, and again at the end of the epoch, the
 // executor flushes every buffered outgoing decision so two shards cannot
 // deadlock holding each other's verdicts.
+//
+// The payer's shard is the authority for idempotency. Before debiting it looks
+// the payment's key up in the applied table. A known key returns the stored
+// result, applies nothing, and sends the payee shard a duplicate decision so
+// the credit is skipped.
 func (e *Engine) ApplyEpoch(ep Epoch) []PayResult {
+	e.State.Applied.Expire(ep.Number, e.DedupeEpochs)
 	var out []PayResult
 	for i, p := range ep.Payments {
 		fromShard := shardmap.ShardOf(p.From, e.NumShards)
@@ -189,6 +223,10 @@ func (e *Engine) ApplyEpoch(ep Epoch) []PayResult {
 		idx := int32(i)
 		switch {
 		case fromShard == e.ShardID && toShard == e.ShardID:
+			if prev, ok := e.State.Applied.Lookup(p.Key); ok {
+				out = append(out, PayResult{Index: idx, OK: prev.OK, Reason: prev.Reason, Duplicate: true})
+				continue
+			}
 			res := exec.Apply(e.State, exec.Command{
 				Kind:           exec.KindTransfer,
 				IdempotencyKey: p.Key,
@@ -196,9 +234,25 @@ func (e *Engine) ApplyEpoch(ep Epoch) []PayResult {
 				To:             p.To,
 				AmountCents:    p.Amount,
 			})
+			e.State.Applied.Record(p.Key, res.OK, res.Reason, ep.Number)
 			out = append(out, PayResult{Index: idx, OK: res.OK, Reason: res.Reason})
 		case fromShard == e.ShardID:
+			if prev, ok := e.State.Applied.Lookup(p.Key); ok {
+				e.bufferDecision(Decision{
+					Epoch:     ep.Number,
+					Index:     idx,
+					OK:        false,
+					Duplicate: true,
+					Reason:    prev.Reason,
+					From:      p.From,
+					To:        p.To,
+					Amount:    p.Amount,
+				})
+				out = append(out, PayResult{Index: idx, OK: prev.OK, Reason: prev.Reason, Duplicate: true})
+				continue
+			}
 			res := exec.Debit(e.State, p.From, p.Amount)
+			e.State.Applied.Record(p.Key, res.OK, res.Reason, ep.Number)
 			e.bufferDecision(Decision{
 				Epoch:  ep.Number,
 				Index:  idx,
@@ -212,7 +266,7 @@ func (e *Engine) ApplyEpoch(ep Epoch) []PayResult {
 		case toShard == e.ShardID:
 			e.flushDecisions()
 			d := e.decisions.wait(ep.Number, idx)
-			if d.OK {
+			if d.OK && !d.Duplicate {
 				// Credit the epoch amount. The decision only says whether
 				// the payer debit succeeded.
 				_ = exec.Credit(e.State, p.To, p.Amount)

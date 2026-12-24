@@ -114,5 +114,12 @@ func (s *Server) DumpState(ctx context.Context, _ *pb.Empty) (*pb.State, error) 
 	if err != nil {
 		return nil, err
 	}
-	return &pb.State{Balances: res.Balances}, nil
+	st := &pb.State{Balances: res.Balances, Slices: res.Slices}
+	if len(res.Applied) > 0 {
+		st.Applied = make(map[string]*pb.AppliedRecord, len(res.Applied))
+		for k, v := range res.Applied {
+			st.Applied[k] = &pb.AppliedRecord{Ok: v.OK, Reason: v.Reason, Epoch: v.Epoch}
+		}
+	}
+	return st, nil
 }

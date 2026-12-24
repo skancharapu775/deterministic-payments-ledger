@@ -1,5 +1,30 @@
 package exec
 
+import "time"
+
+// DefaultDedupeEpochs is how many epochs a shard remembers an idempotency
+// key. At the default 5ms epoch that is 20s, twice the default 10s client
+// retry window.
+const DefaultDedupeEpochs int64 = 4000
+
+// MinDedupeEpochs is the smallest safe dedupe window for a client that
+// retries for retryWindow against epochs at least epochLen apart:
+//
+//	window_epochs > retry_window / epoch_length
+//
+// A retry can reach the sequencer at most retryWindow after the original, and
+// at most one epoch closes per epochLen, so it lands within
+// ceil(retryWindow/epochLen) epochs of the original. The result adds a 50%
+// safety margin for epochs that run shorter than epochLen when a batch fills
+// early. A window below it can let a late retry apply a second time.
+func MinDedupeEpochs(retryWindow, epochLen time.Duration) int64 {
+	if retryWindow <= 0 || epochLen <= 0 {
+		return 1
+	}
+	n := int64((retryWindow + epochLen - 1) / epochLen)
+	return n + n/2 + 1
+}
+
 // AppliedEntry is the stored outcome of one idempotency key and the epoch it
 // was applied in.
 type AppliedEntry struct {

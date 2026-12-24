@@ -33,8 +33,9 @@ type pending struct {
 }
 
 type outcome struct {
-	ok     bool
-	reason string
+	ok        bool
+	reason    string
+	duplicate bool
 }
 
 type epochWait struct {
@@ -139,7 +140,7 @@ func (s *Sequencer) Submit(ctx context.Context, req *pb.TransferRequest) (*pb.Tr
 	}
 	select {
 	case out := <-reply:
-		return &pb.TransferResult{Ok: out.ok, Reason: out.reason}, nil
+		return &pb.TransferResult{Ok: out.ok, Reason: out.reason, Duplicate: out.duplicate}, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-s.stop:
@@ -243,7 +244,7 @@ func (s *Sequencer) noteShardBatch(batch *pb.EpochResult) {
 			continue
 		}
 		select {
-		case wait.replies[idx] <- outcome{ok: r.GetOk(), reason: r.GetReason()}:
+		case wait.replies[idx] <- outcome{ok: r.GetOk(), reason: r.GetReason(), duplicate: r.GetDuplicate()}:
 		default:
 		}
 	}

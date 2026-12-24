@@ -1,6 +1,9 @@
 package exec
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestAppliedTableRemembersThroughWindow(t *testing.T) {
 	tab := NewAppliedTable()
@@ -71,5 +74,20 @@ func TestAppliedTableReappliedKeyKeepsNewEntry(t *testing.T) {
 	tab.Expire(21, 5)
 	if e, ok := tab.Lookup("k"); !ok || e.OK || e.Epoch != 20 {
 		t.Fatalf("lookup = %+v %v", e, ok)
+	}
+}
+
+func TestMinDedupeEpochsExceedsRetryWindowInEpochs(t *testing.T) {
+	// 10s window, 5ms epochs: 2000 epochs, so the minimum must exceed it
+	// with a margin, and the default must clear the minimum.
+	min := MinDedupeEpochs(10*time.Second, 5*time.Millisecond)
+	if min <= 2000 {
+		t.Fatalf("min %d does not exceed 2000 epochs", min)
+	}
+	if DefaultDedupeEpochs < min {
+		t.Fatalf("default %d below the minimum %d for the default retry window", DefaultDedupeEpochs, min)
+	}
+	if MinDedupeEpochs(0, time.Millisecond) != 1 {
+		t.Fatal("no retries needs no window")
 	}
 }

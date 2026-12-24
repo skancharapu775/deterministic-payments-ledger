@@ -40,10 +40,15 @@ func (r *Runtime) Close() {
 // StartSequencer seeds the shard and runs the epoch executor.
 // shardAddrs is indexed by shard id and is used only to send ExchangeChecks.
 func StartSequencer(shardID, numShards, accountsPerShard int, startingBalance int64, shardAddrs []string, injectDelay time.Duration) (*Runtime, error) {
+	return StartSequencerWith(shardID, numShards, accountsPerShard, startingBalance, shardAddrs, injectDelay, Options{})
+}
+
+// StartSequencerWith is StartSequencer with engine options.
+func StartSequencerWith(shardID, numShards, accountsPerShard int, startingBalance int64, shardAddrs []string, injectDelay time.Duration, opts Options) (*Runtime, error) {
 	if len(shardAddrs) != numShards {
 		return nil, fmt.Errorf("shard: need %d shard addresses, got %d", numShards, len(shardAddrs))
 	}
-	eng, err := NewEngine(shardID, numShards, accountsPerShard, startingBalance)
+	eng, err := NewEngineWith(shardID, numShards, accountsPerShard, startingBalance, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -101,6 +106,7 @@ func StartSequencer(shardID, numShards, accountsPerShard int, startingBalance in
 						Epoch:       d.Epoch,
 						Index:       d.Index,
 						Ok:          d.OK,
+						Duplicate:   d.Duplicate,
 						Reason:      d.Reason,
 						From:        d.From,
 						To:          d.To,
@@ -128,9 +134,10 @@ func (s *Server) runEpochs(eng *Engine) {
 				batch := &pb.EpochResult{Epoch: ready.Number}
 				for _, r := range results {
 					batch.Results = append(batch.Results, &pb.PaymentResult{
-						Index:  r.Index,
-						Ok:     r.OK,
-						Reason: r.Reason,
+						Index:     r.Index,
+						Ok:        r.OK,
+						Reason:    r.Reason,
+						Duplicate: r.Duplicate,
 					})
 				}
 				select {
@@ -217,13 +224,14 @@ func (s *Server) ExchangeChecks(ctx context.Context, batch *pb.DecisionBatch) (*
 			continue
 		}
 		s.engine.DeliverDecision(Decision{
-			Epoch:  d.GetEpoch(),
-			Index:  d.GetIndex(),
-			OK:     d.GetOk(),
-			Reason: d.GetReason(),
-			From:   d.GetFrom(),
-			To:     d.GetTo(),
-			Amount: d.GetAmountCents(),
+			Epoch:     d.GetEpoch(),
+			Index:     d.GetIndex(),
+			OK:        d.GetOk(),
+			Duplicate: d.GetDuplicate(),
+			Reason:    d.GetReason(),
+			From:      d.GetFrom(),
+			To:        d.GetTo(),
+			Amount:    d.GetAmountCents(),
 		})
 	}
 	return &pb.Empty{}, nil
