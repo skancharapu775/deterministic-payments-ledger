@@ -47,6 +47,8 @@ type Config struct {
 	// and sends each transfer to the payer's shard.
 	Targets     []string
 	InjectDelay time.Duration
+	// RequestTimeout bounds each transfer RPC. Zero picks a mode default.
+	RequestTimeout time.Duration
 }
 
 // Stats summarizes a completed run.
@@ -77,6 +79,7 @@ func Run(ctx context.Context, cfg Config) (Stats, error) {
 	if err := validate(cfg); err != nil {
 		return Stats{}, err
 	}
+	reqTimeout := requestTimeout(cfg)
 	send, cleanup, err := dialTargets(cfg)
 	if err != nil {
 		return Stats{}, err
@@ -139,7 +142,7 @@ func Run(ctx context.Context, cfg Config) (Stats, error) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			reqCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			reqCtx, cancel := context.WithTimeout(context.Background(), reqTimeout)
 			defer cancel()
 			res, err := target(reqCtx, &pb.TransferRequest{
 				IdempotencyKey: idem,
@@ -270,6 +273,21 @@ func validate(cfg Config) error {
 	}
 	return nil
 }
+
+// RequestDeadline returns the per-transfer RPC timeout for cfg.
+func RequestDeadline(cfg Config) time.Duration {
+	if cfg.RequestTimeout > 0 {
+		return cfg.RequestTimeout
+	}
+	switch cfg.Mode {
+	case ModeSequencer, Mode2PC:
+		return 15 * time.Minute
+	default:
+		return 30 * time.Second
+	}
+}
+
+func requestTimeout(cfg Config) time.Duration { return RequestDeadline(cfg) }
 
 func exponentialInterarrival(rng *rand.Rand, rate float64) time.Duration {
 	u := rng.Float64()

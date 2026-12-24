@@ -34,6 +34,7 @@ func main() {
 	sequencerAddr := flag.String("sequencer", "", "sequencer address for --mode=sequencer")
 	coordinators := flag.String("coordinators", "", "comma-separated coordinator addresses for --mode=2pc")
 	injectDelay := flag.Duration("inject-delay", 0, "sleep before each outbound RPC")
+	requestTimeout := flag.Duration("request-timeout", 0, "per-transfer RPC deadline; 0 uses mode default (30s direct, 15m sequencer/2pc)")
 	epochMs := flag.Int("epoch-ms", 5, "sequencer epoch period, recorded in the result config")
 	flag.Parse()
 
@@ -82,6 +83,7 @@ func main() {
 		CrossShardPct:    *crossPct,
 		Targets:          targets,
 		InjectDelay:      *injectDelay,
+		RequestTimeout:   *requestTimeout,
 	}
 	st, err := loadgen.Run(context.Background(), cfg)
 	if err != nil {
@@ -115,6 +117,7 @@ func main() {
 				CrossShardPct:    *crossPct,
 				EpochMs:          *epochMs,
 				InjectDelay:      injectDelay.String(),
+				RequestTimeout:   loadgen.RequestDeadline(cfg).String(),
 			},
 			Metrics: runrec.Metrics{
 				ThroughputOKPerSec: st.ThroughputOKPerSec,
