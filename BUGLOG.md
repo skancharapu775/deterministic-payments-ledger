@@ -133,3 +133,13 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Invariant protected: none (liveness and benchmark validity)
 - What I learned: A lock held across a network round trip caps an account at about 1/(lock hold time), however many cores there are. Zipf skew puts the whole load on exactly those accounts, so 2PC's throughput is set by the hottest account and the network delay, not by the hardware. The sequencer never holds a lock across the network, which is why it degraded gracefully at the same settings. Under overload, work nobody is waiting for must be dropped as early as possible: canceled prepares should never take a lock, and an abort should not queue behind the lock it is trying to release. A benchmark harness also needs its own bound, or one saturated point turns a sweep into a 40-minute hang.
 - Status: resolved
+
+## BUG-013: 2PC coordinator gives up on a decided commit after 30s, losing money at the drain cutoff
+- Date / milestone: 2026-12-24 / cross-shard-sequencer
+- Symptom: Rerunning `cross-shard-sequencer 2pc 50pct d0` with `--max-drain` failed I2 with a stable delta of -160 cents (`bench/results/20261224T213626Z.json`). A repeat with coordinator logging failed with -1853 cents (`bench/results/20261224T214320Z.json`); the coordinators logged 44 `payer commit gave up` and 2 `payee commit gave up after payer commit`, all `DeadlineExceeded`. A 15s run with a 10s drain bound passed (`bench/results/20261224T214201Z.json`).
+- How it was found: Rerunning the 2PC sweep points that predated `--max-drain`, as requested, so the whole table uses one harness.
+- Root cause: Two problems combine. First, the coordinator does not keep its own rule from BUG-010: once both prepares succeed it must finish both commits, but `commitWithRetry` stops after 5 attempts or a 30s deadline. If the payer Commit applied on the shard but its reply missed the deadline, or the payee Commit never got through, the coordinator returns an error, the payee is never credited, and the payee lock stays held forever. Second, shard commits on hot accounts take that long because lock release is linear in the queue length: `Locks.Release` hands back every waiter parked on the account, and the executor re-runs each one, so one takes the lock and the rest park again. With around 100k transfers queued behind a hot account, every Commit costs a full pass over that queue on the single executor goroutine, and commits wait behind that work in the shard's op channel. The drain cutoff makes it worse: the load generator cancels about 270k requests at once, and the resulting Abort storm competes with the commits still in progress.
+- Fix:
+- Invariant protected: I2
+- What I learned:
+- Status: open
