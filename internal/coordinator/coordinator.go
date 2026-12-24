@@ -88,8 +88,9 @@ func (c *Coordinator) crossShard(ctx context.Context, req *pb.TransferRequest, f
 		})
 	}
 	abortBoth := func() {
-		_, _ = c.shards[fromShard].Abort(ctx, &pb.TxnAccount{TxnId: txn, Account: req.GetFrom()})
-		_, _ = c.shards[toShard].Abort(ctx, &pb.TxnAccount{TxnId: txn, Account: req.GetTo()})
+		bg := context.WithoutCancel(ctx)
+		_, _ = c.shards[fromShard].Abort(bg, &pb.TxnAccount{TxnId: txn, Account: req.GetFrom()})
+		_, _ = c.shards[toShard].Abort(bg, &pb.TxnAccount{TxnId: txn, Account: req.GetTo()})
 	}
 
 	r1, err := prep(first, firstShard, firstDebit)
@@ -113,10 +114,12 @@ func (c *Coordinator) crossShard(ctx context.Context, req *pb.TransferRequest, f
 
 	c1, err := c.shards[fromShard].Commit(ctx, &pb.TxnAccount{TxnId: txn, Account: req.GetFrom()})
 	if err != nil {
+		abortBoth()
 		return nil, err
 	}
 	c2, err := c.shards[toShard].Commit(ctx, &pb.TxnAccount{TxnId: txn, Account: req.GetTo()})
 	if err != nil {
+		abortBoth()
 		return nil, err
 	}
 	if !c1.GetOk() || !c2.GetOk() {

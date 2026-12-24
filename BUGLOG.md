@@ -64,6 +64,16 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - What I learned:
 - Status: open
 
+## BUG-008: coordinator leaves locks when Commit RPC fails
+- Date / milestone: 2026-12-24 / cross-shard-sequencer
+- Symptom: After a saturated 2PC run (`cross-shard-sequencer 2pc 100pct d0`), I2 reported total 39999999963 cents, 37 cents short, while rpc_error rejections were still high. Prepared funds stayed reserved when the client deadline canceled Commit.
+- How it was found: Failed checker retries on `bench/results/20261224T161524Z.json` during the cross-shard sweep.
+- Root cause:
+- Fix:
+- Invariant protected: I2
+- What I learned:
+- Status: open
+
 ## BUG-007: 30s loadgen RPC timeout under sequencer saturation
 - Date / milestone: 2026-12-24 / cross-shard-sequencer
 - Symptom: At 20k/s with inject-delay 500us, sequencer and 2PC runs report hundreds of thousands of `rpc_error` rejections. All-response latency p50 sits at about 30s (the client deadline). Sequencer mode can fill its Submit inbox (8192) while each RPC stays open until the payer shard reports. Checker retries sometimes see I2/I3 FAIL while payee credits are still draining, then PASS after the backlog clears.
