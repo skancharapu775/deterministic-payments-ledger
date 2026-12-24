@@ -94,10 +94,25 @@ In 2PC mode a canceled client request is not processed further. The coordinator 
 ### Milestone 2 findings (Apple M5, 4 shards, Zipf 1.2, seed 1)
 
 - **Sequencer** sustains 20k/s at every cross-shard percentage with zero rejections and the checker (including I3 replay) passing. With 500us delay, p50 stays under 10ms up to 50% cross-shard and rises to 0.75s at 75% and 3.3s at 100% (drain 7s), because more payees wait on a delayed decision from another shard.
-- **2PC** keeps up at 20k/s only while cross-shard traffic is low (0% and 25% at delay 0, 0% at 500us). From 25% cross-shard with 500us delay and from 50% at delay 0, hot-account locks serialize the load and the backlog grows without bound (BUG-012).
-- **Rate sweep, 50% cross-shard, 500us delay, 15s per run.** The sequencer drained in about 0.01s at 2k, 5k, 10k and 20k/s, so it sustains at least 20k/s, the highest rate tested. 2PC drained instantly at 2k and 5k/s, needed 17s at 10k/s, and was saturated at 20k/s, so the highest tested rate it sustains with drain under 5s is 5k/s.
+- **2PC** at 20k/s keeps up with no cross-shard traffic and falls behind once cross-shard transfers lock hot accounts. With 500us delay it drains in 17s at 25% cross-shard and is saturated (still had requests outstanding at the 60s drain bound) at 50%, 75% and 100%. At delay 0 every point drained, but in 3 to 49s. The delay-0 points are not monotonic in the cross-shard percentage (25% and 50% are worse than 75% and 100%, and the load generator scheduled only about 80% of the offered rate at 25% and 50%), so treat them as noisy.
+- **Ceiling at 50% cross-shard, 500us delay** (15s runs; sustained means the run drained in under 5s):
 
-Runs from before `--max-drain` (2PC 50/75/100% at delay 0, 25/50% at 500us) used a 2-minute per-request deadline instead. They have no `status` field; their saturation shows up as `rpc_error` deadline expirations and a drain of about 120s.
+  | rate | sequencer drain, p99 | 2PC drain, p99 |
+  |---|---|---|
+  | 2k | 0.01s, 12ms | 0.00s, 4ms |
+  | 5k | 0.01s, 12ms | 0.00s, 7ms |
+  | 7k | | 0.02s, 66ms |
+  | 8k | | 1.9s, 1.6s |
+  | 10k | 0.01s, 13ms | 7.7s, 7.1s |
+  | 20k | 0.01s, 20ms | 46.7s, 45s |
+  | 25k | 0.03s, 30ms | |
+  | 30k | 0.65s, 0.70s | |
+  | 35k | 1.8s, 1.7s | |
+  | 40k | 9.3s, 12.7s | |
+
+  The sequencer sustains 35k/s and 2PC sustains 8k/s, about **4.4x**. With a stricter bar of p99 under 100ms, it is 25k/s against 7k/s, about 3.6x. At low load 2PC has lower latency, because the sequencer always pays the epoch wait. At 40k/s and above the single load generator falls behind its own schedule (it sent about 31k/s at 40k and 47k/s at 80k), so those points partly measure the client.
+
+All 2PC numbers above were measured after the BUG-013 fix (coordinator never abandons a decided commit; lock release wakes one waiter at a time). That fix roughly doubled 2PC throughput under overload.
 
 ## Checker
 
