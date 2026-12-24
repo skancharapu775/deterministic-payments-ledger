@@ -11,6 +11,13 @@ import (
 // started with the same arguments produces the same account set and the
 // same starting balances. Money is integer cents.
 func Seed(shardID, numShards, accountsPerShard int, startingBalance int64) (*State, error) {
+	return SeedWith(shardID, numShards, accountsPerShard, startingBalance, nil)
+}
+
+// SeedWith is Seed with per-account starting balances that replace the
+// default for the accounts this shard owns. Overrides for other shards'
+// accounts are ignored.
+func SeedWith(shardID, numShards, accountsPerShard int, startingBalance int64, overrides map[string]int64) (*State, error) {
 	if startingBalance < 0 {
 		return nil, fmt.Errorf("exec: starting balance must be >= 0")
 	}
@@ -24,6 +31,12 @@ func Seed(shardID, numShards, accountsPerShard int, startingBalance int64) (*Sta
 	bals := make(map[string]int64, len(groups[shardID]))
 	for _, id := range groups[shardID] {
 		bals[id] = startingBalance
+		if v, ok := overrides[id]; ok {
+			if v < 0 {
+				return nil, fmt.Errorf("exec: override for %s must be >= 0", id)
+			}
+			bals[id] = v
+		}
 	}
 	return &State{Balances: bals}, nil
 }
@@ -95,5 +108,13 @@ func applyDump(state *State) Result {
 	for k, v := range state.Balances {
 		cp[k] = v
 	}
-	return Result{OK: true, Balances: cp}
+	res := Result{OK: true, Balances: cp}
+	if len(state.Slices) > 0 {
+		res.Slices = make(map[string]int64, len(state.Slices))
+		for k, v := range state.Slices {
+			res.Slices[k] = v
+		}
+	}
+	res.Applied = state.Applied.Snapshot()
+	return res
 }

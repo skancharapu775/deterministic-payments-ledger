@@ -64,3 +64,21 @@ func Accounts(numShards, accountsPerShard int) ([][]string, error) {
 	}
 	return out, nil
 }
+
+// Hottest returns the k accounts a Zipf payer ranking visits most. The load
+// generator ranks accounts in shard order, so rank 0 is the first account of
+// shard 0. Escrow and starting-balance sizing use the same ranking.
+func Hottest(numShards, accountsPerShard, k int) ([]string, error) {
+	groups, err := Accounts(numShards, accountsPerShard)
+	if err != nil {
+		return nil, err
+	}
+	var flat []string
+	for _, g := range groups {
+		flat = append(flat, g...)
+	}
+	if k < 0 || k > len(flat) {
+		return nil, fmt.Errorf("shardmap: hot accounts %d out of range 0..%d", k, len(flat))
+	}
+	return flat[:k], nil
+}

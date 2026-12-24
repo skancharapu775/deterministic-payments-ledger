@@ -95,3 +95,26 @@ func TestAccountsRejectsBadArgs(t *testing.T) {
 		t.Fatal("expected error for zero accounts")
 	}
 }
+
+func TestHottestIsTheFirstAccountsInRankOrder(t *testing.T) {
+	groups, err := Accounts(3, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hot, err := Hottest(3, 5, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var flat []string
+	for _, g := range groups {
+		flat = append(flat, g...)
+	}
+	for i, id := range hot {
+		if id != flat[i] {
+			t.Fatalf("hot[%d] = %s, want %s", i, id, flat[i])
+		}
+	}
+	if _, err := Hottest(3, 5, 16); err == nil {
+		t.Fatal("k beyond the account count accepted")
+	}
+}

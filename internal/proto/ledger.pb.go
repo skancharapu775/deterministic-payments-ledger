@@ -21,6 +21,59 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// OpKind is the kind of logged operation. Every kind is ordered in an epoch.
+type OpKind int32
+
+const (
+	OpKind_OP_TRANSFER  OpKind = 0
+	OpKind_OP_PROMOTE   OpKind = 1
+	OpKind_OP_REBALANCE OpKind = 2
+	OpKind_OP_READ      OpKind = 3
+)
+
+// Enum value maps for OpKind.
+var (
+	OpKind_name = map[int32]string{
+		0: "OP_TRANSFER",
+		1: "OP_PROMOTE",
+		2: "OP_REBALANCE",
+		3: "OP_READ",
+	}
+	OpKind_value = map[string]int32{
+		"OP_TRANSFER":  0,
+		"OP_PROMOTE":   1,
+		"OP_REBALANCE": 2,
+		"OP_READ":      3,
+	}
+)
+
+func (x OpKind) Enum() *OpKind {
+	p := new(OpKind)
+	*p = x
+	return p
+}
+
+func (x OpKind) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (OpKind) Descriptor() protoreflect.EnumDescriptor {
+	return file_internal_proto_ledger_proto_enumTypes[0].Descriptor()
+}
+
+func (OpKind) Type() protoreflect.EnumType {
+	return &file_internal_proto_ledger_proto_enumTypes[0]
+}
+
+func (x OpKind) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use OpKind.Descriptor instead.
+func (OpKind) EnumDescriptor() ([]byte, []int) {
+	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{0}
+}
+
 type TransferRequest struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	IdempotencyKey string                 `protobuf:"bytes,1,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
@@ -90,9 +143,12 @@ func (x *TransferRequest) GetAmountCents() int64 {
 }
 
 type TransferResult struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Ok            bool                   `protobuf:"varint,1,opt,name=ok,proto3" json:"ok,omitempty"`
-	Reason        string                 `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	Ok     bool                   `protobuf:"varint,1,opt,name=ok,proto3" json:"ok,omitempty"`
+	Reason string                 `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
+	// duplicate is true when the payer shard had already applied this
+	// idempotency key and returned the stored result without applying again.
+	Duplicate     bool `protobuf:"varint,3,opt,name=duplicate,proto3" json:"duplicate,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -139,6 +195,13 @@ func (x *TransferResult) GetReason() string {
 		return x.Reason
 	}
 	return ""
+}
+
+func (x *TransferResult) GetDuplicate() bool {
+	if x != nil {
+		return x.Duplicate
+	}
+	return false
 }
 
 type BalanceRequest struct {
@@ -265,16 +328,82 @@ func (*Empty) Descriptor() ([]byte, []int) {
 	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{4}
 }
 
-type State struct {
+// AppliedRecord is the stored outcome of an idempotency key and the epoch
+// it was applied in. The table is part of a shard's deterministic state.
+type AppliedRecord struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Balances      map[string]int64       `protobuf:"bytes,1,rep,name=balances,proto3" json:"balances,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
+	Ok            bool                   `protobuf:"varint,1,opt,name=ok,proto3" json:"ok,omitempty"`
+	Reason        string                 `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
+	Epoch         int64                  `protobuf:"varint,3,opt,name=epoch,proto3" json:"epoch,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AppliedRecord) Reset() {
+	*x = AppliedRecord{}
+	mi := &file_internal_proto_ledger_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AppliedRecord) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AppliedRecord) ProtoMessage() {}
+
+func (x *AppliedRecord) ProtoReflect() protoreflect.Message {
+	mi := &file_internal_proto_ledger_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AppliedRecord.ProtoReflect.Descriptor instead.
+func (*AppliedRecord) Descriptor() ([]byte, []int) {
+	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *AppliedRecord) GetOk() bool {
+	if x != nil {
+		return x.Ok
+	}
+	return false
+}
+
+func (x *AppliedRecord) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+func (x *AppliedRecord) GetEpoch() int64 {
+	if x != nil {
+		return x.Epoch
+	}
+	return 0
+}
+
+// State is a shard's deterministic state. slices holds this shard's slice of
+// each escrowed account it does not own; the owner's slice stays in balances.
+type State struct {
+	state         protoimpl.MessageState    `protogen:"open.v1"`
+	Balances      map[string]int64          `protobuf:"bytes,1,rep,name=balances,proto3" json:"balances,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
+	Slices        map[string]int64          `protobuf:"bytes,2,rep,name=slices,proto3" json:"slices,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
+	Applied       map[string]*AppliedRecord `protobuf:"bytes,3,rep,name=applied,proto3" json:"applied,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *State) Reset() {
 	*x = State{}
-	mi := &file_internal_proto_ledger_proto_msgTypes[5]
+	mi := &file_internal_proto_ledger_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -286,7 +415,7 @@ func (x *State) String() string {
 func (*State) ProtoMessage() {}
 
 func (x *State) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_proto_ledger_proto_msgTypes[5]
+	mi := &file_internal_proto_ledger_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -299,7 +428,7 @@ func (x *State) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use State.ProtoReflect.Descriptor instead.
 func (*State) Descriptor() ([]byte, []int) {
-	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{5}
+	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *State) GetBalances() map[string]int64 {
@@ -309,19 +438,43 @@ func (x *State) GetBalances() map[string]int64 {
 	return nil
 }
 
+func (x *State) GetSlices() map[string]int64 {
+	if x != nil {
+		return x.Slices
+	}
+	return nil
+}
+
+func (x *State) GetApplied() map[string]*AppliedRecord {
+	if x != nil {
+		return x.Applied
+	}
+	return nil
+}
+
+// Payment is one logged operation. TRANSFER uses idempotency_key, from, to and
+// amount_cents. PROMOTE uses account and slices. REBALANCE uses account, donor,
+// recipient and divisor: the donor moves floor(its slice / divisor) to the
+// recipient. READ uses account.
 type Payment struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	IdempotencyKey string                 `protobuf:"bytes,1,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
 	From           string                 `protobuf:"bytes,2,opt,name=from,proto3" json:"from,omitempty"`
 	To             string                 `protobuf:"bytes,3,opt,name=to,proto3" json:"to,omitempty"`
 	AmountCents    int64                  `protobuf:"varint,4,opt,name=amount_cents,json=amountCents,proto3" json:"amount_cents,omitempty"`
+	Kind           OpKind                 `protobuf:"varint,5,opt,name=kind,proto3,enum=ledger.v1.OpKind" json:"kind,omitempty"`
+	Account        string                 `protobuf:"bytes,6,opt,name=account,proto3" json:"account,omitempty"`
+	Slices         int32                  `protobuf:"varint,7,opt,name=slices,proto3" json:"slices,omitempty"`
+	Donor          int32                  `protobuf:"varint,8,opt,name=donor,proto3" json:"donor,omitempty"`
+	Recipient      int32                  `protobuf:"varint,9,opt,name=recipient,proto3" json:"recipient,omitempty"`
+	Divisor        int32                  `protobuf:"varint,10,opt,name=divisor,proto3" json:"divisor,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
 
 func (x *Payment) Reset() {
 	*x = Payment{}
-	mi := &file_internal_proto_ledger_proto_msgTypes[6]
+	mi := &file_internal_proto_ledger_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -333,7 +486,7 @@ func (x *Payment) String() string {
 func (*Payment) ProtoMessage() {}
 
 func (x *Payment) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_proto_ledger_proto_msgTypes[6]
+	mi := &file_internal_proto_ledger_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -346,7 +499,7 @@ func (x *Payment) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Payment.ProtoReflect.Descriptor instead.
 func (*Payment) Descriptor() ([]byte, []int) {
-	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{6}
+	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *Payment) GetIdempotencyKey() string {
@@ -377,6 +530,48 @@ func (x *Payment) GetAmountCents() int64 {
 	return 0
 }
 
+func (x *Payment) GetKind() OpKind {
+	if x != nil {
+		return x.Kind
+	}
+	return OpKind_OP_TRANSFER
+}
+
+func (x *Payment) GetAccount() string {
+	if x != nil {
+		return x.Account
+	}
+	return ""
+}
+
+func (x *Payment) GetSlices() int32 {
+	if x != nil {
+		return x.Slices
+	}
+	return 0
+}
+
+func (x *Payment) GetDonor() int32 {
+	if x != nil {
+		return x.Donor
+	}
+	return 0
+}
+
+func (x *Payment) GetRecipient() int32 {
+	if x != nil {
+		return x.Recipient
+	}
+	return 0
+}
+
+func (x *Payment) GetDivisor() int32 {
+	if x != nil {
+		return x.Divisor
+	}
+	return 0
+}
+
 type Epoch struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Number        int64                  `protobuf:"varint,1,opt,name=number,proto3" json:"number,omitempty"`
@@ -387,7 +582,7 @@ type Epoch struct {
 
 func (x *Epoch) Reset() {
 	*x = Epoch{}
-	mi := &file_internal_proto_ledger_proto_msgTypes[7]
+	mi := &file_internal_proto_ledger_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -399,7 +594,7 @@ func (x *Epoch) String() string {
 func (*Epoch) ProtoMessage() {}
 
 func (x *Epoch) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_proto_ledger_proto_msgTypes[7]
+	mi := &file_internal_proto_ledger_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -412,7 +607,7 @@ func (x *Epoch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Epoch.ProtoReflect.Descriptor instead.
 func (*Epoch) Descriptor() ([]byte, []int) {
-	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{7}
+	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *Epoch) GetNumber() int64 {
@@ -430,17 +625,20 @@ func (x *Epoch) GetPayments() []*Payment {
 }
 
 type PaymentResult struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Index         int32                  `protobuf:"varint,1,opt,name=index,proto3" json:"index,omitempty"`
-	Ok            bool                   `protobuf:"varint,2,opt,name=ok,proto3" json:"ok,omitempty"`
-	Reason        string                 `protobuf:"bytes,3,opt,name=reason,proto3" json:"reason,omitempty"`
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	Index     int32                  `protobuf:"varint,1,opt,name=index,proto3" json:"index,omitempty"`
+	Ok        bool                   `protobuf:"varint,2,opt,name=ok,proto3" json:"ok,omitempty"`
+	Reason    string                 `protobuf:"bytes,3,opt,name=reason,proto3" json:"reason,omitempty"`
+	Duplicate bool                   `protobuf:"varint,4,opt,name=duplicate,proto3" json:"duplicate,omitempty"`
+	// balance_cents is this shard's slice for a READ.
+	BalanceCents  int64 `protobuf:"varint,5,opt,name=balance_cents,json=balanceCents,proto3" json:"balance_cents,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *PaymentResult) Reset() {
 	*x = PaymentResult{}
-	mi := &file_internal_proto_ledger_proto_msgTypes[8]
+	mi := &file_internal_proto_ledger_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -452,7 +650,7 @@ func (x *PaymentResult) String() string {
 func (*PaymentResult) ProtoMessage() {}
 
 func (x *PaymentResult) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_proto_ledger_proto_msgTypes[8]
+	mi := &file_internal_proto_ledger_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -465,7 +663,7 @@ func (x *PaymentResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PaymentResult.ProtoReflect.Descriptor instead.
 func (*PaymentResult) Descriptor() ([]byte, []int) {
-	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{8}
+	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *PaymentResult) GetIndex() int32 {
@@ -489,17 +687,86 @@ func (x *PaymentResult) GetReason() string {
 	return ""
 }
 
-type EpochResult struct {
+func (x *PaymentResult) GetDuplicate() bool {
+	if x != nil {
+		return x.Duplicate
+	}
+	return false
+}
+
+func (x *PaymentResult) GetBalanceCents() int64 {
+	if x != nil {
+		return x.BalanceCents
+	}
+	return 0
+}
+
+// RebalanceRequest asks the sequencer to log a REBALANCE that refills the
+// requesting shard's slice of account.
+type RebalanceRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Epoch         int64                  `protobuf:"varint,1,opt,name=epoch,proto3" json:"epoch,omitempty"`
-	Results       []*PaymentResult       `protobuf:"bytes,2,rep,name=results,proto3" json:"results,omitempty"`
+	Account       string                 `protobuf:"bytes,1,opt,name=account,proto3" json:"account,omitempty"`
+	Shard         int32                  `protobuf:"varint,2,opt,name=shard,proto3" json:"shard,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
+func (x *RebalanceRequest) Reset() {
+	*x = RebalanceRequest{}
+	mi := &file_internal_proto_ledger_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RebalanceRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RebalanceRequest) ProtoMessage() {}
+
+func (x *RebalanceRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_internal_proto_ledger_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RebalanceRequest.ProtoReflect.Descriptor instead.
+func (*RebalanceRequest) Descriptor() ([]byte, []int) {
+	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *RebalanceRequest) GetAccount() string {
+	if x != nil {
+		return x.Account
+	}
+	return ""
+}
+
+func (x *RebalanceRequest) GetShard() int32 {
+	if x != nil {
+		return x.Shard
+	}
+	return 0
+}
+
+type EpochResult struct {
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	Epoch             int64                  `protobuf:"varint,1,opt,name=epoch,proto3" json:"epoch,omitempty"`
+	Results           []*PaymentResult       `protobuf:"bytes,2,rep,name=results,proto3" json:"results,omitempty"`
+	RebalanceRequests []*RebalanceRequest    `protobuf:"bytes,3,rep,name=rebalance_requests,json=rebalanceRequests,proto3" json:"rebalance_requests,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
 func (x *EpochResult) Reset() {
 	*x = EpochResult{}
-	mi := &file_internal_proto_ledger_proto_msgTypes[9]
+	mi := &file_internal_proto_ledger_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -511,7 +778,7 @@ func (x *EpochResult) String() string {
 func (*EpochResult) ProtoMessage() {}
 
 func (x *EpochResult) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_proto_ledger_proto_msgTypes[9]
+	mi := &file_internal_proto_ledger_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -524,7 +791,7 @@ func (x *EpochResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EpochResult.ProtoReflect.Descriptor instead.
 func (*EpochResult) Descriptor() ([]byte, []int) {
-	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{9}
+	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *EpochResult) GetEpoch() int64 {
@@ -541,22 +808,32 @@ func (x *EpochResult) GetResults() []*PaymentResult {
 	return nil
 }
 
+func (x *EpochResult) GetRebalanceRequests() []*RebalanceRequest {
+	if x != nil {
+		return x.RebalanceRequests
+	}
+	return nil
+}
+
 type Decision struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Epoch         int64                  `protobuf:"varint,1,opt,name=epoch,proto3" json:"epoch,omitempty"`
-	Index         int32                  `protobuf:"varint,2,opt,name=index,proto3" json:"index,omitempty"`
-	Ok            bool                   `protobuf:"varint,3,opt,name=ok,proto3" json:"ok,omitempty"`
-	Reason        string                 `protobuf:"bytes,4,opt,name=reason,proto3" json:"reason,omitempty"`
-	From          string                 `protobuf:"bytes,5,opt,name=from,proto3" json:"from,omitempty"`
-	To            string                 `protobuf:"bytes,6,opt,name=to,proto3" json:"to,omitempty"`
-	AmountCents   int64                  `protobuf:"varint,7,opt,name=amount_cents,json=amountCents,proto3" json:"amount_cents,omitempty"`
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	Epoch       int64                  `protobuf:"varint,1,opt,name=epoch,proto3" json:"epoch,omitempty"`
+	Index       int32                  `protobuf:"varint,2,opt,name=index,proto3" json:"index,omitempty"`
+	Ok          bool                   `protobuf:"varint,3,opt,name=ok,proto3" json:"ok,omitempty"`
+	Reason      string                 `protobuf:"bytes,4,opt,name=reason,proto3" json:"reason,omitempty"`
+	From        string                 `protobuf:"bytes,5,opt,name=from,proto3" json:"from,omitempty"`
+	To          string                 `protobuf:"bytes,6,opt,name=to,proto3" json:"to,omitempty"`
+	AmountCents int64                  `protobuf:"varint,7,opt,name=amount_cents,json=amountCents,proto3" json:"amount_cents,omitempty"`
+	// duplicate tells the payee shard the payer shard already applied this
+	// idempotency key, so the credit must be skipped.
+	Duplicate     bool `protobuf:"varint,8,opt,name=duplicate,proto3" json:"duplicate,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Decision) Reset() {
 	*x = Decision{}
-	mi := &file_internal_proto_ledger_proto_msgTypes[10]
+	mi := &file_internal_proto_ledger_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -568,7 +845,7 @@ func (x *Decision) String() string {
 func (*Decision) ProtoMessage() {}
 
 func (x *Decision) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_proto_ledger_proto_msgTypes[10]
+	mi := &file_internal_proto_ledger_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -581,7 +858,7 @@ func (x *Decision) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Decision.ProtoReflect.Descriptor instead.
 func (*Decision) Descriptor() ([]byte, []int) {
-	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{10}
+	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *Decision) GetEpoch() int64 {
@@ -633,6 +910,13 @@ func (x *Decision) GetAmountCents() int64 {
 	return 0
 }
 
+func (x *Decision) GetDuplicate() bool {
+	if x != nil {
+		return x.Duplicate
+	}
+	return false
+}
+
 type DecisionBatch struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Decisions     []*Decision            `protobuf:"bytes,1,rep,name=decisions,proto3" json:"decisions,omitempty"`
@@ -642,7 +926,7 @@ type DecisionBatch struct {
 
 func (x *DecisionBatch) Reset() {
 	*x = DecisionBatch{}
-	mi := &file_internal_proto_ledger_proto_msgTypes[11]
+	mi := &file_internal_proto_ledger_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -654,7 +938,7 @@ func (x *DecisionBatch) String() string {
 func (*DecisionBatch) ProtoMessage() {}
 
 func (x *DecisionBatch) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_proto_ledger_proto_msgTypes[11]
+	mi := &file_internal_proto_ledger_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -667,7 +951,7 @@ func (x *DecisionBatch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DecisionBatch.ProtoReflect.Descriptor instead.
 func (*DecisionBatch) Descriptor() ([]byte, []int) {
-	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{11}
+	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *DecisionBatch) GetDecisions() []*Decision {
@@ -691,7 +975,7 @@ type PrepareRequest struct {
 
 func (x *PrepareRequest) Reset() {
 	*x = PrepareRequest{}
-	mi := &file_internal_proto_ledger_proto_msgTypes[12]
+	mi := &file_internal_proto_ledger_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -703,7 +987,7 @@ func (x *PrepareRequest) String() string {
 func (*PrepareRequest) ProtoMessage() {}
 
 func (x *PrepareRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_proto_ledger_proto_msgTypes[12]
+	mi := &file_internal_proto_ledger_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -716,7 +1000,7 @@ func (x *PrepareRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PrepareRequest.ProtoReflect.Descriptor instead.
 func (*PrepareRequest) Descriptor() ([]byte, []int) {
-	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{12}
+	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *PrepareRequest) GetTxnId() string {
@@ -757,7 +1041,7 @@ type PrepareResult struct {
 
 func (x *PrepareResult) Reset() {
 	*x = PrepareResult{}
-	mi := &file_internal_proto_ledger_proto_msgTypes[13]
+	mi := &file_internal_proto_ledger_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -769,7 +1053,7 @@ func (x *PrepareResult) String() string {
 func (*PrepareResult) ProtoMessage() {}
 
 func (x *PrepareResult) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_proto_ledger_proto_msgTypes[13]
+	mi := &file_internal_proto_ledger_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -782,7 +1066,7 @@ func (x *PrepareResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PrepareResult.ProtoReflect.Descriptor instead.
 func (*PrepareResult) Descriptor() ([]byte, []int) {
-	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{13}
+	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *PrepareResult) GetOk() bool {
@@ -809,7 +1093,7 @@ type TxnAccount struct {
 
 func (x *TxnAccount) Reset() {
 	*x = TxnAccount{}
-	mi := &file_internal_proto_ledger_proto_msgTypes[14]
+	mi := &file_internal_proto_ledger_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -821,7 +1105,7 @@ func (x *TxnAccount) String() string {
 func (*TxnAccount) ProtoMessage() {}
 
 func (x *TxnAccount) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_proto_ledger_proto_msgTypes[14]
+	mi := &file_internal_proto_ledger_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -834,7 +1118,7 @@ func (x *TxnAccount) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TxnAccount.ProtoReflect.Descriptor instead.
 func (*TxnAccount) Descriptor() ([]byte, []int) {
-	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{14}
+	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *TxnAccount) GetTxnId() string {
@@ -861,7 +1145,7 @@ type TxnAck struct {
 
 func (x *TxnAck) Reset() {
 	*x = TxnAck{}
-	mi := &file_internal_proto_ledger_proto_msgTypes[15]
+	mi := &file_internal_proto_ledger_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -873,7 +1157,7 @@ func (x *TxnAck) String() string {
 func (*TxnAck) ProtoMessage() {}
 
 func (x *TxnAck) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_proto_ledger_proto_msgTypes[15]
+	mi := &file_internal_proto_ledger_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -886,7 +1170,7 @@ func (x *TxnAck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TxnAck.ProtoReflect.Descriptor instead.
 func (*TxnAck) Descriptor() ([]byte, []int) {
-	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{15}
+	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *TxnAck) GetOk() bool {
@@ -912,35 +1196,61 @@ const file_internal_proto_ledger_proto_rawDesc = "" +
 	"\x0fidempotency_key\x18\x01 \x01(\tR\x0eidempotencyKey\x12\x12\n" +
 	"\x04from\x18\x02 \x01(\tR\x04from\x12\x0e\n" +
 	"\x02to\x18\x03 \x01(\tR\x02to\x12!\n" +
-	"\famount_cents\x18\x04 \x01(\x03R\vamountCents\"8\n" +
+	"\famount_cents\x18\x04 \x01(\x03R\vamountCents\"V\n" +
 	"\x0eTransferResult\x12\x0e\n" +
 	"\x02ok\x18\x01 \x01(\bR\x02ok\x12\x16\n" +
-	"\x06reason\x18\x02 \x01(\tR\x06reason\"*\n" +
+	"\x06reason\x18\x02 \x01(\tR\x06reason\x12\x1c\n" +
+	"\tduplicate\x18\x03 \x01(\bR\tduplicate\"*\n" +
 	"\x0eBalanceRequest\x12\x18\n" +
 	"\aaccount\x18\x01 \x01(\tR\aaccount\"4\n" +
 	"\rBalanceResult\x12#\n" +
 	"\rbalance_cents\x18\x01 \x01(\x03R\fbalanceCents\"\a\n" +
-	"\x05Empty\"\x80\x01\n" +
+	"\x05Empty\"M\n" +
+	"\rAppliedRecord\x12\x0e\n" +
+	"\x02ok\x18\x01 \x01(\bR\x02ok\x12\x16\n" +
+	"\x06reason\x18\x02 \x01(\tR\x06reason\x12\x14\n" +
+	"\x05epoch\x18\x03 \x01(\x03R\x05epoch\"\x80\x03\n" +
 	"\x05State\x12:\n" +
-	"\bbalances\x18\x01 \x03(\v2\x1e.ledger.v1.State.BalancesEntryR\bbalances\x1a;\n" +
+	"\bbalances\x18\x01 \x03(\v2\x1e.ledger.v1.State.BalancesEntryR\bbalances\x124\n" +
+	"\x06slices\x18\x02 \x03(\v2\x1c.ledger.v1.State.SlicesEntryR\x06slices\x127\n" +
+	"\aapplied\x18\x03 \x03(\v2\x1d.ledger.v1.State.AppliedEntryR\aapplied\x1a;\n" +
 	"\rBalancesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\x03R\x05value:\x028\x01\"y\n" +
+	"\x05value\x18\x02 \x01(\x03R\x05value:\x028\x01\x1a9\n" +
+	"\vSlicesEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\x03R\x05value:\x028\x01\x1aT\n" +
+	"\fAppliedEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12.\n" +
+	"\x05value\x18\x02 \x01(\v2\x18.ledger.v1.AppliedRecordR\x05value:\x028\x01\"\xa0\x02\n" +
 	"\aPayment\x12'\n" +
 	"\x0fidempotency_key\x18\x01 \x01(\tR\x0eidempotencyKey\x12\x12\n" +
 	"\x04from\x18\x02 \x01(\tR\x04from\x12\x0e\n" +
 	"\x02to\x18\x03 \x01(\tR\x02to\x12!\n" +
-	"\famount_cents\x18\x04 \x01(\x03R\vamountCents\"O\n" +
+	"\famount_cents\x18\x04 \x01(\x03R\vamountCents\x12%\n" +
+	"\x04kind\x18\x05 \x01(\x0e2\x11.ledger.v1.OpKindR\x04kind\x12\x18\n" +
+	"\aaccount\x18\x06 \x01(\tR\aaccount\x12\x16\n" +
+	"\x06slices\x18\a \x01(\x05R\x06slices\x12\x14\n" +
+	"\x05donor\x18\b \x01(\x05R\x05donor\x12\x1c\n" +
+	"\trecipient\x18\t \x01(\x05R\trecipient\x12\x18\n" +
+	"\adivisor\x18\n" +
+	" \x01(\x05R\adivisor\"O\n" +
 	"\x05Epoch\x12\x16\n" +
 	"\x06number\x18\x01 \x01(\x03R\x06number\x12.\n" +
-	"\bpayments\x18\x02 \x03(\v2\x12.ledger.v1.PaymentR\bpayments\"M\n" +
+	"\bpayments\x18\x02 \x03(\v2\x12.ledger.v1.PaymentR\bpayments\"\x90\x01\n" +
 	"\rPaymentResult\x12\x14\n" +
 	"\x05index\x18\x01 \x01(\x05R\x05index\x12\x0e\n" +
 	"\x02ok\x18\x02 \x01(\bR\x02ok\x12\x16\n" +
-	"\x06reason\x18\x03 \x01(\tR\x06reason\"W\n" +
+	"\x06reason\x18\x03 \x01(\tR\x06reason\x12\x1c\n" +
+	"\tduplicate\x18\x04 \x01(\bR\tduplicate\x12#\n" +
+	"\rbalance_cents\x18\x05 \x01(\x03R\fbalanceCents\"B\n" +
+	"\x10RebalanceRequest\x12\x18\n" +
+	"\aaccount\x18\x01 \x01(\tR\aaccount\x12\x14\n" +
+	"\x05shard\x18\x02 \x01(\x05R\x05shard\"\xa3\x01\n" +
 	"\vEpochResult\x12\x14\n" +
 	"\x05epoch\x18\x01 \x01(\x03R\x05epoch\x122\n" +
-	"\aresults\x18\x02 \x03(\v2\x18.ledger.v1.PaymentResultR\aresults\"\xa5\x01\n" +
+	"\aresults\x18\x02 \x03(\v2\x18.ledger.v1.PaymentResultR\aresults\x12J\n" +
+	"\x12rebalance_requests\x18\x03 \x03(\v2\x1b.ledger.v1.RebalanceRequestR\x11rebalanceRequests\"\xc3\x01\n" +
 	"\bDecision\x12\x14\n" +
 	"\x05epoch\x18\x01 \x01(\x03R\x05epoch\x12\x14\n" +
 	"\x05index\x18\x02 \x01(\x05R\x05index\x12\x0e\n" +
@@ -948,7 +1258,8 @@ const file_internal_proto_ledger_proto_rawDesc = "" +
 	"\x06reason\x18\x04 \x01(\tR\x06reason\x12\x12\n" +
 	"\x04from\x18\x05 \x01(\tR\x04from\x12\x0e\n" +
 	"\x02to\x18\x06 \x01(\tR\x02to\x12!\n" +
-	"\famount_cents\x18\a \x01(\x03R\vamountCents\"B\n" +
+	"\famount_cents\x18\a \x01(\x03R\vamountCents\x12\x1c\n" +
+	"\tduplicate\x18\b \x01(\bR\tduplicate\"B\n" +
 	"\rDecisionBatch\x121\n" +
 	"\tdecisions\x18\x01 \x03(\v2\x13.ledger.v1.DecisionR\tdecisions\"z\n" +
 	"\x0ePrepareRequest\x12\x15\n" +
@@ -965,7 +1276,13 @@ const file_internal_proto_ledger_proto_rawDesc = "" +
 	"\aaccount\x18\x02 \x01(\tR\aaccount\"0\n" +
 	"\x06TxnAck\x12\x0e\n" +
 	"\x02ok\x18\x01 \x01(\bR\x02ok\x12\x16\n" +
-	"\x06reason\x18\x02 \x01(\tR\x06reason2\xde\x03\n" +
+	"\x06reason\x18\x02 \x01(\tR\x06reason*H\n" +
+	"\x06OpKind\x12\x0f\n" +
+	"\vOP_TRANSFER\x10\x00\x12\x0e\n" +
+	"\n" +
+	"OP_PROMOTE\x10\x01\x12\x10\n" +
+	"\fOP_REBALANCE\x10\x02\x12\v\n" +
+	"\aOP_READ\x10\x032\xde\x03\n" +
 	"\x06Ledger\x12A\n" +
 	"\bTransfer\x12\x1a.ledger.v1.TransferRequest\x1a\x19.ledger.v1.TransferResult\x12>\n" +
 	"\aBalance\x12\x19.ledger.v1.BalanceRequest\x1a\x18.ledger.v1.BalanceResult\x12/\n" +
@@ -974,9 +1291,10 @@ const file_internal_proto_ledger_proto_rawDesc = "" +
 	"\x0eExchangeChecks\x12\x18.ledger.v1.DecisionBatch\x1a\x10.ledger.v1.Empty\x12>\n" +
 	"\aPrepare\x12\x19.ledger.v1.PrepareRequest\x1a\x18.ledger.v1.PrepareResult\x122\n" +
 	"\x06Commit\x12\x15.ledger.v1.TxnAccount\x1a\x11.ledger.v1.TxnAck\x121\n" +
-	"\x05Abort\x12\x15.ledger.v1.TxnAccount\x1a\x11.ledger.v1.TxnAck2L\n" +
+	"\x05Abort\x12\x15.ledger.v1.TxnAccount\x1a\x11.ledger.v1.TxnAck2\x89\x01\n" +
 	"\tSequencer\x12?\n" +
-	"\x06Submit\x12\x1a.ledger.v1.TransferRequest\x1a\x19.ledger.v1.TransferResult2P\n" +
+	"\x06Submit\x12\x1a.ledger.v1.TransferRequest\x1a\x19.ledger.v1.TransferResult\x12;\n" +
+	"\x04Read\x12\x19.ledger.v1.BalanceRequest\x1a\x18.ledger.v1.BalanceResult2P\n" +
 	"\vCoordinator\x12A\n" +
 	"\bTransfer\x12\x1a.ledger.v1.TransferRequest\x1a\x19.ledger.v1.TransferResultBHZFgithub.com/skancharapu775/deterministic-payments-ledger/internal/protob\x06proto3"
 
@@ -992,56 +1310,69 @@ func file_internal_proto_ledger_proto_rawDescGZIP() []byte {
 	return file_internal_proto_ledger_proto_rawDescData
 }
 
-var file_internal_proto_ledger_proto_msgTypes = make([]protoimpl.MessageInfo, 17)
+var file_internal_proto_ledger_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
+var file_internal_proto_ledger_proto_msgTypes = make([]protoimpl.MessageInfo, 21)
 var file_internal_proto_ledger_proto_goTypes = []any{
-	(*TransferRequest)(nil), // 0: ledger.v1.TransferRequest
-	(*TransferResult)(nil),  // 1: ledger.v1.TransferResult
-	(*BalanceRequest)(nil),  // 2: ledger.v1.BalanceRequest
-	(*BalanceResult)(nil),   // 3: ledger.v1.BalanceResult
-	(*Empty)(nil),           // 4: ledger.v1.Empty
-	(*State)(nil),           // 5: ledger.v1.State
-	(*Payment)(nil),         // 6: ledger.v1.Payment
-	(*Epoch)(nil),           // 7: ledger.v1.Epoch
-	(*PaymentResult)(nil),   // 8: ledger.v1.PaymentResult
-	(*EpochResult)(nil),     // 9: ledger.v1.EpochResult
-	(*Decision)(nil),        // 10: ledger.v1.Decision
-	(*DecisionBatch)(nil),   // 11: ledger.v1.DecisionBatch
-	(*PrepareRequest)(nil),  // 12: ledger.v1.PrepareRequest
-	(*PrepareResult)(nil),   // 13: ledger.v1.PrepareResult
-	(*TxnAccount)(nil),      // 14: ledger.v1.TxnAccount
-	(*TxnAck)(nil),          // 15: ledger.v1.TxnAck
-	nil,                     // 16: ledger.v1.State.BalancesEntry
+	(OpKind)(0),              // 0: ledger.v1.OpKind
+	(*TransferRequest)(nil),  // 1: ledger.v1.TransferRequest
+	(*TransferResult)(nil),   // 2: ledger.v1.TransferResult
+	(*BalanceRequest)(nil),   // 3: ledger.v1.BalanceRequest
+	(*BalanceResult)(nil),    // 4: ledger.v1.BalanceResult
+	(*Empty)(nil),            // 5: ledger.v1.Empty
+	(*AppliedRecord)(nil),    // 6: ledger.v1.AppliedRecord
+	(*State)(nil),            // 7: ledger.v1.State
+	(*Payment)(nil),          // 8: ledger.v1.Payment
+	(*Epoch)(nil),            // 9: ledger.v1.Epoch
+	(*PaymentResult)(nil),    // 10: ledger.v1.PaymentResult
+	(*RebalanceRequest)(nil), // 11: ledger.v1.RebalanceRequest
+	(*EpochResult)(nil),      // 12: ledger.v1.EpochResult
+	(*Decision)(nil),         // 13: ledger.v1.Decision
+	(*DecisionBatch)(nil),    // 14: ledger.v1.DecisionBatch
+	(*PrepareRequest)(nil),   // 15: ledger.v1.PrepareRequest
+	(*PrepareResult)(nil),    // 16: ledger.v1.PrepareResult
+	(*TxnAccount)(nil),       // 17: ledger.v1.TxnAccount
+	(*TxnAck)(nil),           // 18: ledger.v1.TxnAck
+	nil,                      // 19: ledger.v1.State.BalancesEntry
+	nil,                      // 20: ledger.v1.State.SlicesEntry
+	nil,                      // 21: ledger.v1.State.AppliedEntry
 }
 var file_internal_proto_ledger_proto_depIdxs = []int32{
-	16, // 0: ledger.v1.State.balances:type_name -> ledger.v1.State.BalancesEntry
-	6,  // 1: ledger.v1.Epoch.payments:type_name -> ledger.v1.Payment
-	8,  // 2: ledger.v1.EpochResult.results:type_name -> ledger.v1.PaymentResult
-	10, // 3: ledger.v1.DecisionBatch.decisions:type_name -> ledger.v1.Decision
-	0,  // 4: ledger.v1.Ledger.Transfer:input_type -> ledger.v1.TransferRequest
-	2,  // 5: ledger.v1.Ledger.Balance:input_type -> ledger.v1.BalanceRequest
-	4,  // 6: ledger.v1.Ledger.DumpState:input_type -> ledger.v1.Empty
-	7,  // 7: ledger.v1.Ledger.EpochStream:input_type -> ledger.v1.Epoch
-	11, // 8: ledger.v1.Ledger.ExchangeChecks:input_type -> ledger.v1.DecisionBatch
-	12, // 9: ledger.v1.Ledger.Prepare:input_type -> ledger.v1.PrepareRequest
-	14, // 10: ledger.v1.Ledger.Commit:input_type -> ledger.v1.TxnAccount
-	14, // 11: ledger.v1.Ledger.Abort:input_type -> ledger.v1.TxnAccount
-	0,  // 12: ledger.v1.Sequencer.Submit:input_type -> ledger.v1.TransferRequest
-	0,  // 13: ledger.v1.Coordinator.Transfer:input_type -> ledger.v1.TransferRequest
-	1,  // 14: ledger.v1.Ledger.Transfer:output_type -> ledger.v1.TransferResult
-	3,  // 15: ledger.v1.Ledger.Balance:output_type -> ledger.v1.BalanceResult
-	5,  // 16: ledger.v1.Ledger.DumpState:output_type -> ledger.v1.State
-	9,  // 17: ledger.v1.Ledger.EpochStream:output_type -> ledger.v1.EpochResult
-	4,  // 18: ledger.v1.Ledger.ExchangeChecks:output_type -> ledger.v1.Empty
-	13, // 19: ledger.v1.Ledger.Prepare:output_type -> ledger.v1.PrepareResult
-	15, // 20: ledger.v1.Ledger.Commit:output_type -> ledger.v1.TxnAck
-	15, // 21: ledger.v1.Ledger.Abort:output_type -> ledger.v1.TxnAck
-	1,  // 22: ledger.v1.Sequencer.Submit:output_type -> ledger.v1.TransferResult
-	1,  // 23: ledger.v1.Coordinator.Transfer:output_type -> ledger.v1.TransferResult
-	14, // [14:24] is the sub-list for method output_type
-	4,  // [4:14] is the sub-list for method input_type
-	4,  // [4:4] is the sub-list for extension type_name
-	4,  // [4:4] is the sub-list for extension extendee
-	0,  // [0:4] is the sub-list for field type_name
+	19, // 0: ledger.v1.State.balances:type_name -> ledger.v1.State.BalancesEntry
+	20, // 1: ledger.v1.State.slices:type_name -> ledger.v1.State.SlicesEntry
+	21, // 2: ledger.v1.State.applied:type_name -> ledger.v1.State.AppliedEntry
+	0,  // 3: ledger.v1.Payment.kind:type_name -> ledger.v1.OpKind
+	8,  // 4: ledger.v1.Epoch.payments:type_name -> ledger.v1.Payment
+	10, // 5: ledger.v1.EpochResult.results:type_name -> ledger.v1.PaymentResult
+	11, // 6: ledger.v1.EpochResult.rebalance_requests:type_name -> ledger.v1.RebalanceRequest
+	13, // 7: ledger.v1.DecisionBatch.decisions:type_name -> ledger.v1.Decision
+	6,  // 8: ledger.v1.State.AppliedEntry.value:type_name -> ledger.v1.AppliedRecord
+	1,  // 9: ledger.v1.Ledger.Transfer:input_type -> ledger.v1.TransferRequest
+	3,  // 10: ledger.v1.Ledger.Balance:input_type -> ledger.v1.BalanceRequest
+	5,  // 11: ledger.v1.Ledger.DumpState:input_type -> ledger.v1.Empty
+	9,  // 12: ledger.v1.Ledger.EpochStream:input_type -> ledger.v1.Epoch
+	14, // 13: ledger.v1.Ledger.ExchangeChecks:input_type -> ledger.v1.DecisionBatch
+	15, // 14: ledger.v1.Ledger.Prepare:input_type -> ledger.v1.PrepareRequest
+	17, // 15: ledger.v1.Ledger.Commit:input_type -> ledger.v1.TxnAccount
+	17, // 16: ledger.v1.Ledger.Abort:input_type -> ledger.v1.TxnAccount
+	1,  // 17: ledger.v1.Sequencer.Submit:input_type -> ledger.v1.TransferRequest
+	3,  // 18: ledger.v1.Sequencer.Read:input_type -> ledger.v1.BalanceRequest
+	1,  // 19: ledger.v1.Coordinator.Transfer:input_type -> ledger.v1.TransferRequest
+	2,  // 20: ledger.v1.Ledger.Transfer:output_type -> ledger.v1.TransferResult
+	4,  // 21: ledger.v1.Ledger.Balance:output_type -> ledger.v1.BalanceResult
+	7,  // 22: ledger.v1.Ledger.DumpState:output_type -> ledger.v1.State
+	12, // 23: ledger.v1.Ledger.EpochStream:output_type -> ledger.v1.EpochResult
+	5,  // 24: ledger.v1.Ledger.ExchangeChecks:output_type -> ledger.v1.Empty
+	16, // 25: ledger.v1.Ledger.Prepare:output_type -> ledger.v1.PrepareResult
+	18, // 26: ledger.v1.Ledger.Commit:output_type -> ledger.v1.TxnAck
+	18, // 27: ledger.v1.Ledger.Abort:output_type -> ledger.v1.TxnAck
+	2,  // 28: ledger.v1.Sequencer.Submit:output_type -> ledger.v1.TransferResult
+	4,  // 29: ledger.v1.Sequencer.Read:output_type -> ledger.v1.BalanceResult
+	2,  // 30: ledger.v1.Coordinator.Transfer:output_type -> ledger.v1.TransferResult
+	20, // [20:31] is the sub-list for method output_type
+	9,  // [9:20] is the sub-list for method input_type
+	9,  // [9:9] is the sub-list for extension type_name
+	9,  // [9:9] is the sub-list for extension extendee
+	0,  // [0:9] is the sub-list for field type_name
 }
 
 func init() { file_internal_proto_ledger_proto_init() }
@@ -1054,13 +1385,14 @@ func file_internal_proto_ledger_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_internal_proto_ledger_proto_rawDesc), len(file_internal_proto_ledger_proto_rawDesc)),
-			NumEnums:      0,
-			NumMessages:   17,
+			NumEnums:      1,
+			NumMessages:   21,
 			NumExtensions: 0,
 			NumServices:   3,
 		},
 		GoTypes:           file_internal_proto_ledger_proto_goTypes,
 		DependencyIndexes: file_internal_proto_ledger_proto_depIdxs,
+		EnumInfos:         file_internal_proto_ledger_proto_enumTypes,
 		MessageInfos:      file_internal_proto_ledger_proto_msgTypes,
 	}.Build()
 	File_internal_proto_ledger_proto = out.File
