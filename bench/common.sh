@@ -35,6 +35,36 @@ bench_kill_stale() {
   sleep 0.4
 }
 
+# Stops the sequencer or coordinators but leaves shards (and their state)
+# running for the checker. SIGTERM lets each process finish in-flight
+# handlers; anything still alive after STOP_GRACE_SEC is killed.
+# Sets BENCH_FORCED_STOP=1 if a kill was needed.
+bench_stop_extras() {
+  local grace="${STOP_GRACE_SEC:-30}" pid alive i
+  BENCH_FORCED_STOP=0
+  for pid in "${BENCH_EXTRA_PIDS[@]:-}"; do
+    [[ -n "$pid" ]] && kill -TERM "$pid" 2>/dev/null || true
+  done
+  for ((i = 0; i < grace * 10; i++)); do
+    alive=0
+    for pid in "${BENCH_EXTRA_PIDS[@]:-}"; do
+      if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+        alive=1
+      fi
+    done
+    (( alive == 0 )) && break
+    sleep 0.1
+  done
+  for pid in "${BENCH_EXTRA_PIDS[@]:-}"; do
+    if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+      echo "bench: pid $pid did not stop within ${grace}s; killing it" >&2
+      kill -KILL "$pid" 2>/dev/null || true
+      BENCH_FORCED_STOP=1
+    fi
+  done
+  BENCH_EXTRA_PIDS=()
+}
+
 bench_cleanup() {
   local pid
   for pid in "${BENCH_LOADGEN_PIDS[@]:-}"; do

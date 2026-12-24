@@ -36,6 +36,7 @@ func main() {
 	injectDelay := flag.Duration("inject-delay", 0, "sleep before each outbound RPC")
 	requestTimeout := flag.Duration("request-timeout", 0, "per-transfer RPC deadline; 0 uses mode default (30s direct, 15m sequencer/2pc)")
 	epochMs := flag.Int("epoch-ms", 5, "sequencer epoch period, recorded in the result config")
+	maxDrain := flag.Duration("max-drain", 60*time.Second, "stop waiting for in-flight requests this long after the load window and mark the run saturated; 0 waits forever")
 	flag.Parse()
 
 	addrs := splitAddrs(*addrsFlag)
@@ -84,6 +85,7 @@ func main() {
 		Targets:          targets,
 		InjectDelay:      *injectDelay,
 		RequestTimeout:   *requestTimeout,
+		MaxDrain:         *maxDrain,
 	}
 	st, err := loadgen.Run(context.Background(), cfg)
 	if err != nil {
@@ -94,6 +96,10 @@ func main() {
 	ts := *timestamp
 	if ts == "" {
 		ts = runrec.NewTimestamp()
+	}
+	status := "drained"
+	if st.Saturated {
+		status = loadgen.StatusSaturated
 	}
 	if *resultsDir != "" {
 		result := runrec.Result{
@@ -118,8 +124,11 @@ func main() {
 				EpochMs:          *epochMs,
 				InjectDelay:      injectDelay.String(),
 				RequestTimeout:   loadgen.RequestDeadline(cfg).String(),
+				MaxDrain:         maxDrain.String(),
 			},
 			Metrics: runrec.Metrics{
+				Status:             status,
+				InFlight:           st.InFlight,
 				ThroughputOKPerSec: st.ThroughputOKPerSec,
 				DrainSeconds:       st.DrainSeconds,
 				P50Micros:          st.P50Micros,

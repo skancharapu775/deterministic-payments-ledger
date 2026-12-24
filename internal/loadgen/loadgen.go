@@ -24,6 +24,9 @@ const (
 	PayerUniform = "uniform"
 	PayerZipf    = "zipf"
 
+	// StatusSaturated marks a run whose in-flight requests outlasted MaxDrain.
+	StatusSaturated = "saturated: did not drain"
+
 	ModeDirect    = "direct"
 	ModeSequencer = "sequencer"
 	Mode2PC       = "2pc"
@@ -48,10 +51,15 @@ type Config struct {
 	Targets        []string
 	InjectDelay    time.Duration
 	RequestTimeout time.Duration
+	// MaxDrain bounds the wait for in-flight requests after the scheduling
+	// window. Zero waits until every request finishes.
+	MaxDrain time.Duration
 }
 
 // Stats summarizes a completed run.
-// P50/P99/P999 cover every response: ok, rejected, and rpc_error.
+// P50/P99/P999 cover every response: ok, rejected, and rpc_error. If the
+// run did not drain, each request still in flight at the cutoff is also
+// counted, at its age at the cutoff, which is a lower bound on its latency.
 // OKP50/OKP99/OKP999 cover successful transfers only.
 type Stats struct {
 	Scheduled          int64
@@ -59,6 +67,10 @@ type Stats struct {
 	OK                 int64
 	ThroughputOKPerSec float64
 	DrainSeconds       float64
+	// Saturated is true when in-flight requests did not finish within
+	// MaxDrain. InFlight is how many were still outstanding at the cutoff.
+	Saturated          bool
+	InFlight           int64
 	P50Micros          int64
 	P99Micros          int64
 	P999Micros         int64
@@ -96,7 +108,10 @@ func Run(ctx context.Context, cfg Config) (Stats, error) {
 
 	histAll := hdr.New(1, 60_000_000, 3)
 	histOK := hdr.New(1, 60_000_000, 3)
+	// histMu guards both histograms, the in-flight set, and cutoff.
 	var histMu sync.Mutex
+	inflight := make(map[uint64]time.Time)
+	cutoff := false
 	var scheduled, completed, okCount atomic.Int64
 	rej := make(map[string]int64)
 	var rejMu sync.Mutex
@@ -104,6 +119,10 @@ func Run(ctx context.Context, cfg Config) (Stats, error) {
 
 	runCtx, cancel := context.WithTimeout(ctx, cfg.Duration)
 	defer cancel()
+	// Canceling abandon tells servers the client gave up on every request
+	// still in flight when the drain bound expires.
+	abandon, abandonAll := context.WithCancel(context.Background())
+	defer abandonAll()
 
 	var wg sync.WaitGroup
 
@@ -134,14 +153,18 @@ func Run(ctx context.Context, cfg Config) (Stats, error) {
 			continue
 		}
 		amount := pickAmount(rng, cfg.MinAmountCents, cfg.MaxAmountCents)
-		idem := fmt.Sprintf("%d-%d", cfg.Seed, seq.Add(1))
+		id := seq.Add(1)
+		idem := fmt.Sprintf("%d-%d", cfg.Seed, id)
 		scheduledAt := scheduleAt
 		target := send(shardID)
 
+		histMu.Lock()
+		inflight[id] = scheduledAt
+		histMu.Unlock()
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			reqCtx, cancel := context.WithTimeout(context.Background(), reqTimeout)
+			reqCtx, cancel := context.WithTimeout(abandon, reqTimeout)
 			defer cancel()
 			res, err := target(reqCtx, &pb.TransferRequest{
 				IdempotencyKey: idem,
@@ -149,7 +172,6 @@ func Run(ctx context.Context, cfg Config) (Stats, error) {
 				To:             to,
 				AmountCents:    amount,
 			})
-			completed.Add(1)
 			latMicros := time.Since(scheduledAt).Microseconds()
 			if latMicros < 1 {
 				latMicros = 1
@@ -158,6 +180,13 @@ func Run(ctx context.Context, cfg Config) (Stats, error) {
 			// transport errors. Coordinated omission is already handled by
 			// measuring from the scheduled send time.
 			histMu.Lock()
+			if cutoff {
+				// Already counted as in flight at the drain cutoff.
+				histMu.Unlock()
+				return
+			}
+			delete(inflight, id)
+			completed.Add(1)
 			recordLatency(histAll, latMicros)
 			if err == nil && res.Ok {
 				recordLatency(histOK, latMicros)
@@ -185,25 +214,62 @@ func Run(ctx context.Context, cfg Config) (Stats, error) {
 
 waitInflight:
 	scheduleEnd := time.Now()
-	wg.Wait()
-	drainSec := time.Since(scheduleEnd).Seconds()
+	drained := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(drained)
+	}()
+	var bound <-chan time.Time
+	if cfg.MaxDrain > 0 {
+		t := time.NewTimer(cfg.MaxDrain)
+		defer t.Stop()
+		bound = t.C
+	}
+	saturated := false
+	select {
+	case <-drained:
+	case <-bound:
+		saturated = true
+	}
+
+	histMu.Lock()
+	cutoff = true
+	now := time.Now()
+	inFlight := int64(len(inflight))
+	for _, at := range inflight {
+		recordLatency(histAll, max(now.Sub(at).Microseconds(), 1))
+	}
+	histMu.Unlock()
+	drainSec := now.Sub(scheduleEnd).Seconds()
+	if saturated {
+		abandonAll()
+	}
+
 	windowSec := cfg.Duration.Seconds()
 	if windowSec <= 0 {
 		windowSec = 1
 	}
+	rejMu.Lock()
+	rejCopy := make(map[string]int64, len(rej))
+	for k, v := range rej {
+		rejCopy[k] = v
+	}
+	rejMu.Unlock()
 	st := Stats{
 		Scheduled:          scheduled.Load(),
 		Completed:          completed.Load(),
 		OK:                 okCount.Load(),
 		ThroughputOKPerSec: float64(okCount.Load()) / windowSec,
 		DrainSeconds:       drainSec,
+		Saturated:          saturated,
+		InFlight:           inFlight,
 		P50Micros:          percentile(histAll, &histMu, 50),
 		P99Micros:          percentile(histAll, &histMu, 99),
 		P999Micros:         percentile(histAll, &histMu, 99.9),
 		OKP50Micros:        percentile(histOK, &histMu, 50),
 		OKP99Micros:        percentile(histOK, &histMu, 99),
 		OKP999Micros:       percentile(histOK, &histMu, 99.9),
-		RejectionsByReason: rej,
+		RejectionsByReason: rejCopy,
 	}
 	return st, nil
 }
@@ -279,8 +345,16 @@ func RequestDeadline(cfg Config) time.Duration {
 		return cfg.RequestTimeout
 	}
 	switch cfg.Mode {
-	case ModeSequencer, Mode2PC:
+	case ModeSequencer:
+		// Submit stays open until the payer shard reports; backlog can run
+		// many minutes past the scheduling window under open-loop load.
 		return 15 * time.Minute
+	case Mode2PC:
+		// Cross-shard 2PC cannot complete 600k transfers at 20k/s within
+		// 30s, but a multi-minute deadline would pin one goroutine per
+		// scheduled transfer. Two minutes is enough for saturated runs to
+		// drain without rpc_error storms.
+		return 2 * time.Minute
 	default:
 		return 30 * time.Second
 	}
@@ -463,6 +537,9 @@ func FormatStats(st Stats, duration time.Duration) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "duration=%s scheduled=%d completed=%d ok=%d throughput_ok_per_sec=%.2f drain_seconds=%.2f\n",
 		duration, st.Scheduled, st.Completed, st.OK, st.ThroughputOKPerSec, st.DrainSeconds)
+	if st.Saturated {
+		fmt.Fprintf(&b, "%s: %d requests still in flight at the drain cutoff\n", StatusSaturated, st.InFlight)
+	}
 	fmt.Fprintf(&b, "latency_all_micros p50=%d p99=%d p99.9=%d\n",
 		st.P50Micros, st.P99Micros, st.P999Micros)
 	fmt.Fprintf(&b, "latency_ok_micros p50=%d p99=%d p99.9=%d\n",

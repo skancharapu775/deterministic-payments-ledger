@@ -25,11 +25,12 @@ EPOCH_MAX="${EPOCH_MAX:-4096}"
 INJECT_DELAY="${INJECT_DELAY:-0}"
 COORDINATORS="${COORDINATORS:-2}"
 LABEL="${LABEL:-day1 baseline}"
-case "$MODE" in
-  sequencer) DRAIN_TIMEOUT_SEC="${DRAIN_TIMEOUT_SEC:-180}" ;;
-  2pc) DRAIN_TIMEOUT_SEC="${DRAIN_TIMEOUT_SEC:-300}" ;;
-  *) DRAIN_TIMEOUT_SEC="${DRAIN_TIMEOUT_SEC:-30}" ;;
-esac
+# MAX_DRAIN bounds how long loadgen waits for in-flight requests after the
+# load window; a run that hits it is recorded as "saturated: did not drain".
+MAX_DRAIN="${MAX_DRAIN:-60s}"
+# After loadgen and the sequencer/coordinators stop, shards may still be
+# applying epochs already sent to them; the checker retries this long.
+CHECK_SETTLE_SEC="${CHECK_SETTLE_SEC:-60}"
 REQUEST_TIMEOUT="${REQUEST_TIMEOUT:-}"
 
 RESULTS_DIR="$ROOT/bench/results"
@@ -77,6 +78,7 @@ LOADGEN_ARGS=(
   -cross-shard-pct "$CROSS_SHARD_PCT"
   -inject-delay "$INJECT_DELAY"
   -epoch-ms "$EPOCH_MS"
+  -max-drain "$MAX_DRAIN"
 )
 if [[ -n "$REQUEST_TIMEOUT" ]]; then
   LOADGEN_ARGS+=(-request-timeout "$REQUEST_TIMEOUT")
@@ -102,6 +104,10 @@ esac
 echo "Running loadgen mode=$MODE label=$LABEL rate=$RATE duration=$DURATION cross-shard-pct=$CROSS_SHARD_PCT inject-delay=$INJECT_DELAY"
 "$ROOT/bin/loadgen" "${LOADGEN_ARGS[@]}"
 
+# Stop everything except the shards before checking, so nothing is still
+# submitting or committing while the checker dumps state.
+bench_stop_extras
+
 CHECK_ARGS=(
   -addrs "$ADDRS_CSV"
   -num-shards "$SHARDS"
@@ -114,10 +120,10 @@ if [[ "$MODE" == "sequencer" ]]; then
   CHECK_ARGS+=(-epoch-log "$EPOCH_LOG")
 fi
 
-# Loadgen waits for client RPCs. Sequencer payee credits can still be in
-# flight after that, so retry the checker until the cluster has drained.
+# Sequencer payee credits for epochs already sent can still be in flight
+# between shards, so retry the checker until the shards settle.
 CHECK_FAIL=1
-deadline=$((SECONDS + DRAIN_TIMEOUT_SEC))
+deadline=$((SECONDS + CHECK_SETTLE_SEC))
 while (( SECONDS <= deadline )); do
   if "$ROOT/bin/check" "${CHECK_ARGS[@]}"; then
     CHECK_FAIL=0

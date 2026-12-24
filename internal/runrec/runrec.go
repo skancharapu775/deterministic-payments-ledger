@@ -50,6 +50,7 @@ type LoadConfig struct {
 	EpochMs          int      `json:"epoch_ms,omitempty"`
 	InjectDelay      string   `json:"inject_delay,omitempty"`
 	RequestTimeout   string   `json:"request_timeout,omitempty"`
+	MaxDrain         string   `json:"max_drain,omitempty"`
 }
 
 // Metrics are load-test outcomes.
@@ -58,7 +59,11 @@ type LoadConfig struct {
 // scheduling window until all in-flight requests finished or timed out.
 // P50/P99/P999 are latencies of every response (ok, rejected, rpc_error).
 // OK percentiles cover successful transfers only.
+// Status is "drained", or "saturated: did not drain" when in-flight requests
+// outlasted the max-drain bound; InFlight counts those requests.
 type Metrics struct {
+	Status             string           `json:"status,omitempty"`
+	InFlight           int64            `json:"in_flight"`
 	ThroughputOKPerSec float64          `json:"throughput_ok_per_sec"`
 	DrainSeconds       float64          `json:"drain_seconds"`
 	P50Micros          int64            `json:"p50_micros"`
@@ -185,6 +190,7 @@ var indexHeader = []string{
 	"timestamp", "commit", "label", "shards", "rate", "skew",
 	"throughput", "drain_seconds", "p50_micros", "p99_micros", "p999_micros", "checker",
 	"mode", "cross_shard_pct", "epoch_ms", "inject_delay",
+	"status", "in_flight",
 }
 
 func appendIndex(dir string, r Result) error {
@@ -228,7 +234,7 @@ func ensureIndexHeader(path string) error {
 	if err != nil {
 		return err
 	}
-	if len(rows) > 0 && len(rows[0]) >= len(indexHeader) && rows[0][len(rows[0])-1] == "inject_delay" {
+	if len(rows) > 0 && len(rows[0]) == len(indexHeader) && rows[0][len(rows[0])-1] == indexHeader[len(indexHeader)-1] {
 		return nil
 	}
 	out, err := os.Create(path)
@@ -284,5 +290,7 @@ func indexRow(r Result) []string {
 		fmt.Sprintf("%d", r.Config.CrossShardPct),
 		fmt.Sprintf("%d", r.Config.EpochMs),
 		r.Config.InjectDelay,
+		r.Metrics.Status,
+		fmt.Sprintf("%d", r.Metrics.InFlight),
 	}
 }
