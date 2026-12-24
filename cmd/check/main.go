@@ -1,4 +1,5 @@
-// Command check dumps every shard and verifies I1 and I2.
+// Command check dumps every shard and verifies I1, I2, and the account count.
+// Sequencer mode also replays the epoch log and checks I3.
 package main
 
 import (
@@ -15,6 +16,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 
 	"github.com/skancharapu775/deterministic-payments-ledger/check"
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/epochlog"
 	pb "github.com/skancharapu775/deterministic-payments-ledger/internal/proto"
 )
 
@@ -25,6 +27,8 @@ func main() {
 	balance := flag.Int64("starting-balance", 10_000_000, "starting balance of each account, in cents")
 	timeout := flag.Duration("timeout", 10*time.Second, "per-shard DumpState timeout")
 	jsonOut := flag.String("json-out", "", "write check.Report JSON to this file")
+	mode := flag.String("mode", "direct", "direct, sequencer, or 2pc")
+	epochLog := flag.String("epoch-log", "", "sequencer epoch log for I3 replay")
 	flag.Parse()
 
 	addrs := splitAddrs(*addrsFlag)
@@ -50,6 +54,9 @@ func main() {
 		}
 	} else {
 		rep = check.Evaluate(states, *numShards, *accounts, *balance)
+		if *mode == "sequencer" {
+			rep = withI3(rep, states, *epochLog, *numShards, *accounts, *balance)
+		}
 	}
 	printReport(rep)
 	if *jsonOut != "" {
@@ -107,6 +114,28 @@ func dumpAll(addrs []string, timeout time.Duration) ([]map[string]int64, error) 
 		}
 	}
 	return states, nil
+}
+
+func withI3(rep check.Report, states []map[string]int64, logPath string, numShards, accounts int, balance int64) check.Report {
+	var inv check.Invariant
+	if logPath == "" {
+		inv = check.Invariant{ID: "I3", Detail: "sequencer mode requires --epoch-log"}
+	} else {
+		epochs, err := epochlog.ReadAll(logPath)
+		if err != nil {
+			inv = check.Invariant{ID: "I3", Detail: err.Error()}
+		} else {
+			replayed, err := check.Replay(epochs, numShards, accounts, balance)
+			if err != nil {
+				inv = check.Invariant{ID: "I3", Detail: err.Error()}
+			} else {
+				inv = check.CompareI3(replayed, check.MergeDumps(states))
+			}
+		}
+	}
+	rep.Invariants = append(rep.Invariants, inv)
+	rep.Pass = rep.Pass && inv.Pass
+	return rep
 }
 
 func printReport(rep check.Report) {

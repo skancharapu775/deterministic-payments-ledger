@@ -4,6 +4,7 @@
 //	I2: total cents across shards equals numShards * accountsPerShard * startingBalance.
 //	ACCOUNTS: the dumped account count equals numShards * accountsPerShard,
 //	and no account ID appears on two shards.
+//	I3 (sequencer mode): replaying the epoch log matches the dumped balances.
 package check
 
 import (
