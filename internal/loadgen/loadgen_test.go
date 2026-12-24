@@ -52,7 +52,7 @@ func TestPayerPlanSameShardPayee(t *testing.T) {
 	}
 	rng := rand.New(rand.NewPCG(9, 9))
 	for i := 0; i < 200; i++ {
-		from, to, shardID, err := plan.pick(rng)
+		from, to, shardID, err := plan.pick(rng, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -99,6 +99,30 @@ func TestRejectedResponsesAreInAllLatencyHistogram(t *testing.T) {
 	}
 	if st.OKP50Micros != 0 {
 		t.Fatalf("ok-only p50=%d, want 0 when nothing succeeded", st.OKP50Micros)
+	}
+}
+
+func TestPickCrossShardPayee(t *testing.T) {
+	groups, err := shardmap.Accounts(4, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := newPayerPlan(groups, Config{NumShards: 4, AccountsPerShard: 20, PayerMode: PayerUniform, Seed: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rng := rand.New(rand.NewPCG(4, 5))
+	for i := 0; i < 100; i++ {
+		from, to, shardID, err := plan.pick(rng, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if plan.shardOf[from] != shardID {
+			t.Fatalf("payer shard %d != %d", plan.shardOf[from], shardID)
+		}
+		if plan.shardOf[to] == shardID {
+			t.Fatalf("expected cross-shard payee, got %s -> %s", from, to)
+		}
 	}
 }
 

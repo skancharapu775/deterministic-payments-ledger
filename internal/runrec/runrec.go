@@ -45,6 +45,10 @@ type LoadConfig struct {
 	MinAmountCents   int64    `json:"min_amount_cents"`
 	MaxAmountCents   int64    `json:"max_amount_cents"`
 	ShardAddrs       []string `json:"shard_addrs"`
+	Mode             string   `json:"mode,omitempty"`
+	CrossShardPct    int      `json:"cross_shard_pct"`
+	EpochMs          int      `json:"epoch_ms,omitempty"`
+	InjectDelay      string   `json:"inject_delay,omitempty"`
 }
 
 // Metrics are load-test outcomes.

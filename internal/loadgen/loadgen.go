@@ -22,6 +22,10 @@ import (
 const (
 	PayerUniform = "uniform"
 	PayerZipf    = "zipf"
+
+	ModeDirect    = "direct"
+	ModeSequencer = "sequencer"
+	Mode2PC       = "2pc"
 )
 
 // Config controls one open-loop run.
@@ -36,6 +40,11 @@ type Config struct {
 	ZipfS            float64
 	MinAmountCents   int64
 	MaxAmountCents   int64
+	Mode             string
+	CrossShardPct    int
+	// Targets are sequencer or coordinator addresses. Direct mode ignores them
+	// and sends each transfer to the payer's shard.
+	Targets []string
 }
 
 // Stats summarizes a completed run.
@@ -60,10 +69,13 @@ type Stats struct {
 // clock regardless of in-flight replies. Latency is measured from each
 // request's scheduled time, not its actual send time.
 func Run(ctx context.Context, cfg Config) (Stats, error) {
+	if cfg.Mode == "" {
+		cfg.Mode = ModeDirect
+	}
 	if err := validate(cfg); err != nil {
 		return Stats{}, err
 	}
-	clients, cleanup, err := dialAll(cfg.ShardAddrs)
+	send, cleanup, err := dialTargets(cfg)
 	if err != nil {
 		return Stats{}, err
 	}
@@ -109,7 +121,7 @@ func Run(ctx context.Context, cfg Config) (Stats, error) {
 		case <-timer.C:
 		}
 		scheduled.Add(1)
-		from, to, shardID, err := plan.pick(rng)
+		from, to, shardID, err := plan.pick(rng, cfg.CrossShardPct)
 		if err != nil {
 			rejMu.Lock()
 			rej["pick_error"]++
@@ -120,14 +132,14 @@ func Run(ctx context.Context, cfg Config) (Stats, error) {
 		amount := pickAmount(rng, cfg.MinAmountCents, cfg.MaxAmountCents)
 		idem := fmt.Sprintf("%d-%d", cfg.Seed, seq.Add(1))
 		scheduledAt := scheduleAt
-		client := clients[shardID]
+		target := send(shardID)
 
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			reqCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			res, err := client.Transfer(reqCtx, &pb.TransferRequest{
+			res, err := target(reqCtx, &pb.TransferRequest{
 				IdempotencyKey: idem,
 				From:           from,
 				To:             to,
@@ -227,6 +239,24 @@ func validate(cfg Config) error {
 	if cfg.MinAmountCents <= 0 || cfg.MaxAmountCents < cfg.MinAmountCents {
 		return fmt.Errorf("loadgen: invalid amount range")
 	}
+	if cfg.Mode == "" {
+		cfg.Mode = ModeDirect
+	}
+	switch cfg.Mode {
+	case ModeDirect:
+	case ModeSequencer, Mode2PC:
+		if len(cfg.Targets) == 0 {
+			return fmt.Errorf("loadgen: mode %s requires target addresses", cfg.Mode)
+		}
+	default:
+		return fmt.Errorf("loadgen: mode %q", cfg.Mode)
+	}
+	if cfg.CrossShardPct < 0 || cfg.CrossShardPct > 100 {
+		return fmt.Errorf("loadgen: cross-shard-pct must be 0-100")
+	}
+	if cfg.CrossShardPct > 0 && cfg.NumShards < 2 {
+		return fmt.Errorf("loadgen: cross-shard transfers need at least 2 shards")
+	}
 	switch cfg.PayerMode {
 	case PayerUniform:
 	case PayerZipf:
@@ -253,7 +283,61 @@ func pickAmount(rng *rand.Rand, minC, maxC int64) int64 {
 	return minC + rng.Int64N(span)
 }
 
-func dialAll(addrs []string) ([]pb.LedgerClient, func(), error) {
+type transferFunc func(context.Context, *pb.TransferRequest) (*pb.TransferResult, error)
+
+func dialTargets(cfg Config) (func(shardID int) transferFunc, func(), error) {
+	mode := cfg.Mode
+	if mode == "" {
+		mode = ModeDirect
+	}
+	switch mode {
+	case ModeDirect:
+		clients, cleanup, err := dialLedger(cfg.ShardAddrs)
+		if err != nil {
+			return nil, nil, err
+		}
+		return func(shardID int) transferFunc {
+			c := clients[shardID]
+			return func(ctx context.Context, req *pb.TransferRequest) (*pb.TransferResult, error) {
+				return c.Transfer(ctx, req)
+			}
+		}, cleanup, nil
+	case ModeSequencer:
+		conn, err := grpc.NewClient(cfg.Targets[0], grpc.WithTransportCredentials(insecure.NewCredentials()))
+		if err != nil {
+			return nil, nil, err
+		}
+		client := pb.NewSequencerClient(conn)
+		return func(int) transferFunc {
+			return func(ctx context.Context, req *pb.TransferRequest) (*pb.TransferResult, error) {
+				return client.Submit(ctx, req)
+			}
+		}, func() { _ = conn.Close() }, nil
+	case Mode2PC:
+		clients := make([]pb.CoordinatorClient, len(cfg.Targets))
+		conns := make([]*grpc.ClientConn, len(cfg.Targets))
+		for i, addr := range cfg.Targets {
+			conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+			if err != nil {
+				closeConns(conns[:i])
+				return nil, nil, err
+			}
+			conns[i] = conn
+			clients[i] = pb.NewCoordinatorClient(conn)
+		}
+		var next atomic.Uint64
+		return func(int) transferFunc {
+			c := clients[int(next.Add(1)-1)%len(clients)]
+			return func(ctx context.Context, req *pb.TransferRequest) (*pb.TransferResult, error) {
+				return c.Transfer(ctx, req)
+			}
+		}, func() { closeConns(conns) }, nil
+	default:
+		return nil, nil, fmt.Errorf("loadgen: mode %q", mode)
+	}
+}
+
+func dialLedger(addrs []string) ([]pb.LedgerClient, func(), error) {
 	out := make([]pb.LedgerClient, len(addrs))
 	conns := make([]*grpc.ClientConn, len(addrs))
 	for i, addr := range addrs {
@@ -315,13 +399,24 @@ func newPayerPlan(groups [][]string, cfg Config) (*payerPlan, error) {
 	return p, nil
 }
 
-func (p *payerPlan) pick(rng *rand.Rand) (from, to string, shardID int, err error) {
+func (p *payerPlan) pick(rng *rand.Rand, crossPct int) (from, to string, shardID int, err error) {
 	if p.zipf != nil {
 		from = p.flat[p.zipf.Uint64()]
 	} else {
 		from = p.flat[rng.IntN(len(p.flat))]
 	}
 	shardID = p.shardOf[from]
+	if crossPct > 0 && rng.IntN(100) < crossPct {
+		other := rng.IntN(len(p.byShardAccounts) - 1)
+		if other >= shardID {
+			other++
+		}
+		peers := p.byShardAccounts[other]
+		if len(peers) == 0 {
+			return "", "", 0, fmt.Errorf("shard %d has no accounts", other)
+		}
+		return from, peers[rng.IntN(len(peers))], shardID, nil
+	}
 	accts := p.byShardAccounts[shardID]
 	if len(accts) < 2 {
 		return "", "", 0, fmt.Errorf("shard %d has <2 accounts", shardID)
