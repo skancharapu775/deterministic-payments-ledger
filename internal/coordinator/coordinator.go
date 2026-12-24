@@ -7,11 +7,11 @@ import (
 	"context"
 	"fmt"
 	"sync/atomic"
-
-	"google.golang.org/grpc"
 	"time"
 
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 
 	pb "github.com/skancharapu775/deterministic-payments-ledger/internal/proto"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/rpcdelay"
@@ -69,7 +69,21 @@ func (c *Coordinator) Transfer(ctx context.Context, req *pb.TransferRequest) (*p
 }
 
 func (c *Coordinator) crossShard(ctx context.Context, req *pb.TransferRequest, fromShard, toShard int) (*pb.TransferResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, status.FromContextError(err).Err()
+	}
 	txn := fmt.Sprintf("%s-%d", c.id, c.seq.Add(1))
+	// Until the commit phase starts, any exit (failed prepare, RPC error,
+	// or the client giving up) aborts both sides so no lock is left held.
+	committing := false
+	defer func() {
+		if !committing {
+			abortCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			_, _ = c.shards[fromShard].Abort(abortCtx, &pb.TxnAccount{TxnId: txn, Account: req.GetFrom()})
+			_, _ = c.shards[toShard].Abort(abortCtx, &pb.TxnAccount{TxnId: txn, Account: req.GetTo()})
+		}
+	}()
 	first, second := req.GetFrom(), req.GetTo()
 	firstShard, secondShard := fromShard, toShard
 	firstDebit, secondDebit := true, false
@@ -87,33 +101,29 @@ func (c *Coordinator) crossShard(ctx context.Context, req *pb.TransferRequest, f
 			Debit:       debit,
 		})
 	}
-	abortBoth := func() {
-		bg := context.WithoutCancel(ctx)
-		_, _ = c.shards[fromShard].Abort(bg, &pb.TxnAccount{TxnId: txn, Account: req.GetFrom()})
-		_, _ = c.shards[toShard].Abort(bg, &pb.TxnAccount{TxnId: txn, Account: req.GetTo()})
-	}
-
 	r1, err := prep(first, firstShard, firstDebit)
 	if err != nil {
-		abortBoth()
 		return nil, err
 	}
 	if !r1.GetOk() {
-		abortBoth()
 		return &pb.TransferResult{Ok: false, Reason: r1.GetReason()}, nil
 	}
 	r2, err := prep(second, secondShard, secondDebit)
 	if err != nil {
-		abortBoth()
 		return nil, err
 	}
 	if !r2.GetOk() {
-		abortBoth()
 		return &pb.TransferResult{Ok: false, Reason: r2.GetReason()}, nil
+	}
+	if err := ctx.Err(); err != nil {
+		// The client gave up while we held both locks. Release them
+		// rather than commit a transfer nobody is waiting for.
+		return nil, status.FromContextError(err).Err()
 	}
 
 	// Both prepares succeeded. Finish both commits even if the client
 	// deadline fires. Abort cannot undo a debit that already committed.
+	committing = true
 	commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 	c1, err := commitWithRetry(commitCtx, c.shards[fromShard], txn, req.GetFrom())

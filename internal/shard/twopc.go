@@ -10,6 +10,12 @@ import (
 	pb "github.com/skancharapu775/deterministic-payments-ledger/internal/proto"
 )
 
+// Prepare rejection reasons specific to 2PC.
+const (
+	ReasonCanceled = "canceled"
+	ReasonAborted  = "aborted"
+)
+
 type twopcKind int
 
 const (
@@ -21,6 +27,9 @@ const (
 )
 
 type twopcOp struct {
+	// ctx is the RPC context. A Prepare whose caller has gone away is
+	// dropped instead of taking a lock nobody will commit or abort.
+	ctx     context.Context
 	kind    twopcKind
 	txn     string
 	account string
@@ -43,6 +52,9 @@ type twopcState struct {
 	locks     *exec.Locks
 	preps     map[string]prepared // txn -> prepared account on this shard
 	committed map[string]struct{} // txn ids whose Commit already applied
+	// aborted holds txns aborted before their Prepare ran here, so a late
+	// Prepare cannot lock an account for a transaction that already ended.
+	aborted map[string]struct{}
 }
 
 // Start2PC seeds the shard and runs the lock-aware executor.
@@ -73,6 +85,7 @@ func run2PC(stop <-chan struct{}, state *exec.State, ops <-chan twopcOp, reads <
 		locks:     exec.NewLocks(),
 		preps:     make(map[string]prepared),
 		committed: make(map[string]struct{}),
+		aborted:   make(map[string]struct{}),
 	}
 	for {
 		select {
@@ -91,6 +104,18 @@ func run2PC(stop <-chan struct{}, state *exec.State, ops <-chan twopcOp, reads <
 }
 
 func (ex *twopcState) handle(op twopcOp) {
+	if op.kind == twopcPrepare && op.ctx != nil && op.ctx.Err() != nil {
+		ex.reply(op, exec.Result{OK: false, Reason: ReasonCanceled})
+		return
+	}
+	if op.kind == twopcCommit || op.kind == twopcAbort {
+		// A txn that holds nothing on this account has nothing to wait
+		// for. Queueing it behind another txn's lock only grows the backlog.
+		if prep, ok := ex.preps[op.txn]; !ok || prep.account != op.account {
+			ex.reply(op, ex.apply(op))
+			return
+		}
+	}
 	accounts := opAccounts(op)
 	if account, held := ex.locks.FirstHeld(accounts); held {
 		// A commit or abort from the lock holder must proceed. Everyone
@@ -104,7 +129,10 @@ func (ex *twopcState) handle(op twopcOp) {
 			return
 		}
 	}
-	res := ex.apply(op)
+	ex.reply(op, ex.apply(op))
+}
+
+func (ex *twopcState) reply(op twopcOp, res exec.Result) {
 	if op.reply != nil {
 		op.reply <- res
 	}
@@ -148,6 +176,10 @@ func (ex *twopcState) prepare(op twopcOp) exec.Result {
 	if _, ok := ex.state.Balances[op.account]; !ok {
 		return exec.Result{OK: false, Reason: exec.ReasonWrongShard}
 	}
+	if _, gone := ex.aborted[op.txn]; gone {
+		delete(ex.aborted, op.txn)
+		return exec.Result{OK: false, Reason: ReasonAborted}
+	}
 	if op.debit {
 		if op.amount <= 0 {
 			return exec.Result{OK: false, Reason: exec.ReasonInvalidAmount}
@@ -188,6 +220,9 @@ func (ex *twopcState) commit(op twopcOp) exec.Result {
 func (ex *twopcState) abort(op twopcOp) exec.Result {
 	prep, ok := ex.preps[op.txn]
 	if !ok {
+		if _, done := ex.committed[op.txn]; !done {
+			ex.aborted[op.txn] = struct{}{}
+		}
 		return exec.Result{OK: true}
 	}
 	delete(ex.preps, op.txn)
@@ -205,6 +240,7 @@ func (ex *twopcState) release(account, txn string) {
 func (s *Server) submitOp(ctx context.Context, op twopcOp) (exec.Result, error) {
 	reply := make(chan exec.Result, 1)
 	op.reply = reply
+	op.ctx = ctx
 	select {
 	case s.ops <- op:
 	case <-ctx.Done():
