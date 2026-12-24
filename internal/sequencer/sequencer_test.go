@@ -1,0 +1,170 @@
+package sequencer
+
+import (
+	"context"
+	"net"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/epochlog"
+	pb "github.com/skancharapu775/deterministic-payments-ledger/internal/proto"
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/shard"
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/shardmap"
+)
+
+func TestSubmitSameAndCrossShard(t *testing.T) {
+	const (
+		shards = 2
+		per    = 8
+		start  = int64(500)
+	)
+	shardAddrs, shardClients, stopShards := startShards(t, shards, per, start)
+	defer stopShards()
+
+	logPath := filepath.Join(t.TempDir(), "epochs.log")
+	seq, err := Start(Config{
+		ShardAddrs: shardAddrs,
+		NumShards:  shards,
+		EpochMs:    5,
+		EpochMax:   100,
+		LogPath:    logPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer seq.Close()
+
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gs := grpc.NewServer()
+	pb.RegisterSequencerServer(gs, seq)
+	go func() { _ = gs.Serve(lis) }()
+	defer gs.GracefulStop()
+
+	conn, err := grpc.NewClient(lis.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	client := pb.NewSequencerClient(conn)
+
+	groups, err := shardmap.Accounts(shards, per)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	same, err := client.Submit(ctx, &pb.TransferRequest{
+		IdempotencyKey: "same",
+		From:           groups[0][0],
+		To:             groups[0][1],
+		AmountCents:    10,
+	})
+	if err != nil || !same.GetOk() {
+		t.Fatalf("same-shard = %+v %v", same, err)
+	}
+	cross, err := client.Submit(ctx, &pb.TransferRequest{
+		IdempotencyKey: "cross",
+		From:           groups[0][0],
+		To:             groups[1][0],
+		AmountCents:    15,
+	})
+	if err != nil || !cross.GetOk() {
+		t.Fatalf("cross-shard = %+v %v", cross, err)
+	}
+	poor, err := client.Submit(ctx, &pb.TransferRequest{
+		IdempotencyKey: "poor",
+		From:           groups[1][1],
+		To:             groups[0][1],
+		AmountCents:    start + 1,
+	})
+	if err != nil || poor.GetOk() || poor.GetReason() != "insufficient_funds" {
+		t.Fatalf("insufficient = %+v %v", poor, err)
+	}
+
+	payer, err := shardClients[0].Balance(ctx, &pb.BalanceRequest{Account: groups[0][0]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if payer.GetBalanceCents() != start-25 {
+		t.Fatalf("payer balance %d", payer.GetBalanceCents())
+	}
+	payee, err := shardClients[1].Balance(ctx, &pb.BalanceRequest{Account: groups[1][0]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if payee.GetBalanceCents() != start+15 {
+		t.Fatalf("payee balance %d", payee.GetBalanceCents())
+	}
+
+	epochs, err := epochlog.ReadAll(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(epochs) == 0 {
+		t.Fatal("epoch log is empty")
+	}
+	var n int64 = 1
+	for _, ep := range epochs {
+		if ep.GetNumber() != n {
+			t.Fatalf("epoch number %d, want %d", ep.GetNumber(), n)
+		}
+		n++
+	}
+}
+
+func startShards(t *testing.T, shards, per int, bal int64) ([]string, []pb.LedgerClient, func()) {
+	t.Helper()
+	listeners := make([]net.Listener, shards)
+	addrs := make([]string, shards)
+	for i := 0; i < shards; i++ {
+		lis, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		listeners[i] = lis
+		addrs[i] = lis.Addr().String()
+	}
+	var runtimes []*shard.Runtime
+	var servers []*grpc.Server
+	for i := 0; i < shards; i++ {
+		rt, err := shard.StartSequencer(i, shards, per, bal, addrs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runtimes = append(runtimes, rt)
+		gs := grpc.NewServer()
+		pb.RegisterLedgerServer(gs, rt.Server)
+		servers = append(servers, gs)
+		go func(gs *grpc.Server, lis net.Listener) { _ = gs.Serve(lis) }(gs, listeners[i])
+	}
+	clients := make([]pb.LedgerClient, shards)
+	var conns []*grpc.ClientConn
+	for i, addr := range addrs {
+		conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		conns = append(conns, conn)
+		clients[i] = pb.NewLedgerClient(conn)
+	}
+	stop := func() {
+		for _, c := range conns {
+			_ = c.Close()
+		}
+		for _, gs := range servers {
+			gs.Stop()
+		}
+		for _, rt := range runtimes {
+			rt.Close()
+		}
+	}
+	return addrs, clients, stop
+}
