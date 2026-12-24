@@ -230,9 +230,21 @@ func (ex *twopcState) abort(op twopcOp) exec.Result {
 	return exec.Result{OK: true}
 }
 
+// release hands the account to waiters in arrival order, stopping at the
+// first one that locks it. Canceled prepares and lock-free commands that
+// were parked here run and drop out of the queue along the way.
 func (ex *twopcState) release(account, txn string) {
-	waiters := ex.locks.Release(account, txn)
-	for _, w := range waiters {
+	if !ex.locks.Release(account, txn) {
+		return
+	}
+	for {
+		if _, held := ex.locks.Holder(account); held {
+			return
+		}
+		w, ok := ex.locks.NextWaiter(account)
+		if !ok {
+			return
+		}
 		w.Run()
 	}
 }

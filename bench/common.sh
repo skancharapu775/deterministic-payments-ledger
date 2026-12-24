@@ -37,10 +37,12 @@ bench_kill_stale() {
 
 # Stops the sequencer or coordinators but leaves shards (and their state)
 # running for the checker. SIGTERM lets each process finish in-flight
-# handlers; anything still alive after STOP_GRACE_SEC is killed.
+# handlers; anything still alive after STOP_GRACE_SEC is killed. Killing a
+# coordinator mid-commit is a coordinator crash, which can leave a debit
+# without its credit (no coordinator recovery yet), so the grace is long.
 # Sets BENCH_FORCED_STOP=1 if a kill was needed.
 bench_stop_extras() {
-  local grace="${STOP_GRACE_SEC:-30}" pid alive i
+  local grace="${STOP_GRACE_SEC:-120}" pid alive i
   BENCH_FORCED_STOP=0
   for pid in "${BENCH_EXTRA_PIDS[@]:-}"; do
     [[ -n "$pid" ]] && kill -TERM "$pid" 2>/dev/null || true
@@ -57,7 +59,7 @@ bench_stop_extras() {
   done
   for pid in "${BENCH_EXTRA_PIDS[@]:-}"; do
     if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
-      echo "bench: pid $pid did not stop within ${grace}s; killing it" >&2
+      echo "bench: pid $pid did not stop within ${grace}s; killing it (a killed coordinator may leave a transfer half-committed)" >&2
       kill -KILL "$pid" 2>/dev/null || true
       BENCH_FORCED_STOP=1
     fi

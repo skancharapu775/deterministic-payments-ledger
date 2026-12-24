@@ -49,17 +49,33 @@ func (l *Locks) Acquire(account, txn string) bool {
 	return true
 }
 
-// Release drops txn's lock on account. It returns the waiters that were
-// parked on that account, in arrival order. The caller rechecks each waiter
-// and runs it or parks it again.
-func (l *Locks) Release(account, txn string) []Waiter {
+// Release drops txn's lock on account. It reports whether txn held it.
+// Waiters stay queued; the caller wakes them with NextWaiter.
+func (l *Locks) Release(account, txn string) bool {
 	if cur, ok := l.holder[account]; !ok || cur != txn {
-		return nil
+		return false
 	}
 	delete(l.holder, account)
-	waiters := l.queues[account]
-	delete(l.queues, account)
-	return waiters
+	return true
+}
+
+// NextWaiter removes and returns the oldest waiter parked on account.
+// The caller should stop waking waiters once one of them locks the account
+// again: waking the whole queue on every release makes each release cost
+// the full queue length on a hot account.
+func (l *Locks) NextWaiter(account string) (Waiter, bool) {
+	q := l.queues[account]
+	if len(q) == 0 {
+		return Waiter{}, false
+	}
+	w := q[0]
+	q[0] = Waiter{}
+	if len(q) == 1 {
+		delete(l.queues, account)
+	} else {
+		l.queues[account] = q[1:]
+	}
+	return w, true
 }
 
 // Park appends w to account's queue.
