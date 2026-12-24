@@ -68,8 +68,8 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Date / milestone: 2026-12-24 / cross-shard-sequencer
 - Symptom: The race detector reports concurrent reads and writes inside hdrhistogram while open-loop request goroutines record latency. Percentiles from a run can be wrong or the process can panic.
 - How it was found: `go test -race -count=1 ./internal/loadgen/`, TestOpenLoopSchedulesManyRequests. The race is on `hist.RecordValue` in `internal/loadgen/loadgen.go`.
-- Root cause:
-- Fix:
+- Root cause: Request goroutines called RecordValue on one histogram with no lock. hdrhistogram mutates internal counts and is not concurrency-safe.
+- Fix: 1d7910f983973231e81154c056d2a65e89115c6b
 - Invariant protected: none
 - What I learned:
-- Status: open
+- Status: resolved
