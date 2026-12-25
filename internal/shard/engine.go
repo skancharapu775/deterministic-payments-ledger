@@ -95,17 +95,28 @@ func (b *decisionBox) deliver(d Decision) {
 }
 
 func (b *decisionBox) wait(epoch int64, index int32) Decision {
+	return <-b.watch(epoch, index)
+}
+
+// watch registers for one decision and returns a channel that receives it.
+// Several watches can be outstanding at once, so an epoch can wait for every
+// pending decision together instead of one after another.
+func (b *decisionBox) watch(epoch int64, index int32) <-chan Decision {
 	key := decisionKey{epoch: epoch, index: index}
 	b.mu.Lock()
+	defer b.mu.Unlock()
 	if d, ok := b.ready[key]; ok {
 		delete(b.ready, key)
-		b.mu.Unlock()
-		return d
+		ch := make(chan Decision, 1)
+		ch <- d
+		return ch
+	}
+	if ch, ok := b.waiters[key]; ok {
+		return ch
 	}
 	ch := make(chan Decision, 1)
 	b.waiters[key] = ch
-	b.mu.Unlock()
-	return <-ch
+	return ch
 }
 
 // epochGate releases epochs only in number order. An epoch that arrives
@@ -163,6 +174,12 @@ type Engine struct {
 	DedupeEpochs int64
 	decisions    *decisionBox
 	pending      map[int][]Decision
+	// WaitMode is "shard" or "account". Shard mode waits for a missing
+	// decision before the next payment. Account mode records a pending
+	// credit and continues, and waits only before an operation that needs
+	// that account.
+	WaitMode string
+	held     map[string][]heldOp
 	// SendBatch delivers every buffered decision for one destination shard.
 	// It must not perform the RPC itself; the executor does no network I/O.
 	SendBatch func(toShard int, decisions []Decision)
@@ -179,6 +196,8 @@ type Options struct {
 	// RebalanceCooldownEpochs is the least number of epochs between requests
 	// for one account; zero uses DefaultRebalanceCooldown.
 	RebalanceCooldownEpochs int64
+	// WaitMode is "shard" or "account". Empty means "shard".
+	WaitMode string
 }
 
 // DefaultRebalanceCooldown is 50ms at 5ms epochs.
@@ -204,6 +223,10 @@ func NewEngineWith(shardID, numShards, accountsPerShard int, startingBalance int
 	if cooldown <= 0 {
 		cooldown = DefaultRebalanceCooldown
 	}
+	waitMode := opts.WaitMode
+	if waitMode == "" {
+		waitMode = WaitModeShard
+	}
 	return &Engine{
 		ShardID:      shardID,
 		NumShards:    numShards,
@@ -219,7 +242,32 @@ func NewEngineWith(shardID, numShards, accountsPerShard int, startingBalance int
 		lastAsk:            make(map[string]int64),
 		decisions:          newDecisionBox(),
 		pending:            make(map[int][]Decision),
+		WaitMode:           waitMode,
+		held:               make(map[string][]heldOp),
 	}, nil
+}
+
+// Wait modes for cross-shard decisions.
+const (
+	WaitModeShard   = "shard"
+	WaitModeAccount = "account"
+)
+
+type heldKind int
+
+const (
+	heldCredit heldKind = iota + 1
+	heldPromote
+	heldRebalance
+)
+
+// heldOp is a decision this shard has not applied yet. Account mode keeps
+// these per account, in log order.
+type heldOp struct {
+	kind  heldKind
+	epoch int64
+	index int32
+	pay   Payment
 }
 
 // bufferDecision queues a decision for one destination shard.
@@ -287,12 +335,91 @@ func (e *Engine) ApplyEpoch(ep Epoch) []PayResult {
 			}
 		}
 	}
+	e.resolveAll()
 	e.flushDecisions()
 	return out
 }
 
+func (e *Engine) accountWaits() bool {
+	return e.WaitMode == WaitModeAccount
+}
+
+// resolve applies every held decision for account, in log order. Callers use
+// it before an operation that reads or debits an account with pending credits.
+func (e *Engine) resolve(account string) {
+	queue := e.held[account]
+	if len(queue) == 0 {
+		return
+	}
+	e.flushDecisions()
+	for _, op := range queue {
+		e.applyHeld(op, e.decisions.wait(op.epoch, op.index))
+	}
+	delete(e.held, account)
+}
+
+// resolveAll finishes the epoch. Decisions are watched together, so the epoch
+// waits about one decision round trip rather than one wait per pending credit.
+// Each account's held operations are then applied in log order.
+func (e *Engine) resolveAll() {
+	if len(e.held) == 0 {
+		return
+	}
+	e.flushDecisions()
+	type watch struct {
+		op heldOp
+		ch <-chan Decision
+	}
+	var watches []watch
+	for _, queue := range e.held {
+		for _, op := range queue {
+			watches = append(watches, watch{op: op, ch: e.decisions.watch(op.epoch, op.index)})
+		}
+	}
+	got := make(map[decisionKey]Decision, len(watches))
+	for _, w := range watches {
+		got[decisionKey{epoch: w.op.epoch, index: w.op.index}] = <-w.ch
+	}
+	for account, queue := range e.held {
+		for _, op := range queue {
+			e.applyHeld(op, got[decisionKey{epoch: op.epoch, index: op.index}])
+		}
+		delete(e.held, account)
+	}
+}
+
+func (e *Engine) hold(account string, op heldOp) {
+	e.held[account] = append(e.held[account], op)
+}
+
+func (e *Engine) applyHeld(op heldOp, d Decision) {
+	switch op.kind {
+	case heldCredit:
+		if d.OK && !d.Duplicate {
+			_ = escrow.Credit(e.State, e.Table, op.pay.To, op.pay.Amount)
+		}
+	case heldPromote:
+		exec.InstallSlice(e.State, op.pay.Account, d.Amount)
+		e.sliceInit[op.pay.Account] = d.Amount
+	case heldRebalance:
+		_ = exec.RebalanceGive(e.State, op.pay.Account, d.Amount)
+		delete(e.rebalPending, op.pay.Account)
+	}
+}
+
 func (e *Engine) applyTransfer(epoch int64, idx int32, p Payment) (PayResult, bool) {
 	r := e.Table.Route(p.From, p.To)
+	if e.accountWaits() && (r.Debit == e.ShardID || r.Credit == e.ShardID) {
+		// A debit, and the idempotency check in front of it, must see every
+		// earlier credit to that account. A local credit waits too when the
+		// payee still has pending credits, so credits stay in log order.
+		if r.Debit == e.ShardID {
+			e.resolve(p.From)
+		}
+		if r.Credit == e.ShardID && r.Debit == e.ShardID {
+			e.resolve(p.To)
+		}
+	}
 	switch {
 	case r.Debit == e.ShardID && r.Credit == e.ShardID:
 		if prev, ok := e.State.Applied.Lookup(p.Key); ok {
@@ -317,6 +444,12 @@ func (e *Engine) applyTransfer(epoch int64, idx int32, p Payment) (PayResult, bo
 		e.bufferDecision(r.Credit, d)
 		return PayResult{Index: idx, OK: res.OK, Reason: res.Reason}, true
 	case r.Credit == e.ShardID:
+		if e.accountWaits() {
+			// The decision may still be in flight. Record the credit and
+			// keep going; a later reader or debit of this account waits.
+			e.hold(p.To, heldOp{kind: heldCredit, epoch: epoch, index: idx, pay: p})
+			return PayResult{}, false
+		}
 		e.flushDecisions()
 		d := e.decisions.wait(epoch, idx)
 		if d.OK && !d.Duplicate {
@@ -342,6 +475,9 @@ func (e *Engine) noteDraw(account string) {
 // records the account in its table, whether or not it holds a slice, because
 // Route needs the table everywhere.
 func (e *Engine) applyPromote(epoch int64, idx int32, p Payment) {
+	if e.accountWaits() {
+		e.resolve(p.Account)
+	}
 	info, fresh := e.Table.Promote(p.Account, p.Slices)
 	if !fresh {
 		return
@@ -354,6 +490,10 @@ func (e *Engine) applyPromote(epoch int64, idx int32, p Payment) {
 			e.bufferDecision(s, Decision{Epoch: epoch, Index: idx, OK: true, From: p.Account, To: p.Account, Amount: each})
 		}
 	case info.HasSlice(e.ShardID):
+		if e.accountWaits() {
+			e.hold(p.Account, heldOp{kind: heldPromote, epoch: epoch, index: idx, pay: p})
+			return
+		}
 		e.flushDecisions()
 		d := e.decisions.wait(epoch, idx)
 		exec.InstallSlice(e.State, p.Account, d.Amount)
@@ -368,10 +508,14 @@ func (e *Engine) applyPromote(epoch int64, idx int32, p Payment) {
 // slice moves nothing anywhere.
 func (e *Engine) applyRebalance(epoch int64, idx int32, p Payment) {
 	donor, recipient := p.Donor, p.Recipient
+	if e.accountWaits() {
+		e.resolve(p.Account)
+	}
 	info, escrowed := e.Table.Escrowed(p.Account)
 	valid := escrowed && donor != recipient && info.HasSlice(donor) && info.HasSlice(recipient)
-	if e.ShardID == recipient {
+	if e.ShardID == recipient && !(e.accountWaits() && valid) {
 		// Whatever happens to the operation, this shard's request is answered.
+		// Account mode clears the request when the held rebalance is applied.
 		defer delete(e.rebalPending, p.Account)
 	}
 	if !valid {
@@ -382,6 +526,10 @@ func (e *Engine) applyRebalance(epoch int64, idx int32, p Payment) {
 		amt := exec.RebalanceTake(e.State, p.Account, p.Divisor)
 		e.bufferDecision(recipient, Decision{Epoch: epoch, Index: idx, OK: true, From: p.Account, To: p.Account, Amount: amt})
 	case recipient:
+		if e.accountWaits() {
+			e.hold(p.Account, heldOp{kind: heldRebalance, epoch: epoch, index: idx, pay: p})
+			return
+		}
 		e.flushDecisions()
 		d := e.decisions.wait(epoch, idx)
 		_ = exec.RebalanceGive(e.State, p.Account, d.Amount)
@@ -393,6 +541,9 @@ func (e *Engine) applyRebalance(epoch int64, idx int32, p Payment) {
 // the sequencer adds the parts; a plain account is reported by its home shard.
 // Nothing changes.
 func (e *Engine) applyRead(idx int32, p Payment) (PayResult, bool) {
+	if e.accountWaits() {
+		e.resolve(p.Account)
+	}
 	if info, ok := e.Table.Escrowed(p.Account); ok {
 		if !info.HasSlice(e.ShardID) {
 			return PayResult{}, false

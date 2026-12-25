@@ -43,6 +43,7 @@ func main() {
 	twopcLog := flag.String("twopc-log", "", "2PC prepare log path")
 	fsyncFlag := flag.String("fsync", "on", "fsync each 2PC prepare log write: on or off")
 	twopcEscrow := flag.String("twopc-escrow", "off", "2PC hot-account escrow: off or on")
+	waitMode := flag.String("wait-mode", shard.WaitModeShard, "sequencer mode: shard waits for each decision before the next payment; account waits per account")
 	groupDelay := flag.Duration("group-commit-max-delay", 0, "extra wait to gather records into one fsync; 0 lets fsync be the batching window")
 	flag.Parse()
 	fsyncOn, err := parseFsync(*fsyncFlag)
@@ -52,6 +53,9 @@ func main() {
 	escrowOn, err := parseEscrow(*twopcEscrow)
 	if err != nil {
 		log.Fatal(err)
+	}
+	if *waitMode != shard.WaitModeShard && *waitMode != shard.WaitModeAccount {
+		log.Fatal("shard: --wait-mode must be shard or account")
 	}
 
 	if *pprofAddr != "" {
@@ -98,7 +102,7 @@ func main() {
 			log.Fatal(err)
 		}
 		runtime, err = shard.StartSequencerWith(*shardID, *numShards, *accounts, *balance, addrs, *injectDelay,
-			shard.Options{Overrides: overrides, DedupeEpochs: *dedupeEpochs, RebalanceThreshold: *rebalanceThreshold, RebalanceCooldownEpochs: *rebalanceCooldown})
+			shard.Options{Overrides: overrides, DedupeEpochs: *dedupeEpochs, RebalanceThreshold: *rebalanceThreshold, RebalanceCooldownEpochs: *rebalanceCooldown, WaitMode: *waitMode})
 		if err != nil {
 			log.Fatal(err)
 		}

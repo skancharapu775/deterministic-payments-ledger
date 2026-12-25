@@ -137,7 +137,7 @@ bench_start_shards() {
       mode_args+=(-twopc-log "${log_dir}/shard-${i}.2pc.log" -twopc-escrow "${TWOPC_ESCROW:-off}")
     fi
     if [[ "$mode" == "sequencer" ]]; then
-      mode_args+=(-shard-addrs "$BENCH_ADDRS_CSV" -dedupe-epochs "${DEDUPE_EPOCHS:-4000}")
+      mode_args+=(-shard-addrs "$BENCH_ADDRS_CSV" -dedupe-epochs "${DEDUPE_EPOCHS:-4000}" -wait-mode "${WAIT_MODE:-shard}")
     fi
     if [[ "$mode" == "sequencer" || "$mode" == "2pc" ]]; then
       # Hot balances are the same in every escrow mode, "off" included, and
