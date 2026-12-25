@@ -7,6 +7,15 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
+require_ac() {
+  if ! pmset -g batt 2>/dev/null | grep -q "AC Power"; then
+    echo "phase-c: pmset does not report AC Power; stopping" >&2
+    pmset -g batt >&2 || true
+    exit 1
+  fi
+}
+require_ac
+
 DURATION="${DURATION:-15s}"
 RATES=(${RATES:-1000 2000 4000 6000 8000 12000 16000 20000 30000 40000})
 OUT="${OUT:-$ROOT/bench/results/phase-c-$(date -u +%Y%m%dT%H%M%SZ)}"
@@ -107,6 +116,7 @@ row = {
     "timestamp": ts,
     "commit": rec.get("git", {}).get("commit"),
     "dirty": rec.get("git", {}).get("dirty"),
+    "power": rec.get("power"),
     "protocol": cfg.get("protocol") or cfg.get("mode"),
     "policy": cfg.get("twopc_policy"),
     "prepare": cfg.get("twopc_prepare"),
@@ -170,8 +180,19 @@ run_point() {
     return 1
   fi
   collect "$label" "$result"
+  require_ac
   if (( rc != 0 )); then
     echo "run rc=$rc for $label" >&2
+    if python3 - "$result" <<'PY'
+import json, sys
+rec = json.load(open(sys.argv[1]))
+status = (rec.get("metrics") or {}).get("status") or ""
+sys.exit(0 if "battery" in status else 1)
+PY
+    then
+      echo "phase-c: run switched to battery; stopping" >&2
+      exit 1
+    fi
   fi
 }
 

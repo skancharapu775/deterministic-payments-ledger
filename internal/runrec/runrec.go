@@ -23,6 +23,14 @@ type Git struct {
 	Dirty  bool   `json:"dirty"`
 }
 
+// Power is the host power source recorded for one benchmark run.
+type Power struct {
+	Source string `json:"source"`
+	Start  string `json:"start,omitempty"`
+	End    string `json:"end,omitempty"`
+	Detail string `json:"detail,omitempty"`
+}
+
 // Machine describes the host that ran the benchmark.
 type Machine struct {
 	OS        string `json:"os"`
@@ -119,6 +127,7 @@ type Result struct {
 	Label     string        `json:"label"`
 	Git       Git           `json:"git"`
 	Machine   Machine       `json:"machine"`
+	Power     Power         `json:"power"`
 	Config    LoadConfig    `json:"config"`
 	Metrics   Metrics       `json:"metrics"`
 	Checker   *check.Report `json:"checker,omitempty"`
@@ -139,6 +148,25 @@ func ReadGit() Git {
 	st, _ := exec.Command("git", "status", "--porcelain").Output()
 	dirty := len(strings.TrimSpace(string(st))) > 0
 	return Git{Commit: commit, Dirty: dirty}
+}
+
+// ReadPower returns the current macOS power source from pmset.
+// Source is "AC Power", "Battery Power", or "unknown".
+func ReadPower() Power {
+	out, err := exec.Command("pmset", "-g", "batt").Output()
+	detail := strings.TrimSpace(string(out))
+	if err != nil || detail == "" {
+		return Power{Source: "unknown", Detail: detail}
+	}
+	source := "unknown"
+	switch {
+	case strings.Contains(detail, "AC Power"):
+		source = "AC Power"
+	case strings.Contains(detail, "Battery Power"):
+		source = "Battery Power"
+	}
+	start := strings.TrimSpace(os.Getenv("BENCH_POWER_START"))
+	return Power{Source: source, Start: start, End: source, Detail: detail}
 }
 
 // ReadMachine collects OS and Go version metadata.

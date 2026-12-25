@@ -403,7 +403,7 @@ With hashed hot accounts, Zipf 1.2, 50% cross-shard and 500us injected delay, se
 - One host, Apple M5, four shard processes, loopback RPCs.
 - Network delay is a client-side sleep before each RPC, not a packet delay on the wire.
 - Windowed ok/s is `ok / duration` and can stay high while wall ok/s (`ok / (duration + drain)`) shows the real service rate. Quote both when a run drains after the scheduling window.
-- Sequencer mode fsyncs each epoch to `epochs.log`. The fairness sweep also fsyncs each 2PC prepare and commit decision. `--fsync=off` keeps the writes and skips the wait.
+- Sequencer mode fsyncs each epoch to `epochs.log`. The fairness sweep also fsyncs each 2PC prepare and commit decision. `--fsync=off` keeps the writes and skips the wait. On this Mac, Go `File.Sync` uses `F_FULLFSYNC`, not plain `fsync`.
 - `BUG-018`: a clamshell sleep froze one hashed 45k run for about 34 minutes. The awake rerun is the number to use. The harness now aborts a run that exceeds `duration + max-drain + 120s`.
 
 ### BUG-014 to BUG-018

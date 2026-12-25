@@ -12,6 +12,17 @@ cd "$ROOT"
 # shellcheck source=common.sh
 source "$ROOT/bench/common.sh"
 
+# Benchmarks run only on AC power. A switch to battery aborts the run.
+on_ac_power() {
+  pmset -g batt 2>/dev/null | grep -q "AC Power"
+}
+if ! on_ac_power; then
+  echo "bench: refusing to start; pmset does not report AC Power" >&2
+  pmset -g batt >&2 || true
+  exit 1
+fi
+export BENCH_POWER_START="$(pmset -g batt | awk 'NR==1 { sub(/^Now drawing from '\''/, ""); sub(/'\''$/, ""); print }')"
+
 SHARDS="${SHARDS:-4}"
 BASE_PORT="${BASE_PORT:-50051}"
 ACCOUNTS="${ACCOUNTS_PER_SHARD:-1000}"
@@ -174,6 +185,7 @@ bench_seconds() {
 RUN_CAP_SEC="${RUN_CAP_SEC:-$(( $(bench_seconds "$DURATION") + $(bench_seconds "$MAX_DRAIN") + 120 ))}"
 RUN_DEADLINE=$((SECONDS + RUN_CAP_SEC))
 ABORTED=0
+BATTERY_ABORT=0
 
 echo "Running loadgen mode=$MODE label=$LABEL rate=$RATE duration=$DURATION cross-shard-pct=$CROSS_SHARD_PCT inject-delay=$INJECT_DELAY cap=${RUN_CAP_SEC}s"
 "$ROOT/bin/loadgen" "${LOADGEN_ARGS[@]}" &
@@ -188,6 +200,15 @@ while kill -0 "$LOADGEN_PID" 2>/dev/null; do
     ABORTED=1
     break
   fi
+  if ! on_ac_power; then
+    echo "bench: switched to battery; stopping loadgen" >&2
+    kill -TERM "$LOADGEN_PID" 2>/dev/null || true
+    sleep 1
+    kill -KILL "$LOADGEN_PID" 2>/dev/null || true
+    ABORTED=1
+    BATTERY_ABORT=1
+    break
+  fi
   sleep 0.2
 done
 set +e
@@ -198,6 +219,11 @@ BENCH_LOADGEN_PIDS=()
 if (( ABORTED == 0 && LOADGEN_RC != 0 )); then
   exit "$LOADGEN_RC"
 fi
+if (( BATTERY_ABORT == 0 )) && ! on_ac_power; then
+  echo "bench: switched to battery after load" >&2
+  ABORTED=1
+  BATTERY_ABORT=1
+fi
 
 CPU_CSV="$(bench_cpu_csv)"
 
@@ -207,10 +233,10 @@ bench_stop_extras
 
 if (( ABORTED )) || [[ ! -f "$RESULT_JSON" ]]; then
   ABORTED=1
-  python3 - "$RESULT_JSON" "$TS" "$LABEL" "$MODE" "$RATE" "$DURATION" <<'PY'
+  BATTERY_ABORT="$BATTERY_ABORT" python3 - "$RESULT_JSON" "$TS" "$LABEL" "$MODE" "$RATE" "$DURATION" <<'PY'
 import json, os, sys
 path, ts, label, mode, rate, duration = sys.argv[1:7]
-status = "aborted: exceeded time cap"
+status = "aborted: switched to battery" if os.environ.get("BATTERY_ABORT") == "1" else "aborted: exceeded time cap"
 if os.path.exists(path):
     with open(path) as f:
         rec = json.load(f)
@@ -221,6 +247,7 @@ else:
         "label": label,
         "config": {"mode": mode, "rate_per_sec": float(rate), "duration": duration},
         "metrics": {"status": status},
+        "power": {"source": "unknown", "start": os.environ.get("BENCH_POWER_START", "")},
     }
 with open(path, "w") as f:
     json.dump(rec, f, indent=2)
@@ -251,6 +278,12 @@ if (( deadline > RUN_DEADLINE )); then
   deadline=$RUN_DEADLINE
 fi
 while (( SECONDS <= deadline )); do
+  if ! on_ac_power; then
+    echo "bench: switched to battery during checker" >&2
+    ABORTED=1
+    BATTERY_ABORT=1
+    break
+  fi
   if "$ROOT/bin/check" "${CHECK_ARGS[@]}"; then
     CHECK_FAIL=0
     break
@@ -265,12 +298,13 @@ if [[ "$CHECK_FAIL" -ne 0 && "$ABORTED" -eq 0 ]]; then
   "$ROOT/bin/check" "${CHECK_ARGS[@]}" || true
 fi
 if (( ABORTED )) && [[ -f "$RESULT_JSON" ]]; then
-  python3 - "$RESULT_JSON" <<'PY'
-import json, sys
+  BATTERY_ABORT="$BATTERY_ABORT" python3 - "$RESULT_JSON" <<'PY'
+import json, os, sys
 path = sys.argv[1]
 with open(path) as f:
     rec = json.load(f)
-rec.setdefault("metrics", {})["status"] = "aborted: exceeded time cap"
+status = "aborted: switched to battery" if os.environ.get("BATTERY_ABORT") == "1" else "aborted: exceeded time cap"
+rec.setdefault("metrics", {})["status"] = status
 with open(path, "w") as f:
     json.dump(rec, f, indent=2)
     f.write("\n")
@@ -293,7 +327,11 @@ fi
 
 echo "result file: $RESULT_JSON"
 if (( ABORTED )); then
-  echo "aborted: exceeded time cap" >&2
+  if (( BATTERY_ABORT )); then
+    echo "aborted: switched to battery" >&2
+  else
+    echo "aborted: exceeded time cap" >&2
+  fi
   exit 1
 fi
 if [[ "$CHECK_FAIL" -ne 0 ]]; then

@@ -153,6 +153,7 @@ func main() {
 			Label:     *label,
 			Git:       runrec.ReadGit(),
 			Machine:   runrec.ReadMachine(),
+			Power:     runrec.ReadPower(),
 			Config: runrec.LoadConfig{
 				NumShards:        *numShards,
 				AccountsPerShard: *accounts,

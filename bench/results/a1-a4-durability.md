@@ -2,7 +2,7 @@
 
 Hashed Zipf 1.2, 50% cross-shard, 500us inject delay, escrow off unless noted, fsync on, 15s, seed 1, K=10. Pre-fix runs are labeled `pre-fix` and were taken on `dc45663` with a dirty tree, before group commit. Post-fix runs are labeled `post-fix A1` and were taken after the group-commit and presumed-abort changes, also on a dirty tree.
 
-Durable latency is the time from append start until the record is durable. Fsync rate uses the span from the first append to the last. `File.Sync` on this Mac is `fsync`, not `F_FULLFSYNC`.
+Durable latency is the time from append start until the record is durable. Fsync rate uses the span from the first append to the last. On this host Go 1.27.3, `os.File.Sync` calls `internal/poll.FD.Fsync`, which issues `fcntl(F_FULLFSYNC)` and falls back to `fsync` only when that call returns `ENOTSUP`. The earlier note that `File.Sync` was plain `fsync` was wrong.
 
 ## Required points
 
