@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -128,8 +129,20 @@ func (c *Coordinator) crossShard(ctx context.Context, req *pb.TransferRequest, f
 	// commit that might have applied cannot be treated as failed.
 	committing = true
 	commitCtx := context.WithoutCancel(ctx)
-	c1 := commitUntilDone(commitCtx, c.shards[fromShard], txn, req.GetFrom())
-	c2 := commitUntilDone(commitCtx, c.shards[toShard], txn, req.GetTo())
+	// Both shards already voted yes. Send the two commits together; each
+	// one is still retried until that shard answers.
+	var c1, c2 *pb.TxnAck
+	var commits sync.WaitGroup
+	commits.Add(2)
+	go func() {
+		defer commits.Done()
+		c1 = commitUntilDone(commitCtx, c.shards[fromShard], txn, req.GetFrom())
+	}()
+	go func() {
+		defer commits.Done()
+		c2 = commitUntilDone(commitCtx, c.shards[toShard], txn, req.GetTo())
+	}()
+	commits.Wait()
 	if !c1.GetOk() || !c2.GetOk() {
 		// Commit is idempotent and both sides hold the lock, so this
 		// should not happen; if it does, I2 is at risk.
