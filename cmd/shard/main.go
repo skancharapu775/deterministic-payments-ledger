@@ -19,6 +19,7 @@ import (
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/exec"
 	pb "github.com/skancharapu775/deterministic-payments-ledger/internal/proto"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/shard"
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/shardmap"
 )
 
 func main() {
@@ -35,7 +36,9 @@ func main() {
 	dedupeEpochs := flag.Int64("dedupe-epochs", exec.DefaultDedupeEpochs, "sequencer mode: epochs an idempotency key is remembered; must exceed retry-window / epoch length (see exec.MinDedupeEpochs)")
 	rebalanceThreshold := flag.Float64("rebalance-threshold", 0, "sequencer mode: ask for a rebalance when a hot-account slice falls below this fraction of its initial size; 0 disables (escrow \"on\" mode)")
 	rebalanceCooldown := flag.Int64("rebalance-cooldown-epochs", 0, "sequencer mode: least epochs between rebalance requests for one account; 0 uses the default (10)")
-	hotBalances := flag.String("hot-balances", "", "comma-separated starting balances for the hottest accounts, in rank order")
+	hotBalances := flag.String("hot-balances", "", "comma-separated starting balances for the hottest accounts (account=cents or rank order)")
+	hotPlacement := flag.String("hot-placement", shardmap.PlacementHashed, "Zipf rank-to-account mapping for bare --hot-balances: hashed or shard0")
+	seed := flag.Uint64("seed", 1, "RNG seed used when --hot-placement=hashed")
 	flag.Parse()
 
 	if *pprofAddr != "" {
@@ -73,7 +76,7 @@ func main() {
 		defer runtime.Close()
 	case "sequencer":
 		addrs := splitAddrs(*shardAddrs)
-		overrides, err := exec.ParseHotBalances(*numShards, *accounts, *hotBalances)
+		overrides, err := exec.ParseHotBalancesWith(*numShards, *accounts, *hotBalances, *hotPlacement, *seed)
 		if err != nil {
 			log.Fatal(err)
 		}

@@ -13,7 +13,7 @@ func result(label string) Result {
 	return Result{
 		Timestamp: "20260101T000000Z",
 		Label:     label,
-		Config:    LoadConfig{NumShards: 4, Rate: 20000, DurationSec: 30, PayerMode: "zipf", ZipfS: 1.2, Mode: "sequencer", Escrow: "on", HotAccounts: 10},
+		Config:    LoadConfig{NumShards: 4, Rate: 20000, DurationSec: 30, PayerMode: "zipf", ZipfS: 1.2, HotPlacement: "hashed", Mode: "sequencer", Escrow: "on", HotAccounts: 10},
 		Metrics:   Metrics{Retries: 7, DuplicatesDetected: 5, UnknownOutcomes: 1},
 		Checker: &check.Report{Pass: true, Escrow: &check.EscrowStats{
 			Rebalances: 300, FalseRejectionRate: 0.0125,
@@ -32,7 +32,7 @@ func TestIndexRowCarriesEscrowAndRetryColumns(t *testing.T) {
 	}
 	want := map[string]string{
 		"escrow": "on", "hot_accounts": "10", "retries": "7", "duplicates": "5", "unknown": "1",
-		"false_rejection_rate": "0.012500", "rebalances_per_sec": "10.00",
+		"false_rejection_rate": "0.012500", "rebalances_per_sec": "10.00", "hot_placement": "hashed",
 	}
 	for k, v := range want {
 		if got[k] != v {

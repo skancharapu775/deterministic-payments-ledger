@@ -42,6 +42,7 @@ type LoadConfig struct {
 	Seed             uint64   `json:"seed"`
 	PayerMode        string   `json:"payer_mode"`
 	ZipfS            float64  `json:"zipf_s,omitempty"`
+	HotPlacement     string   `json:"hot_placement,omitempty"`
 	MinAmountCents   int64    `json:"min_amount_cents"`
 	MaxAmountCents   int64    `json:"max_amount_cents"`
 	ShardAddrs       []string `json:"shard_addrs"`
@@ -234,7 +235,7 @@ var indexHeader = []string{
 	"mode", "cross_shard_pct", "epoch_ms", "inject_delay",
 	"status", "in_flight",
 	"escrow", "hot_accounts", "retries", "duplicates", "unknown",
-	"false_rejection_rate", "rebalances_per_sec",
+	"false_rejection_rate", "rebalances_per_sec", "hot_placement",
 }
 
 func appendIndex(dir string, r Result) error {
@@ -343,6 +344,7 @@ func indexRow(r Result) []string {
 		fmt.Sprintf("%d", r.Metrics.UnknownOutcomes),
 		falseRejectionRate(r),
 		rebalancesPerSec(r),
+		r.Config.HotPlacement,
 	}
 }
 

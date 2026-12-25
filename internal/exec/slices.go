@@ -124,16 +124,55 @@ func RebalanceGive(state *State, account string, amountCents int64) Result {
 }
 
 // ParseHotBalances maps a comma-separated list of starting balances onto the
-// hottest accounts in rank order. An empty string means no overrides.
+// hottest accounts in shard0 rank order, or parses explicit account=cents pairs.
 func ParseHotBalances(numShards, accountsPerShard int, csv string) (map[string]int64, error) {
+	return ParseHotBalancesWith(numShards, accountsPerShard, csv, shardmap.PlacementShard0, 0)
+}
+
+// ParseHotBalancesWith maps a comma-separated list of starting balances (either
+// explicit "acct-000123=500" pairs or bare integers in Zipf rank order under
+// placement and seed) onto account IDs. An empty string means no overrides.
+func ParseHotBalancesWith(numShards, accountsPerShard int, csv, placement string, seed uint64) (map[string]int64, error) {
 	csv = strings.TrimSpace(csv)
 	if csv == "" {
 		return nil, nil
 	}
 	parts := strings.Split(csv, ",")
-	hot, err := shardmap.Hottest(numShards, accountsPerShard, len(parts))
+	groups, err := shardmap.Accounts(numShards, accountsPerShard)
 	if err != nil {
 		return nil, err
+	}
+	valid := make(map[string]struct{}, numShards*accountsPerShard)
+	for _, g := range groups {
+		for _, id := range g {
+			valid[id] = struct{}{}
+		}
+	}
+	if strings.Contains(parts[0], "=") {
+		out := make(map[string]int64, len(parts))
+		for _, p := range parts {
+			acct, valStr, ok := strings.Cut(strings.TrimSpace(p), "=")
+			if !ok {
+				return nil, fmt.Errorf("exec: hot balance %q: cannot mix account=cents and bare values", p)
+			}
+			acct = strings.TrimSpace(acct)
+			if _, exists := valid[acct]; !exists {
+				return nil, fmt.Errorf("exec: hot balance account %q does not exist", acct)
+			}
+			v, err := strconv.ParseInt(strings.TrimSpace(valStr), 10, 64)
+			if err != nil || v < 0 {
+				return nil, fmt.Errorf("exec: hot balance %q: want a non-negative integer", p)
+			}
+			out[acct] = v
+		}
+		return out, nil
+	}
+	ranked, err := shardmap.RankOrder(groups, placement, seed)
+	if err != nil {
+		return nil, err
+	}
+	if len(parts) > len(ranked) {
+		return nil, fmt.Errorf("exec: %d hot balances exceed %d accounts", len(parts), len(ranked))
 	}
 	out := make(map[string]int64, len(parts))
 	for i, p := range parts {
@@ -141,7 +180,7 @@ func ParseHotBalances(numShards, accountsPerShard int, csv string) (map[string]i
 		if err != nil || v < 0 {
 			return nil, fmt.Errorf("exec: hot balance %q: want a non-negative integer", p)
 		}
-		out[hot[i]] = v
+		out[ranked[i]] = v
 	}
 	return out, nil
 }

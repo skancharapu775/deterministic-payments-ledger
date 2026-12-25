@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/loadgen"
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/shardmap"
 )
 
 func main() {
@@ -17,6 +18,8 @@ func main() {
 	per := flag.Int("accounts-per-shard", 1000, "accounts per shard")
 	payer := flag.String("payer", "zipf", "payer selection: uniform or zipf")
 	zipfS := flag.Float64("zipf-s", 1.2, "Zipf exponent")
+	hotPlacement := flag.String("hot-placement", shardmap.PlacementHashed, "Zipf rank-to-account mapping: hashed or shard0")
+	seed := flag.Uint64("seed", 1, "RNG seed used when --hot-placement=hashed")
 	rate := flag.Float64("rate", 20000, "transfers per second")
 	duration := flag.Duration("duration", 30*time.Second, "load duration")
 	minAmt := flag.Int64("min-amount", 1, "minimum transfer amount in cents")
@@ -24,6 +27,10 @@ func main() {
 	headroom := flag.Float64("headroom", 1.2, "multiple of the expected debits each hot account starts with")
 	flag.Parse()
 
+	hot, err := shardmap.HottestWith(*shards, *per, *k, *hotPlacement, *seed)
+	if err != nil {
+		log.Fatal(err)
+	}
 	bal, err := loadgen.HotBalances(loadgen.Sizing{
 		K:               *k,
 		NumAccounts:     *shards * *per,
@@ -37,5 +44,9 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	fmt.Println(loadgen.FormatCSV(bal))
+	csv, err := loadgen.FormatNamedCSV(hot, bal)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(csv)
 }

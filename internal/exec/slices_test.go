@@ -90,6 +90,34 @@ func TestSeedWithOverridesAndParseHotBalances(t *testing.T) {
 	if none, err := ParseHotBalances(2, 4, ""); err != nil || none != nil {
 		t.Fatalf("empty = %v %v", none, err)
 	}
+	// Hashed placement and explicit account=cents pairs must name the same accounts.
+	byRank, err := ParseHotBalancesWith(2, 4, "700,800", "hashed", 3)
+	if err != nil || len(byRank) != 2 {
+		t.Fatalf("hashed ParseHotBalancesWith = %v, %v", byRank, err)
+	}
+	var pairs string
+	for acct, bal := range byRank {
+		if pairs != "" {
+			pairs += ","
+		}
+		if bal == 700 {
+			pairs += acct + "=700"
+		} else {
+			pairs += acct + "=800"
+		}
+	}
+	byName, err := ParseHotBalancesWith(2, 4, pairs, "shard0", 99)
+	if err != nil || len(byName) != 2 {
+		t.Fatalf("named ParseHotBalancesWith = %v, %v", byName, err)
+	}
+	for k, v := range byRank {
+		if byName[k] != v {
+			t.Fatalf("mismatch for %s: %d vs %d", k, byName[k], v)
+		}
+	}
+	if _, err := ParseHotBalancesWith(2, 4, "acct-999999=100", "hashed", 1); err == nil {
+		t.Fatal("accepted unknown account in hot-balances")
+	}
 }
 
 func TestDumpIncludesSlicesAndApplied(t *testing.T) {

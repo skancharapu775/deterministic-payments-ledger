@@ -16,6 +16,7 @@ DURATION="${DURATION:-30s}"
 SEED="${SEED:-1}"
 PAYER="${PAYER:-zipf}"
 ZIPF_S="${ZIPF_S:-1.2}"
+HOT_PLACEMENT="${HOT_PLACEMENT:-hashed}"
 MIN_AMOUNT="${MIN_AMOUNT:-1}"
 MAX_AMOUNT="${MAX_AMOUNT:-100}"
 MODE="${MODE:-direct}"
@@ -77,11 +78,12 @@ if [[ "$MODE" == "sequencer" && "$HOT_ACCOUNTS" -gt 0 && -z "$HOT_BALANCES" ]]; 
   # headroom x expected debits: see loadgen.HotBalances.
   HOT_BALANCES="$("$ROOT/bin/hotbalances" \
     -hot-accounts "$HOT_ACCOUNTS" -num-shards "$SHARDS" -accounts-per-shard "$ACCOUNTS" \
-    -payer "$PAYER" -zipf-s "$ZIPF_S" -rate "$RATE" -duration "$DURATION" \
+    -payer "$PAYER" -zipf-s "$ZIPF_S" -hot-placement "$HOT_PLACEMENT" -seed "$SEED" \
+    -rate "$RATE" -duration "$DURATION" \
     -min-amount "$MIN_AMOUNT" -max-amount "$MAX_AMOUNT")"
-  echo "hot balances ($HOT_ACCOUNTS accounts): $HOT_BALANCES"
+  echo "hot balances ($HOT_ACCOUNTS accounts, placement=$HOT_PLACEMENT, seed=$SEED): $HOT_BALANCES"
 fi
-export MODE ESCROW HOT_ACCOUNTS ESCROW_SLICES REBALANCE_THRESHOLD REBALANCE_EVERY_EPOCHS HOT_BALANCES DEDUPE_EPOCHS DROP_REPLY_PCT
+export MODE SEED HOT_PLACEMENT ESCROW HOT_ACCOUNTS ESCROW_SLICES REBALANCE_THRESHOLD REBALANCE_EVERY_EPOCHS HOT_BALANCES DEDUPE_EPOCHS DROP_REPLY_PCT
 
 trap bench_cleanup EXIT
 
@@ -98,6 +100,7 @@ LOADGEN_ARGS=(
   -seed "$SEED"
   -payer "$PAYER"
   -zipf-s "$ZIPF_S"
+  -hot-placement "$HOT_PLACEMENT"
   -min-amount "$MIN_AMOUNT"
   -max-amount "$MAX_AMOUNT"
   -label "$LABEL"
@@ -161,7 +164,7 @@ if [[ "$MODE" == "sequencer" ]]; then
   CHECK_ARGS+=(-epoch-log "$EPOCH_LOG" -dedupe-epochs "$DEDUPE_EPOCHS")
 fi
 if [[ -n "$HOT_BALANCES" ]]; then
-  CHECK_ARGS+=(-hot-balances "$HOT_BALANCES")
+  CHECK_ARGS+=(-hot-balances "$HOT_BALANCES" -hot-placement "$HOT_PLACEMENT" -seed "$SEED")
 fi
 
 # Sequencer payee credits for epochs already sent can still be in flight

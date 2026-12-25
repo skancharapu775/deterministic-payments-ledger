@@ -19,6 +19,7 @@ import (
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/epochlog"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/exec"
 	pb "github.com/skancharapu775/deterministic-payments-ledger/internal/proto"
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/shardmap"
 )
 
 func main() {
@@ -32,6 +33,8 @@ func main() {
 	epochLog := flag.String("epoch-log", "", "sequencer epoch log for I3 and I5 replay")
 	dedupeEpochs := flag.Int64("dedupe-epochs", exec.DefaultDedupeEpochs, "sequencer mode: the shards' idempotency-key window in epochs")
 	hotBalances := flag.String("hot-balances", "", "comma-separated starting balances for the hottest accounts, as given to the shards")
+	hotPlacement := flag.String("hot-placement", shardmap.PlacementHashed, "Zipf rank-to-account mapping for bare --hot-balances: hashed or shard0")
+	seed := flag.Uint64("seed", 1, "RNG seed used when --hot-placement=hashed")
 	flag.Parse()
 
 	addrs := splitAddrs(*addrsFlag)
@@ -45,7 +48,7 @@ func main() {
 		log.Fatalf("check: --num-shards=%d but %d addresses were given", *numShards, len(addrs))
 	}
 
-	overrides, err := exec.ParseHotBalances(*numShards, *accounts, *hotBalances)
+	overrides, err := exec.ParseHotBalancesWith(*numShards, *accounts, *hotBalances, *hotPlacement, *seed)
 	if err != nil {
 		log.Fatalf("check: %v", err)
 	}

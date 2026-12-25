@@ -31,6 +31,8 @@ func main() {
 	escrowMode := flag.String("escrow", "off", "escrow mode: off, static, static-periodic or on")
 	hotAccounts := flag.Int("hot-accounts", 10, "number of hottest accounts to promote when escrow is not off")
 	accountsPerShard := flag.Int("accounts-per-shard", 1000, "accounts per shard, used to name the hot accounts")
+	hotPlacement := flag.String("hot-placement", shardmap.PlacementHashed, "Zipf rank-to-account mapping: hashed or shard0")
+	seed := flag.Uint64("seed", 1, "RNG seed used when --hot-placement=hashed")
 	escrowSlices := flag.Int("escrow-slices", 0, "slices per hot account; 0 means one per shard")
 	rebalanceEvery := flag.Int("rebalance-every-epochs", sequencer.DefaultRebalanceEveryEpochs, "static-periodic mode: even out hot-account slices every this many epochs")
 	flag.Parse()
@@ -48,7 +50,7 @@ func main() {
 	var hot []string
 	if *escrowMode != sequencer.EscrowOff {
 		var err error
-		hot, err = shardmap.Hottest(*numShards, *accountsPerShard, *hotAccounts)
+		hot, err = shardmap.HottestWith(*numShards, *accountsPerShard, *hotAccounts, *hotPlacement, *seed)
 		if err != nil {
 			log.Fatal(err)
 		}

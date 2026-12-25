@@ -73,12 +73,24 @@ func HotBalances(sz Sizing) ([]int64, error) {
 	return out, nil
 }
 
-// FormatCSV renders balances as the comma-separated list the shards and the
-// checker take as --hot-balances.
+// FormatCSV renders balances as a comma-separated list in rank order.
 func FormatCSV(balances []int64) string {
 	parts := make([]string, len(balances))
 	for i, b := range balances {
 		parts[i] = strconv.FormatInt(b, 10)
 	}
 	return strings.Join(parts, ",")
+}
+
+// FormatNamedCSV renders explicit account=cents pairs so shards and the checker
+// receive the exact hot-account mapping alongside each starting balance.
+func FormatNamedCSV(accounts []string, balances []int64) (string, error) {
+	if len(accounts) != len(balances) {
+		return "", fmt.Errorf("loadgen: %d hot accounts != %d balances", len(accounts), len(balances))
+	}
+	parts := make([]string, len(accounts))
+	for i, acct := range accounts {
+		parts[i] = acct + "=" + strconv.FormatInt(balances[i], 10)
+	}
+	return strings.Join(parts, ","), nil
 }

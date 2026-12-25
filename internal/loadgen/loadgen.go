@@ -46,7 +46,11 @@ type Config struct {
 	Seed             uint64
 	PayerMode        string
 	ZipfS            float64
-	MinAmountCents   int64
+	// HotPlacement maps Zipf ranks onto accounts: "hashed" (default) permutes
+	// accounts with Seed so hot accounts spread across shards; "shard0" keeps
+	// ranks 0..AccountsPerShard-1 on shard 0.
+	HotPlacement   string
+	MinAmountCents int64
 	MaxAmountCents   int64
 	Mode             string
 	CrossShardPct    int
@@ -375,6 +379,11 @@ func validate(cfg Config) error {
 	default:
 		return fmt.Errorf("loadgen: payer mode %q", cfg.PayerMode)
 	}
+	switch cfg.HotPlacement {
+	case "", shardmap.PlacementHashed, shardmap.PlacementShard0:
+	default:
+		return fmt.Errorf("loadgen: hot-placement %q (want %s or %s)", cfg.HotPlacement, shardmap.PlacementHashed, shardmap.PlacementShard0)
+	}
 	return nil
 }
 
@@ -552,15 +561,17 @@ type payerPlan struct {
 }
 
 func newPayerPlan(groups [][]string, cfg Config) (*payerPlan, error) {
-	flat := make([]string, 0, cfg.NumShards*cfg.AccountsPerShard)
-	shardOf := make(map[string]int, len(flat))
+	shardOf := make(map[string]int, cfg.NumShards*cfg.AccountsPerShard)
 	byShard := make([][]string, cfg.NumShards)
 	for s, accts := range groups {
 		byShard[s] = append([]string(nil), accts...)
 		for _, id := range accts {
-			flat = append(flat, id)
 			shardOf[id] = s
 		}
+	}
+	flat, err := shardmap.RankOrder(groups, cfg.HotPlacement, cfg.Seed)
+	if err != nil {
+		return nil, err
 	}
 	if len(flat) < 2 {
 		return nil, fmt.Errorf("loadgen: need at least two accounts")

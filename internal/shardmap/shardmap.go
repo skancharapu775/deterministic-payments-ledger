@@ -6,6 +6,16 @@ package shardmap
 import (
 	"fmt"
 	"hash/fnv"
+	"math/rand/v2"
+)
+
+const (
+	// PlacementHashed maps Zipf ranks onto accounts via a seeded permutation so
+	// hot accounts spread across every shard.
+	PlacementHashed = "hashed"
+	// PlacementShard0 orders ranks by shard (groups[0], groups[1], ...), placing
+	// the first accountsPerShard ranks on shard 0. Kept for reproducibility.
+	PlacementShard0 = "shard0"
 )
 
 // AccountIDWidth is the zero-padded width of the numeric portion of an
@@ -65,17 +75,52 @@ func Accounts(numShards, accountsPerShard int) ([][]string, error) {
 	return out, nil
 }
 
-// Hottest returns the k accounts a Zipf payer ranking visits most. The load
-// generator ranks accounts in shard order, so rank 0 is the first account of
-// shard 0. Escrow and starting-balance sizing use the same ranking.
+// RankOrder returns all accounts in Zipf rank order (index 0 is the hottest)
+// for the given placement ("hashed" or "shard0") and seed. An empty placement
+// defaults to PlacementHashed.
+func RankOrder(groups [][]string, placement string, seed uint64) ([]string, error) {
+	if placement == "" {
+		placement = PlacementHashed
+	}
+	var total int
+	for _, g := range groups {
+		total += len(g)
+	}
+	flat := make([]string, 0, total)
+	for _, g := range groups {
+		flat = append(flat, g...)
+	}
+	switch placement {
+	case PlacementShard0:
+		return flat, nil
+	case PlacementHashed:
+		rng := rand.New(rand.NewPCG(seed, seed^0x517cc1b727220a95))
+		rng.Shuffle(len(flat), func(i, j int) {
+			flat[i], flat[j] = flat[j], flat[i]
+		})
+		return flat, nil
+	default:
+		return nil, fmt.Errorf("shardmap: unknown hot placement %q (want %s or %s)", placement, PlacementHashed, PlacementShard0)
+	}
+}
+
+// Hottest returns the k hottest accounts under shard0 placement.
 func Hottest(numShards, accountsPerShard, k int) ([]string, error) {
+	return HottestWith(numShards, accountsPerShard, k, PlacementShard0, 0)
+}
+
+// HottestWith returns the k accounts a Zipf payer ranking visits most under
+// the given placement ("hashed" or "shard0") and seed. Load generation, escrow
+// promotion, and hot-balance sizing all call RankOrder/HottestWith so they name
+// the exact same accounts.
+func HottestWith(numShards, accountsPerShard, k int, placement string, seed uint64) ([]string, error) {
 	groups, err := Accounts(numShards, accountsPerShard)
 	if err != nil {
 		return nil, err
 	}
-	var flat []string
-	for _, g := range groups {
-		flat = append(flat, g...)
+	flat, err := RankOrder(groups, placement, seed)
+	if err != nil {
+		return nil, err
 	}
 	if k < 0 || k > len(flat) {
 		return nil, fmt.Errorf("shardmap: hot accounts %d out of range 0..%d", k, len(flat))

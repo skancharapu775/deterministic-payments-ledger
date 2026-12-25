@@ -155,6 +155,63 @@ func TestOpenLoopSchedulesManyRequests(t *testing.T) {
 	}
 }
 
+func TestHotPlacementHashedSpreadsZipfAcrossShardsAndMatchesHottest(t *testing.T) {
+	const shards, per = 4, 250
+	groups, err := shardmap.Accounts(shards, per)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// shard0 placement keeps rank 0..per-1 on shard 0.
+	pShard0, err := newPayerPlan(groups, Config{
+		NumShards: shards, AccountsPerShard: per, PayerMode: PayerZipf, ZipfS: 1.5,
+		HotPlacement: shardmap.PlacementShard0, Seed: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for r := 0; r < per; r++ {
+		if pShard0.shardOf[pShard0.flat[r]] != 0 {
+			t.Fatalf("shard0 rank %d mapped to shard %d", r, pShard0.shardOf[pShard0.flat[r]])
+		}
+	}
+
+	// Default (hashed) placement matches shardmap.HottestWith and spreads Zipf
+	// cross-shard debits across all shards across seeds.
+	totals := make([]int, shards)
+	for seed := uint64(1); seed <= 8; seed++ {
+		pHashed, err := newPayerPlan(groups, Config{
+			NumShards: shards, AccountsPerShard: per, PayerMode: PayerZipf, ZipfS: 1.2,
+			Seed: seed,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		hot, err := shardmap.HottestWith(shards, per, 10, shardmap.PlacementHashed, seed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for r, id := range hot {
+			if pHashed.flat[r] != id {
+				t.Fatalf("seed %d rank %d: payerPlan=%s, HottestWith=%s", seed, r, pHashed.flat[r], id)
+			}
+		}
+		rng := rand.New(rand.NewPCG(seed, seed^0x12345))
+		for i := 0; i < 5000; i++ {
+			_, _, s, err := pHashed.pick(rng, 100)
+			if err != nil {
+				t.Fatal(err)
+			}
+			totals[s]++
+		}
+	}
+	for s, c := range totals {
+		share := float64(c) / float64(8*5000)
+		if share < 0.12 || share > 0.38 {
+			t.Fatalf("shard %d share = %.3f across 8 seeds, totals=%v", s, share, totals)
+		}
+	}
+}
+
 func startTestShards(t *testing.T, numShards, per int, balance int64) ([]string, func()) {
 	t.Helper()
 	addrs := make([]string, numShards)

@@ -18,6 +18,7 @@ RATE="${RATE:-20000}"
 DURATION="${DURATION:-30s}"
 SEED="${SEED:-1}"
 HOT_ACCOUNTS="${HOT_ACCOUNTS:-10}"
+HOT_PLACEMENT="${HOT_PLACEMENT:-hashed}"
 RETRY_WINDOW="${RETRY_WINDOW:-0s}"
 ONLY="${ONLY:-}"
 LABEL_SUFFIX="${LABEL_SUFFIX:-}"
@@ -29,7 +30,7 @@ run_one() {
   echo "========== $label =========="
   MODE=sequencer CROSS_SHARD_PCT=50 INJECT_DELAY=500us \
     RATE="$RATE" DURATION="$DURATION" SEED="$SEED" \
-    PAYER="$payer" ZIPF_S="$zipf" \
+    PAYER="$payer" ZIPF_S="$zipf" HOT_PLACEMENT="$HOT_PLACEMENT" \
     ESCROW="$esc" HOT_ACCOUNTS="$HOT_ACCOUNTS" \
     RETRY_WINDOW="$RETRY_WINDOW" \
     LABEL="$label" "$ROOT/bench/run.sh"

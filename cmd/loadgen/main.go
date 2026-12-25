@@ -13,6 +13,7 @@ import (
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/exec"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/loadgen"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/runrec"
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/shardmap"
 )
 
 func main() {
@@ -25,6 +26,7 @@ func main() {
 	seed := flag.Uint64("seed", 1, "RNG seed for payer, payee, and amounts")
 	payerMode := flag.String("payer", "zipf", "payer selection: uniform or zipf")
 	zipfS := flag.Float64("zipf-s", 1.2, "Zipf exponent s (must be > 1)")
+	hotPlacement := flag.String("hot-placement", shardmap.PlacementHashed, "Zipf rank-to-account mapping: hashed or shard0")
 	minAmt := flag.Int64("min-amount", 1, "minimum transfer amount in cents")
 	maxAmt := flag.Int64("max-amount", 100, "maximum transfer amount in cents")
 	label := flag.String("label", "", "run label stored in the result JSON")
@@ -64,6 +66,13 @@ func main() {
 	if mode != loadgen.PayerUniform && mode != loadgen.PayerZipf {
 		log.Fatalf("loadgen: --payer must be uniform or zipf, got %q", *payerMode)
 	}
+	placement := strings.ToLower(strings.TrimSpace(*hotPlacement))
+	if placement == "" {
+		placement = shardmap.PlacementHashed
+	}
+	if placement != shardmap.PlacementHashed && placement != shardmap.PlacementShard0 {
+		log.Fatalf("loadgen: --hot-placement must be %s or %s, got %q", shardmap.PlacementHashed, shardmap.PlacementShard0, *hotPlacement)
+	}
 
 	execMode := strings.ToLower(strings.TrimSpace(*modeFlag))
 	var targets []string
@@ -97,6 +106,7 @@ func main() {
 		Seed:             *seed,
 		PayerMode:        mode,
 		ZipfS:            *zipfS,
+		HotPlacement:     placement,
 		MinAmountCents:   *minAmt,
 		MaxAmountCents:   *maxAmt,
 		Mode:             execMode,
@@ -142,6 +152,7 @@ func main() {
 				Seed:             *seed,
 				PayerMode:        mode,
 				ZipfS:            *zipfS,
+				HotPlacement:     placement,
 				MinAmountCents:   *minAmt,
 				MaxAmountCents:   *maxAmt,
 				ShardAddrs:       addrs,

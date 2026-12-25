@@ -135,7 +135,7 @@ bench_start_shards() {
       # Hot balances are the same in every escrow mode, "off" included, so
       # modes are compared on the same money.
       if [[ -n "${HOT_BALANCES:-}" ]]; then
-        mode_args+=(-hot-balances "$HOT_BALANCES")
+        mode_args+=(-hot-balances "$HOT_BALANCES" -hot-placement "${HOT_PLACEMENT:-hashed}" -seed "${SEED:-1}")
       fi
       # Only escrow "on" asks for rebalances; the shards ask, the sequencer
       # decides and logs.
@@ -190,6 +190,8 @@ bench_start_sequencer() {
     -escrow "${ESCROW:-off}" \
     -hot-accounts "${HOT_ACCOUNTS:-0}" \
     -accounts-per-shard "${ACCOUNTS_PER_SHARD:-1000}" \
+    -hot-placement "${HOT_PLACEMENT:-hashed}" \
+    -seed "${SEED:-1}" \
     -escrow-slices "${ESCROW_SLICES:-0}" \
     -rebalance-every-epochs "${REBALANCE_EVERY_EPOCHS:-40}" \
     -drop-reply-pct "${DROP_REPLY_PCT:-0}" \
