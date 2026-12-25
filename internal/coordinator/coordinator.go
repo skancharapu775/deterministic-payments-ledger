@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"math/rand/v2"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -51,7 +52,7 @@ type Coordinator struct {
 }
 
 // OpenDecisionLog records each commit decision before commits are sent.
-// fsync true waits for the disk on every decision.
+// fsync true waits for the disk before the commit decision is sent.
 func (c *Coordinator) OpenDecisionLog(path string, fsync bool) error {
 	return c.OpenDecisionLogDelayed(path, fsync, 0)
 }
@@ -176,9 +177,9 @@ func (c *Coordinator) Transfer(ctx context.Context, req *pb.TransferRequest) (*p
 		return res, err
 	}
 	// Wait-die keeps the timestamp assigned to this client request. A younger
-	// prepare that is refused retries the whole transaction after a short backoff.
+	// prepare that is refused retries the whole transaction after a short
+	// randomized backoff, until the request deadline.
 	ts := c.nextTimestamp()
-	backoff := time.Millisecond
 	c.attempts.Add(1)
 	for {
 		res, retry, err := c.crossShard(ctx, req, fromShard, toShard, ts)
@@ -186,15 +187,13 @@ func (c *Coordinator) Transfer(ctx context.Context, req *pb.TransferRequest) (*p
 			return res, err
 		}
 		c.restarts.Add(1)
+		backoff := time.Duration(500+rand.IntN(1500)) * time.Microsecond
 		timer := time.NewTimer(backoff)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return nil, status.FromContextError(ctx.Err()).Err()
 		case <-timer.C:
-		}
-		if backoff < 20*time.Millisecond {
-			backoff *= 2
 		}
 	}
 }
@@ -209,10 +208,21 @@ func (c *Coordinator) crossShard(ctx context.Context, req *pb.TransferRequest, f
 	committing := false
 	defer func() {
 		if !committing {
+			// Presumed abort: the decision is not logged. Both participants
+			// are aborted together, and each abort is retried until the shard answers.
 			abortCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 			defer cancel()
-			_, _ = c.shards[fromShard].Abort(abortCtx, &pb.TxnAccount{TxnId: txn, Account: req.GetFrom()})
-			_, _ = c.shards[toShard].Abort(abortCtx, &pb.TxnAccount{TxnId: txn, Account: req.GetTo()})
+			var aborts sync.WaitGroup
+			aborts.Add(2)
+			go func() {
+				defer aborts.Done()
+				abortUntilDone(abortCtx, c.shards[fromShard], txn, req.GetFrom())
+			}()
+			go func() {
+				defer aborts.Done()
+				abortUntilDone(abortCtx, c.shards[toShard], txn, req.GetTo())
+			}()
+			aborts.Wait()
 		}
 	}()
 	first, second := req.GetFrom(), req.GetTo()
@@ -351,6 +361,28 @@ func commitUntilDone(ctx context.Context, shard pb.LedgerClient, txn, account st
 			log.Printf("coordinator: txn %s commit on %s attempt %d failed, retrying: %v", txn, account, attempt, err)
 		}
 		time.Sleep(backoff)
+		backoff = min(2*backoff, commitBackoffMax)
+	}
+}
+
+// abortUntilDone retries Abort until the shard answers or ctx ends.
+// A lost abort would leave a lock held, so the coordinator keeps trying.
+func abortUntilDone(ctx context.Context, shard pb.LedgerClient, txn, account string) {
+	backoff := commitBackoffMin
+	for {
+		attemptCtx, cancel := context.WithTimeout(ctx, commitAttemptTimeout)
+		_, err := shard.Abort(attemptCtx, &pb.TxnAccount{TxnId: txn, Account: account})
+		cancel()
+		if err == nil || ctx.Err() != nil {
+			return
+		}
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
 		backoff = min(2*backoff, commitBackoffMax)
 	}
 }

@@ -200,6 +200,8 @@ func main() {
 				Scheduled:          st.Scheduled,
 				Completed:          st.Completed,
 				OK:                 st.OK,
+				SuccessRate:        st.SuccessRate,
+				LockConflicts:      st.LockConflicts,
 				RejectionsByReason: st.RejectionsByReason,
 				Retries:            st.Retries,
 				DuplicatesDetected: st.DuplicatesDetected,

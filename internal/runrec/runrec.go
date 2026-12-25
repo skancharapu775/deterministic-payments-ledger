@@ -97,6 +97,8 @@ type Metrics struct {
 	Scheduled          int64            `json:"scheduled"`
 	Completed          int64            `json:"completed"`
 	OK                 int64            `json:"ok"`
+	SuccessRate        float64          `json:"success_rate"`
+	LockConflicts      int64            `json:"lock_conflicts"`
 	RejectionsByReason map[string]int64 `json:"rejections_by_reason"`
 	// Retries are extra attempts with the same key; DuplicatesDetected are
 	// responses the payer shard flagged as already applied; UnknownOutcomes
