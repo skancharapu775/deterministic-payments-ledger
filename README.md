@@ -112,7 +112,20 @@ In 2PC mode a canceled client request is not processed further. The coordinator 
   | 35k | 1.8s, 1.7s | |
   | 40k | 9.3s, 12.7s | |
 
-  The sequencer sustains 35k/s and 2PC sustains 8k/s, about **4.4x**. With a stricter bar of p99 under 100ms, it is 25k/s against 7k/s, about 3.6x. At low load 2PC has lower latency, because the sequencer always pays the epoch wait. At 40k/s and above the single load generator falls behind its own schedule (it sent about 31k/s at 40k and 47k/s at 80k), so those points partly measure the client.
+  The table above was measured before `BUG-016` (per-peer outbound `ExchangeChecks` workers). With `BUG-016` fixed, sequencer mode with `escrow=off` sustains **50k/s** at Zipf 1.2 (`drain 0.25s`, `p99 358ms`; `0.01s` drain and `p99 36ms` at `40k/s`), raising the Zipf 1.2 ratio over 2PC (`8k/s`) to **6.2x** (`45k/s` vs `7k/s` under `p99 < 100ms`). At 50k/s+ the sequencer (`~49-92` CPU-seconds in 30s) and single-process load generator become the bottleneck.
+
+- **2PC coordinator count is not the bottleneck (`COORDINATORS=2` is optimal).** Sweeping `5k, 7k, 8k, 10k/s` at 50% cross-shard, 500us delay, Zipf 1.2 (15s, retries off; `2pc-coord-sweep` rows in `bench/results/index.csv`) across 2, 4, and 8 coordinators gives:
+
+  | rate | 2 coordinators (drain, p99, per-coord CPU) | 4 coordinators (drain, p99, per-coord CPU) | 8 coordinators (drain, p99, per-coord CPU) |
+  |---|---|---|---|
+  | 5k | 0.00s, 6.7ms (12.3s) | 0.00s, 7.1ms (8.0s) | 0.00s, 7.8ms (5.0s) |
+  | 7k | 0.01s, 25.8ms (17.0s) | 0.02s, 66.1ms (11.6s) | 0.37s, 321ms (7.3s) |
+  | 8k | 1.42s, 1.13s (19.8s) | 2.45s, 2.11s (13.5s) | 3.78s, 3.43s (8.2s) |
+  | 10k | 7.53s, 6.90s (24.3s) | 8.72s, 8.10s (16.5s) | 10.16s, 9.50s (10.0s) |
+
+  Median latency stays 2.9 to 3.5ms at every point because cold accounts never queue, while tail latency and drain are set by Shard 0's exclusive lock on `acct-000000` held across delayed network RTTs. Adding coordinators on one 10-core machine slightly increases loopback RTT and lock hold time, so **2 coordinators** gives the highest ceiling and lowest tail latency and is used for all 2PC results.
+
+- **Skew reverses the sequencer-vs-2PC result.** Under **uniform payers** (50% cross-shard, 500us delay, 15s, retries off; `uniform-knee` rows in `bench/results/index.csv`), **2PC sustains every rate from 6k to 18k/s with 0.00s drain, p50 2.7-3.1ms and p99 4.1-6.3ms** (per-account lock utilization `< 0.7%` across 4,000 accounts), whereas sequencer mode sustains **8k/s** (`0.01s` drain, `p50 11.2ms`, `p99 18.8ms`) and hits its capacity knee at **~9.0k/s** (`10k/s` drains in `1.60s`, `p50 776ms`) because multi-directional cross-shard dependencies stall the single-pass shard executors sequentially on `ExchangeChecks` RPCs. With `--inject-delay 0`, sequencer uniform sustains the full 6k-18k/s sweep at `0.01s` drain and `p50 6.6-7.6ms`.
 
 All 2PC numbers above were measured after the BUG-013 fix (coordinator never abandons a decided commit; lock release wakes one waiter at a time). That fix roughly doubled 2PC throughput under overload.
 
@@ -165,62 +178,80 @@ mean_amount = (min_amount + max_amount) / 2        (50.5 at 1..100)
 ### Running E2
 
 ```bash
-./bench/e2.sh                        # 5 payer settings x 4 escrow modes, 20k/s, 30s, seed 1
+./bench/e2.sh                        # 5 payer settings x 4 escrow modes, 20k/s, 30s, retries off
 ONLY=zipf1.2 ./bench/e2.sh           # one payer setting
-./bench/retry_run.sh                 # escrow on, Zipf 1.2, 5% of replies dropped
+./bench/retry_run.sh                 # escrow on, Zipf 1.2, 5% of replies dropped (retries on)
 RATE=6000 ONLY=uniform LABEL_SUFFIX=" 6k" ./bench/e2.sh
 ```
 
-Per-run knobs for `bench/run.sh`: `ESCROW`, `HOT_ACCOUNTS`, `ESCROW_SLICES`, `REBALANCE_THRESHOLD`, `REBALANCE_EVERY_EPOCHS`, `DEDUPE_EPOCHS`, `RETRY_WINDOW`, `ATTEMPT_TIMEOUT`, `DROP_REPLY_PCT`, `HOT_BALANCES` (computed when unset). Each result JSON records them, plus per-process CPU seconds (`cpu_seconds`, whole-run totals from `ps`).
+Per-run knobs for `bench/run.sh`: `ESCROW`, `HOT_ACCOUNTS`, `ESCROW_SLICES`, `REBALANCE_THRESHOLD`, `REBALANCE_EVERY_EPOCHS`, `DEDUPE_EPOCHS`, `RETRY_WINDOW`, `ATTEMPT_TIMEOUT`, `DROP_REPLY_PCT`, `HOT_BALANCES` (computed when unset). `bench/e2.sh` defaults `RETRY_WINDOW=0s` so capacity and skew runs are not distorted by client retry amplification. Each result JSON records all knobs plus per-process CPU seconds (`cpu_seconds`, whole-run totals from `ps`).
 
-### Milestone 3 findings (Apple M5, 4 shards, sequencer, 50% cross-shard, 500us delay, 20k/s, 30s, seed 1, K=10 hot accounts)
+### Milestone 3 findings (Apple M5, 4 shards, sequencer, 50% cross-shard, 500us delay, 20k/s, 30s, retries off, K=10 hot accounts)
 
-All 25 runs below passed I1, I2, ACCOUNTS, I3 and I5. Latency columns are all-response percentiles. "False rejections" is the share of applied transfers rejected as `slice_insufficient` that the same log replayed with escrow off would have accepted. Raw results are in `bench/results/index.csv` (labels `escrow-idempotency <mode> <payer>`).
+All runs below were taken after fixing `BUG-016` (per-peer outbound `ExchangeChecks` workers in `StartSequencerWith`) and `BUG-017` (sequencer drops unsequenced `inbox` operations whose client context already expired; `bench/e2.sh` defaults `RETRY_WINDOW=0s`), and all passed I1, I2, ACCOUNTS, I3 and I5. Earlier pre-fix runs on `1bda2d0` remain in `bench/results/index.csv` for comparison. For Zipf 1.1, 1.2 and 1.5 each cell is **mean [min..max] across seeds 1-5** (`escrow-idempotency <mode> <payer> s1..s5`); Zipf 2.0 and uniform cells are seed 1.
 
-| payer | escrow | ok/s | p50 ms | p99 ms | p99.9 ms | false rejections | rebalances/s | drain s | checker |
-|---|---|---|---|---|---|---|---|---|---|
-| uniform | off | 561 | 13,861 | 28,082 | 30,065 | 0.00% | 0 | 18.4 | PASS |
-| uniform | static | 552 | 13,812 | 25,706 | 27,804 | 0.00% | 0 | 14.7 | PASS |
-| uniform | static-periodic | 547 | 12,845 | 24,199 | 26,624 | 0.00% | 18 | 12.7 | PASS |
-| uniform | on | 540 | 14,819 | 27,116 | 29,131 | 0.00% | 0 | 16.5 | PASS |
-| zipf1.1 | off | 20,002 | 574 | 758 | 794 | 0.00% | 0 | 0.7 | PASS |
-| zipf1.1 | static | 18,385 | 13.4 | 77.2 | 92.3 | 8.08% | 0 | 0.0 | PASS |
-| zipf1.1 | static-periodic | 20,002 | 500 | 573 | 584 | 0.00% | 268 | 0.6 | PASS |
-| zipf1.1 | on | 20,002 | 14.5 | 74.0 | 85.6 | 0.00% | 97 | 0.1 | PASS |
-| zipf1.2 | off | 19,997 | 9.3 | 19.3 | 25.0 | 0.00% | 0 | 0.0 | PASS |
-| zipf1.2 | static | 17,967 | 8.6 | 16.1 | 27.2 | 10.15% | 0 | 0.0 | PASS |
-| zipf1.2 | static-periodic | 19,997 | 10.8 | 36.2 | 55.0 | 0.00% | 298 | 0.0 | PASS |
-| zipf1.2 | on | 19,997 | 8.8 | 17.9 | 54.6 | 0.00% | 125 | 0.0 | PASS |
-| zipf1.5 | off | 19,999 | 7.0 | 11.4 | 14.0 | 0.00% | 0 | 0.0 | PASS |
-| zipf1.5 | static | 16,969 | 7.2 | 11.8 | 16.6 | 15.15% | 0 | 0.0 | PASS |
-| zipf1.5 | static-periodic | 19,999 | 7.5 | 31.0 | 33.8 | 0.00% | 298 | 0.0 | PASS |
-| zipf1.5 | on | 19,999 | 7.1 | 11.9 | 24.2 | 0.00% | 125 | 0.0 | PASS |
-| zipf2.0 | off | 20,000 | 6.7 | 9.8 | 18.4 | 0.00% | 0 | 0.0 | PASS |
-| zipf2.0 | static | 16,290 | 6.6 | 10.1 | 14.4 | 18.55% | 0 | 0.0 | PASS |
-| zipf2.0 | static-periodic | 20,000 | 7.2 | 31.5 | 36.4 | 0.00% | 298 | 0.0 | PASS |
-| zipf2.0 | on | 20,000 | 6.7 | 10.4 | 18.1 | 0.00% | 116 | 0.0 | PASS |
+| payer | escrow | ok/s | p50 ms | p99 ms | false rejections | rebalances/s | max drain s | checker |
+|---|---|---|---|---|---|---|---|---|
+| uniform (20k offered) | off | 20,008 (8,422 wall) | 19,022 | 41,026 | 0.00% | 0.0 | 41.3 | PASS |
+| uniform (20k offered) | static | 20,009 (8,564 wall) | 18,055 | 39,846 | 0.00% | 0.0 | 40.1 | PASS |
+| uniform (20k offered) | static-periodic | 20,008 (8,377 wall) | 19,694 | 41,452 | 0.00% | 44.0 | 41.7 | PASS |
+| uniform (20k offered) | on | 20,009 (8,548 wall) | 18,432 | 40,043 | 0.00% | 0.0 | 40.2 | PASS |
+| zipf1.1 (seeds 1-5) | off | 20,016 [20,002..20,031] | 9.17 [8.97..9.59] | 16.23 [15.07..17.89] | 0.000% [0..0] | 0.0 [0..0] | 0.01 | PASS |
+| zipf1.1 (seeds 1-5) | static | 18,398 [18,385..18,414] | 8.79 [8.70..9.02] | 14.67 [14.15..15.68] | 8.086% [8.048..8.154] | 0.0 [0..0] | 0.01 | PASS |
+| zipf1.1 (seeds 1-5) | static-periodic | 20,016 [20,001..20,031] | 9.33 [9.14..9.75] | 23.61 [23.01..24.32] | 0.000% [0..0] | 298.0 [298..298] | 0.01 | PASS |
+| zipf1.1 (seeds 1-5) | on | 20,016 [20,002..20,031] | 9.30 [8.86..9.62] | 15.17 [14.21..16.54] | 0.000% [0..0] | 128.0 [125.2..130.9] | 0.01 | PASS |
+| zipf1.2 (seeds 1-5) | off | 20,016 [19,997..20,034] | 8.44 [8.08..9.02] | 14.33 [13.83..14.94] | 0.000% [0..0] | 0.0 [0..0] | 0.01 | PASS |
+| zipf1.2 (seeds 1-5) | static | 17,985 [17,967..18,013] | 8.28 [8.17..8.42] | 13.65 [13.30..14.01] | 10.150% [10.089..10.218] | 0.0 [0..0] | 0.01 | PASS |
+| zipf1.2 (seeds 1-5) | static-periodic | 20,016 [19,997..20,034] | 8.67 [8.60..8.75] | 23.04 [22.85..23.38] | 0.000% [0..0] | 298.0 [298..298] | 0.01 | PASS |
+| zipf1.2 (seeds 1-5) | on | 20,016 [19,997..20,034] | 8.60 [8.37..8.91] | 14.27 [13.89..14.94] | 0.000% [0..0] | 127.4 [125.0..129.8] | 0.01 | PASS |
+| zipf1.5 (seeds 1-5) | off | 20,017 [19,999..20,033] | 7.41 [7.10..7.56] | 11.48 [11.28..11.84] | 0.000% [0..0] | 0.0 [0..0] | 0.01 | PASS |
+| zipf1.5 (seeds 1-5) | static | 16,993 [16,969..17,026] | 7.33 [7.13..7.86] | 11.42 [11.06..11.88] | 15.107% [15.007..15.171] | 0.0 [0..0] | 0.01 | PASS |
+| zipf1.5 (seeds 1-5) | static-periodic | 20,017 [19,999..20,033] | 7.45 [7.26..7.78] | 21.20 [20.77..21.68] | 0.000% [0..0] | 298.0 [298..298] | 0.01 | PASS |
+| zipf1.5 (seeds 1-5) | on | 20,017 [19,999..20,033] | 7.01 [6.86..7.38] | 10.60 [10.40..11.13] | 0.000% [0..0] | 128.0 [125.0..132.0] | 0.01 | PASS |
+| zipf2.0 (seed 1) | off | 20,000 | 6.67 | 9.12 | 0.000% | 0.0 | 0.01 | PASS |
+| zipf2.0 (seed 1) | static | 16,290 | 6.39 | 9.22 | 18.550% | 0.0 | 0.01 | PASS |
+| zipf2.0 (seed 1) | static-periodic | 20,000 | 6.67 | 19.36 | 0.000% | 300.0 | 0.02 | PASS |
+| zipf2.0 (seed 1) | on | 20,000 | 6.65 | 9.70 | 0.000% | 115.3 | 0.01 | PASS |
 
 Reading the table:
 
-- **Zipf 1.1 to 2.0:** `static` loses 8% to 19% of transfers to false rejections. The load generator sends half of all transfers to a payee on the payer's own shard, and every hot account lives on shard 0, so shard 0's slice is asked for half the hot debits while holding a quarter of the balance (30% with the 1.2 headroom): it runs dry and rejects about 20% of the hot account's payments, which is the 18.55% seen at Zipf 2.0 where the hot accounts carry nearly all traffic. `on` and `static-periodic` have zero false rejections at every skew, because they move money to where it is being drawn.
-- **`on` versus `static-periodic`:** both sustain the full 20k/s, but `on` does it with about 100 to 125 rebalances a second where `static-periodic` runs 298 (even-out is 6 operations per hot account per 200ms) and pays for it in tail latency: p99 31 to 36 ms at Zipf 1.2 to 2.0 against 10 to 19 ms for `on` and `off`. At 6k/s uniform `static-periodic` is the one mode whose p50 is 647ms against about 12ms for the others: each even-out epoch carries 60 chained cross-shard operations and the backlog it builds does not clear.
-- **Escrow is not a throughput win at these settings.** `off` already sustains 20k/s at every Zipf skew, because the hot accounts were sized to be solvent. The one difference in latency is Zipf 1.1, where `off` and `static-periodic` ran with a standing backlog (p50 574 and 500ms, drain 0.7 and 0.6s) and `static` and `on` did not (p50 13 and 14.5ms). With one run per cell I cannot separate that from run-to-run variance at the knee, so I would not claim escrow caused it.
-- **Uniform at 20k/s is above this design's capacity in every mode**, escrow off included: p50 12 to 15s, 540 to 560 in-window ok/s, 554k to 584k outcomes the client gave up on (`outcome_unknown`). It is not a regression: a 10s uniform run at the milestone 2 commit (`be08f51`, no retries, one-off and not recorded in `bench/results`) also had p50 11.2s and drained in 25s. The milestone 2 ceiling of 35k/s was measured with Zipf 1.2, which concentrates every payer on shard 0; with a uniform payer every shard is both payer and payee and the credit-only waits force far more flushes. Uniform drains at 6k/s and collapses at 10k/s, so the 6k/s rows below compare the modes under capacity.
-- **Retries amplify overload.** In the saturated uniform runs the client sent 0.97 to 1.15 million retries for 570k to 600k scheduled payments. A retry does not cancel the attempt it replaces: the abandoned attempt is already in the sequencer's inbox and gets sequenced anyway, so each timeout adds load instead of shedding it. The sequencer needs admission control or cancellation of abandoned requests before retries are safe to leave on near saturation.
-- **CPU** (whole-run `ps` totals): the sequencer used 22 to 25 CPU-seconds per 30s Zipf run and the busiest shard (always shard 0, which holds the hot accounts) 3 to 7. Uniform runs at 20k/s took 28 to 41 sequencer CPU-seconds. The sequencer, not a shard, is the busiest process.
+- **Differences larger than seed-to-seed spread (Zipf 1.1, 1.2, 1.5 across seeds 1-5):**
+  1. `static` false rejections (`8.09%`, `10.15%`, `15.11%`, seed range `<= 0.16pp`) and the matching `ok/s` drop (`-1,618`, `-2,032`, `-3,024 ok/s`). Half of all transfers stay on Shard 0 where every hot account lives, while Shard 0's slice holds only a quarter of the sized `1.2x` balance (`30%` of expected debits), so Shard 0's slice drains and rejects ~20% of hot-account debits (`18.55%` at Zipf 2.0). `on` and `static-periodic` have **0 false rejections across all 15 runs**.
+  2. `static-periodic` tail latency (`p99` `23.6`, `23.0`, `21.2 ms`) vs `off` (`16.2`, `14.3`, `11.5 ms`) and `on` (`15.2`, `14.3`, `10.6 ms`) — non-overlapping by `6-10 ms` at every skew — and rebalance rate (`298/s` vs `125-132/s` for `on`). Every 40 epochs (`200ms`) `evenOutOps` injects 60 chained `OP_REBALANCE` operations across 10 accounts (`~13ms` barrier post-`BUG-016`, `~26ms` pre-`BUG-016`).
+  3. At 20k/s, **`off` and `on` have overlapping `ok/s` and `p50` ranges** at Zipf 1.1 and 1.2, and `on` is slightly faster at Zipf 1.5 (`p99` `[10.40..11.13] ms` vs `[11.28..11.84] ms`). The earlier pre-`BUG-016` standing backlog at Zipf 1.1 (`p50` `574ms` `off`, `500ms` `static-periodic`) was real on that binary across seeds, caused by Shard 0's single `outbound` worker serializing `~7.1` decision batches/epoch on top of `10.4%` reverse debits from Shards 1-3; fixing `BUG-016` lowered both to `~9.2-9.3ms`.
+- **Why uniform collapses past ~9k/s while Zipf sustains 50k/s.** Under Zipf, `loadgen` assigns hot ranks `0..999` to Shard 0 (`93.5%` of cross-shard debits at Zipf 1.2), so decisions flow mostly one way (`Shard 0 -> Shards 1..3`) in large batches (`8.3` decisions/RPC) and Shards 1-3 find `86%` of incoming decisions already buffered. Under uniform payers, cross-shard debits split `25%` per shard across all 12 directed pairs; because `Engine.ApplyEpoch` applies each epoch strictly in index order and blocks at `decisionBox.wait` before advancing (`flush-before-wait`), shards repeatedly wait on peers that are themselves blocked at earlier indices (`~1.3` decisions/batch, `~1` sequential `500us` RPC hop per `5.7` payments). That caps uniform wall service rate at **~8.5-9.1k/s** (`40-42s` drain on a 30s 20k/s window; note `ok / duration` reports `20,008/s` only because `loadgen` divides total drained `ok` by the 30s scheduling window). In the original `1bda2d0` E2 table, `RETRY_WINDOW=10s` (`ATTEMPT_TIMEOUT=2s`) plus `BUG-017` turned that `~6k/s` pre-fix overload into `540-561 ok/s` (`0.97-1.15M` retries and `~583k` `outcome_unknown`). Escrow `on` does not help uniform because `K=10` hot accounts cover only `10 / 4,000 = 0.25%` of payers.
 
-Uniform payer at 6k/s (under capacity):
+Uniform payer at 6k/s (well below knee) and 9k/s (right at the post-`BUG-016` knee):
 
-| payer | escrow | ok/s | p50 ms | p99 ms | p99.9 ms | false rejections | rebalances/s | drain s | checker |
-|---|---|---|---|---|---|---|---|---|---|
-| uniform 6k/s | off | 6,003 | 12.4 | 48.2 | 65.2 | 0.00% | 0 | 0.0 | PASS |
-| uniform 6k/s | static | 6,003 | 11.9 | 22.5 | 26.7 | 0.00% | 0 | 0.0 | PASS |
-| uniform 6k/s | static-periodic | 6,003 | 647 | 1,052 | 1,227 | 0.00% | 254 | 1.1 | PASS |
-| uniform 6k/s | on | 6,003 | 12.8 | 82.2 | 88.4 | 0.00% | 0 | 0.0 | PASS |
+| payer | escrow | ok/s | p50 ms | p99 ms | false rejections | rebalances/s | drain s | checker |
+|---|---|---|---|---|---|---|---|---|
+| uniform 6k/s | off | 6,003 | 9.38 | 14.31 | 0.000% | 0.0 | 0.01 | PASS |
+| uniform 6k/s | static | 6,003 | 9.20 | 14.05 | 0.003% | 0.0 | 0.01 | PASS |
+| uniform 6k/s | static-periodic | 6,003 | 9.75 | 23.41 | 0.000% | 298.0 | 0.01 | PASS |
+| uniform 6k/s | on | 6,003 | 9.21 | 14.36 | 0.000% | 0.2 | 0.01 | PASS |
+| uniform 9k/s | off | 9,004 | 14.65 | 47.30 | 0.000% | 0.0 | 0.03 | PASS |
+| uniform 9k/s | static | 9,004 | 13.68 | 42.14 | 0.003% | 0.0 | 0.03 | PASS |
+| uniform 9k/s | static-periodic | 9,004 | 404.74 | 797.70 | 0.000% | 284.0 | 0.84 | PASS |
+| uniform 9k/s | on | 9,004 | 13.75 | 41.63 | 0.000% | 0.1 | 0.03 | PASS |
 
-**Retry run** (`escrow-idempotency on zipf1.2 drop5`: escrow on, Zipf 1.2, `--drop-reply-pct 5`): 599,898 payments scheduled and 599,898 ok, **31,807 retries**, 30,170 of those answered as duplicates the client saw (the other 1,637 retries had their own replies dropped and were retried again), **0 unknown outcomes**, 0 rejections. The epoch log holds 631,705 transfer occurrences: 599,898 applied and 31,807 duplicates. **I5 PASS** (30,170 keys seen again, none applied twice inside the 4000-epoch window) and **I3 PASS** (4000 balances, 30 slices and 347,997 idempotency keys match the replay). Throughput matched the run without drops (19,997 ok/s); the cost is in the tail: p99 2.08s and p99.9 4.17s, one and two 2s attempt timeouts.
+At 9k/s uniform (just as at 6k/s pre-`BUG-016`, where `static-periodic` had `p50 647ms`), plain epochs already consume nearly the entire 200ms budget, so `static-periodic`'s `~13ms` 60-op even-out barrier every 40 epochs tips the cycle past 200ms and builds a standing queue while the other three modes stay at `p50 ~14ms`.
 
-Every result JSON from these runs records `dirty: true` except the first: `bench/results` files from earlier runs in the same sweep were untracked while later runs started. All were built from commit `1bda2d0`.
+### Escrow capacity sweep (Zipf 1.2, 50% cross-shard, 500us delay, 30s, retries off, seed 1)
+
+| offered rate | `off` ok/s (wall/s) | `off` drain, p50, p99 | `on` ok/s (wall/s) | `on` drain, p50, p99 | `on` rebalances/s |
+|---|---|---|---|---|---|
+| 20k | 19,997 (19,991) | 0.01s, 8.1ms, 13.7ms | 19,997 (19,990) | 0.01s, 8.1ms, 13.5ms | 124.5 |
+| 25k | 24,981 (24,975) | 0.01s, 8.6ms, 15.3ms | 24,981 (24,975) | 0.01s, 8.7ms, 15.4ms | 128.2 |
+| 30k | 30,016 (30,006) | 0.01s, 9.8ms, 17.5ms | 30,016 (30,007) | 0.01s, 9.5ms, 18.0ms | 127.1 |
+| 35k | 35,012 (35,000) | 0.01s, 10.9ms, 25.0ms | 35,012 (35,001) | 0.01s, 10.0ms, 22.0ms | 126.4 |
+| 40k | 40,015 (40,005) | 0.01s, 13.0ms, 36.2ms | 40,015 (40,005) | 0.01s, 12.1ms, 33.7ms | 125.6 |
+| 45k | 45,030 (45,010) | 0.01s, 14.2ms, 34.0ms | 45,030 (44,992) | 0.03s, 15.5ms, 128.5ms | 110.0 |
+| 50k | 50,013 (49,602) | 0.25s, 141.3ms, 357.6ms | 50,013 (49,837) | 0.11s, 69.1ms, 150.8ms | 46.3 |
+| 60k | 51,246 (33,781) | 15.51s, 2,517ms, 19,907ms | 59,339 (39,257) | 15.35s, 2,169ms, 15,852ms | 35.0 |
+
+Across 20k-45k/s both `off` and `on` drain immediately (`<= 0.03s`). At the **50k/s knee**, `on` cuts `p50` by **2.0x** (`69.1ms` vs `141.3ms`) and `p99` by **2.4x** (`150.8ms` vs `357.6ms`) with zero false rejections, and at 60k/s sustains **16% higher wall throughput** (`39.3k/s` vs `33.8k/s`) before the central sequencer (`78-92` CPU-seconds in 30s) and single-machine load generator saturate. Escrow saves cross-shard shard-to-shard decisions (`49.9% -> 24.4%`), which helps once Shard 0's peer RPC path approaches saturation, but it does not bypass the central sequencer.
+
+**Retry run** (`escrow-idempotency on zipf1.2 drop5 s1`: escrow on, Zipf 1.2, `--drop-reply-pct 5`, `--retry-window 10s`): 599,898 payments scheduled and 599,898 ok, **31,807 retries**, 30,155 distinct keys seen again and answered as duplicates (`31,807` duplicate occurrences in the log), **0 unknown outcomes**, 0 rejections. **I5 PASS** and **I3 PASS** (4000 balances, 30 slices and 350,653 idempotency keys match the replay). Median latency stayed **8.11ms** (`19,997 ok/s`); the dropped 5% show up at the 2s attempt timeout in `p99` (`2.08s`) and `p99.9` (`4.18s`).
 
 ## Checker
 
