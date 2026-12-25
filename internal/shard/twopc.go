@@ -6,6 +6,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/durablelog"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/exec"
 	pb "github.com/skancharapu775/deterministic-payments-ledger/internal/proto"
 )
@@ -68,6 +69,7 @@ type twopcState struct {
 	aborted map[string]struct{}
 	// stamp is the wait-die timestamp of the txn that holds a prepared lock.
 	stamp map[string]int64
+	log   *durablelog.Writer
 }
 
 // Start2PC seeds the shard and runs the lock-aware executor.
@@ -79,9 +81,29 @@ func Start2PC(shardID, numShards, accountsPerShard int, startingBalance int64) (
 // sizing uses this so a Zipf payer does not drain a hot account to zero
 // during a 2PC run.
 func Start2PCWith(shardID, numShards, accountsPerShard int, startingBalance int64, overrides map[string]int64) (*Runtime, error) {
+	return Start2PCConfigured(shardID, numShards, accountsPerShard, startingBalance, overrides, "", true)
+}
+
+// Start2PCWithLog is Start2PC with a prepare log. An empty path disables the log.
+// fsync true makes each prepare record durable before the shard votes yes.
+func Start2PCWithLog(shardID, numShards, accountsPerShard int, startingBalance int64, logPath string, fsync bool) (*Runtime, error) {
+	return Start2PCConfigured(shardID, numShards, accountsPerShard, startingBalance, nil, logPath, fsync)
+}
+
+// Start2PCConfigured seeds the shard, optionally with hot-balance overrides,
+// and runs the lock-aware executor. An empty log path disables the prepare log.
+// fsync true makes each prepare record durable before the shard votes yes.
+func Start2PCConfigured(shardID, numShards, accountsPerShard int, startingBalance int64, overrides map[string]int64, logPath string, fsync bool) (*Runtime, error) {
 	st, err := exec.SeedWith(shardID, numShards, accountsPerShard, startingBalance, overrides)
 	if err != nil {
 		return nil, err
+	}
+	var log *durablelog.Writer
+	if logPath != "" {
+		log, err = durablelog.Create(logPath, fsync)
+		if err != nil {
+			return nil, err
+		}
 	}
 	rt := &Runtime{
 		stop: make(chan struct{}),
@@ -95,11 +117,11 @@ func Start2PCWith(shardID, numShards, accountsPerShard int, startingBalance int6
 		stop:    rt.stop,
 	}
 	rt.Server = srv
-	go run2PC(rt.stop, st, ops, rt.cmds)
+	go run2PC(rt.stop, st, ops, rt.cmds, log)
 	return rt, nil
 }
 
-func run2PC(stop <-chan struct{}, state *exec.State, ops <-chan twopcOp, reads <-chan exec.Command) {
+func run2PC(stop <-chan struct{}, state *exec.State, ops <-chan twopcOp, reads <-chan exec.Command, log *durablelog.Writer) {
 	ex := &twopcState{
 		state:     state,
 		locks:     exec.NewLocks(),
@@ -107,10 +129,12 @@ func run2PC(stop <-chan struct{}, state *exec.State, ops <-chan twopcOp, reads <
 		committed: make(map[string]struct{}),
 		aborted:   make(map[string]struct{}),
 		stamp:     make(map[string]int64),
+		log:       log,
 	}
 	for {
 		select {
 		case <-stop:
+			_ = log.Close()
 			return
 		case op := <-ops:
 			ex.handle(op)
@@ -234,6 +258,19 @@ func (ex *twopcState) prepare(op twopcOp) exec.Result {
 	}
 	if !ex.locks.Acquire(op.account, op.txn) {
 		return exec.Result{OK: false, Reason: "locked"}
+	}
+	if ex.log != nil {
+		err := ex.log.Append(map[string]any{
+			"kind":    "prepare",
+			"txn":     op.txn,
+			"account": op.account,
+			"debit":   op.debit,
+			"amount":  op.amount,
+		})
+		if err != nil {
+			ex.release(op.account, op.txn)
+			return exec.Result{OK: false, Reason: "log_error"}
+		}
 	}
 	ex.preps[op.txn] = prepared{account: op.account, debit: op.debit, amount: op.amount}
 	ex.stamp[op.txn] = op.timestamp

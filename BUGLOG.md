@@ -193,3 +193,14 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Invariant protected: none (benchmark validity)
 - What I learned:
 - Status: resolved
+
+## BUG-019: wait-die leaves a younger prepare queued behind a newer lock holder
+- Date / milestone: 2026-12-25 / twopc-fairness
+- Symptom: `TestConflictingPairsDoNotDeadlock/parallel/wait-die` did not finish. A smaller run of eight conflicting transfers completed one transfer and then hung until the context deadline.
+- How it was found: The conflicting-pair test required for parallel wait-die. Shard traces showed two transactions each holding one account while the other transaction's prepare stayed parked.
+- Root cause: Wait-die decided whether to wait or die when a prepare first found the lock held. The lock could later pass to a different transaction while that prepare stayed in the queue. An older transaction could then hold one account and wait for the other, while the younger transaction held the other account and remained queued behind the older one. Neither side rechecked the wait-die rule, so the pair waited forever.
+- Fix: `36500cd`. After a prepare takes a lock, `twopcState.recheckWaiters` reruns every prepare parked on that account. A younger wait-die waiter is refused and the coordinator retries with the same timestamp. This entry was BUG-014 on the main-based fairness branch; escrow-idempotency already uses BUG-014.
+- Invariant protected: none (liveness)
+- What I learned:
+- Status: resolved
+

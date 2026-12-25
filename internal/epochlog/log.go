@@ -15,16 +15,23 @@ import (
 
 // Writer appends epochs. Append must be called from one goroutine.
 type Writer struct {
-	f *os.File
+	f    *os.File
+	sync bool
 }
 
-// Create truncates path and opens it for append.
+// Create truncates path and opens it for append. Each append is fsynced.
 func Create(path string) (*Writer, error) {
+	return CreateSync(path, true)
+}
+
+// CreateSync is Create with fsync optional. sync false still writes the
+// record; it does not wait for the disk.
+func CreateSync(path string, sync bool) (*Writer, error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
 	if err != nil {
 		return nil, err
 	}
-	return &Writer{f: f}, nil
+	return &Writer{f: f, sync: sync}, nil
 }
 
 // Append writes one epoch and flushes it to the file.
@@ -40,6 +47,9 @@ func (w *Writer) Append(ep *pb.Epoch) error {
 	}
 	if _, err := w.f.Write(b); err != nil {
 		return err
+	}
+	if !w.sync {
+		return nil
 	}
 	return w.f.Sync()
 }

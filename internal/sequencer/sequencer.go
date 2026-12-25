@@ -59,6 +59,8 @@ type Config struct {
 	// this many epochs each hot account is evened out across its slices. Zero
 	// uses DefaultRebalanceEveryEpochs.
 	RebalanceEveryEpochs int
+	// NoFsync leaves epoch writes unsynced. The default is to fsync each epoch.
+	NoFsync bool
 }
 
 // DefaultRebalanceEveryEpochs is 200 ms at 5 ms epochs.
@@ -164,7 +166,7 @@ func Start(cfg Config) (*Sequencer, error) {
 	if cfg.EscrowSlices <= 0 || cfg.EscrowSlices > cfg.NumShards {
 		cfg.EscrowSlices = cfg.NumShards
 	}
-	log, err := epochlog.Create(cfg.LogPath)
+	log, err := epochlog.CreateSync(cfg.LogPath, !cfg.NoFsync)
 	if err != nil {
 		return nil, err
 	}

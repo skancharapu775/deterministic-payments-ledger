@@ -39,7 +39,13 @@ func main() {
 	hotBalances := flag.String("hot-balances", "", "comma-separated starting balances for the hottest accounts (account=cents or rank order)")
 	hotPlacement := flag.String("hot-placement", shardmap.PlacementHashed, "Zipf rank-to-account mapping for bare --hot-balances: hashed or shard0")
 	seed := flag.Uint64("seed", 1, "RNG seed used when --hot-placement=hashed")
+	twopcLog := flag.String("twopc-log", "", "2PC prepare log path")
+	fsyncFlag := flag.String("fsync", "on", "fsync each 2PC prepare log write: on or off")
 	flag.Parse()
+	fsyncOn, err := parseFsync(*fsyncFlag)
+	if err != nil {
+		log.Fatal(err)
+	}
 
 	if *pprofAddr != "" {
 		host, _, err := net.SplitHostPort(*pprofAddr)
@@ -71,7 +77,7 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		runtime, err = shard.Start2PCWith(*shardID, *numShards, *accounts, *balance, overrides)
+		runtime, err = shard.Start2PCConfigured(*shardID, *numShards, *accounts, *balance, overrides, *twopcLog, fsyncOn)
 		if err != nil {
 			log.Fatal(err)
 		}
@@ -111,6 +117,17 @@ func main() {
 		*shardID, *numShards, lis.Addr(), *accounts, *balance)
 	if err := gs.Serve(lis); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 		log.Fatal(err)
+	}
+}
+
+func parseFsync(v string) (bool, error) {
+	switch v {
+	case "on", "":
+		return true, nil
+	case "off":
+		return false, nil
+	default:
+		return false, errors.New("shard: --fsync must be on or off")
 	}
 }
 

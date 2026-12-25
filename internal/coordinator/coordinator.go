@@ -15,6 +15,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/durablelog"
 	pb "github.com/skancharapu775/deterministic-payments-ledger/internal/proto"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/rpcdelay"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/shardmap"
@@ -44,6 +45,22 @@ type Coordinator struct {
 	prepare   string
 	policy    string
 	stampBase int64
+	decision  *durablelog.Writer
+	logMu     sync.Mutex
+}
+
+// OpenDecisionLog records each commit decision before commits are sent.
+// fsync true waits for the disk on every decision.
+func (c *Coordinator) OpenDecisionLog(path string, fsync bool) error {
+	if path == "" {
+		return nil
+	}
+	w, err := durablelog.Create(path, fsync)
+	if err != nil {
+		return err
+	}
+	c.decision = w
+	return nil
 }
 
 // Dial connects to every shard. The default 2PC mode is sequential prepares
@@ -124,11 +141,12 @@ func (c *Coordinator) lockPolicy() string {
 	}
 }
 
-// Close closes shard connections.
+// Close closes shard connections and the decision log.
 func (c *Coordinator) Close() {
 	for _, conn := range c.conns {
 		_ = conn.Close()
 	}
+	_ = c.decision.Close()
 }
 
 // Transfer executes one payment.
@@ -247,6 +265,19 @@ func (c *Coordinator) crossShard(ctx context.Context, req *pb.TransferRequest, f
 	// commits no matter how long it takes or whether the client is still
 	// waiting: Abort cannot undo a debit that already committed, and a
 	// commit that might have applied cannot be treated as failed.
+	if c.decision != nil {
+		c.logMu.Lock()
+		err := c.decision.Append(map[string]any{
+			"kind": "commit",
+			"txn":  txn,
+			"from": req.GetFrom(),
+			"to":   req.GetTo(),
+		})
+		c.logMu.Unlock()
+		if err != nil {
+			return nil, false, err
+		}
+	}
 	committing = true
 	commitCtx := context.WithoutCancel(ctx)
 	// Both shards already voted yes. Send the two commits together; each

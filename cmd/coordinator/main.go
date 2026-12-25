@@ -24,7 +24,13 @@ func main() {
 	injectDelay := flag.Duration("inject-delay", 0, "sleep before each RPC to a shard")
 	prepare := flag.String("twopc-prepare", coordinator.PrepareSequential, "sequential or parallel prepares")
 	policy := flag.String("twopc-policy", coordinator.PolicyWaitSorted, "wait-sorted, no-wait, or wait-die")
+	decisionLog := flag.String("decision-log", "", "2PC decision log path")
+	fsyncFlag := flag.String("fsync", "on", "fsync each decision log write: on or off")
 	flag.Parse()
+	fsyncOn, err := parseFsync(*fsyncFlag)
+	if err != nil {
+		log.Fatal(err)
+	}
 
 	addrs := splitAddrs(*shardAddrs)
 	if len(addrs) == 0 {
@@ -35,6 +41,9 @@ func main() {
 		log.Fatal(err)
 	}
 	defer co.Close()
+	if err := co.OpenDecisionLog(*decisionLog, fsyncOn); err != nil {
+		log.Fatal(err)
+	}
 
 	lis, err := net.Listen("tcp", *addr)
 	if err != nil {
@@ -52,6 +61,17 @@ func main() {
 	log.Printf("coordinator %s listening on %s", *id, lis.Addr())
 	if err := gs.Serve(lis); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 		log.Fatal(err)
+	}
+}
+
+func parseFsync(v string) (bool, error) {
+	switch v {
+	case "on", "":
+		return true, nil
+	case "off":
+		return false, nil
+	default:
+		return false, errors.New("coordinator: --fsync must be on or off")
 	}
 }
 
