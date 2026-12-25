@@ -18,6 +18,7 @@ RATE="${RATE:-20000}"
 DURATION="${DURATION:-30s}"
 SEED="${SEED:-1}"
 HOT_ACCOUNTS="${HOT_ACCOUNTS:-10}"
+RETRY_WINDOW="${RETRY_WINDOW:-0s}"
 ONLY="${ONLY:-}"
 LABEL_SUFFIX="${LABEL_SUFFIX:-}"
 MODES="${MODES:-off static static-periodic on}"
@@ -30,6 +31,7 @@ run_one() {
     RATE="$RATE" DURATION="$DURATION" SEED="$SEED" \
     PAYER="$payer" ZIPF_S="$zipf" \
     ESCROW="$esc" HOT_ACCOUNTS="$HOT_ACCOUNTS" \
+    RETRY_WINDOW="$RETRY_WINDOW" \
     LABEL="$label" "$ROOT/bench/run.sh"
 }
 

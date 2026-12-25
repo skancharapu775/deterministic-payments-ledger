@@ -64,9 +64,10 @@ type Config struct {
 // DefaultRebalanceEveryEpochs is 200 ms at 5 ms epochs.
 const DefaultRebalanceEveryEpochs = 40
 
-// pending is one operation waiting for an epoch. reply is nil for the
-// sequencer's own operations, which nobody waits on.
+// pending is one operation waiting for an epoch. reply and ctx are nil for
+// the sequencer's own operations, which nobody waits on.
 type pending struct {
+	ctx   context.Context
 	op    *pb.Payment
 	reply chan outcome
 }
@@ -289,7 +290,7 @@ func (s *Sequencer) Read(ctx context.Context, req *pb.BalanceRequest) (*pb.Balan
 func (s *Sequencer) await(ctx context.Context, op *pb.Payment) (outcome, error) {
 	reply := make(chan outcome, 1)
 	select {
-	case s.inbox <- pending{op: op, reply: reply}:
+	case s.inbox <- pending{ctx: ctx, op: op, reply: reply}:
 	case <-ctx.Done():
 		return outcome{}, ctx.Err()
 	case <-s.stop:
@@ -322,6 +323,15 @@ func (s *Sequencer) loop() {
 	defer ticker.Stop()
 	var batch []pending
 	flush := func() {
+		live := batch[:0]
+		for _, item := range batch {
+			if item.ctx != nil && item.ctx.Err() != nil {
+				continue
+			}
+			live = append(live, item)
+		}
+		batch = live
+
 		// The sequencer's own operations go first, so a rebalance asked for
 		// in one epoch is in effect before that epoch's payments.
 		s.mu.Lock()
@@ -342,6 +352,9 @@ func (s *Sequencer) loop() {
 		case <-s.stop:
 			return
 		case item := <-s.inbox:
+			if item.ctx != nil && item.ctx.Err() != nil {
+				continue
+			}
 			batch = append(batch, item)
 			if len(batch) >= s.cfg.EpochMax {
 				flush()

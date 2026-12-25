@@ -173,3 +173,13 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Invariant protected: none (throughput and latency)
 - What I learned:
 - Status: resolved
+
+## BUG-017: sequencer logs and executes already-canceled inbox attempts under retry overload
+- Date / milestone: 2026-12-25 / escrow-idempotency
+- Symptom: In the initial E2 uniform 20k/s runs (`bench/results/20261225T044631Z.json` .. `20261225T045009Z.json`), goodput collapsed to 540–561 ok/s with p50 12.8–14.8s, 0.97M–1.15M retries, 189,196 logged duplicate executions (`off`), and ~583k `outcome_unknown` client results, even though with retries disabled (`RETRY_WINDOW=0s`) the exact same binary processed ~5,640–5,755 ok/wall-s (`bench/results/20261225T152825Z.json`).
+- How it was found: Comparing `escrow-idempotency off uniform` (`RETRY_WINDOW=10s`, `ATTEMPT_TIMEOUT=2s`) against the retries-off uniform sweep (`RETRY_WINDOW=0s`) and inspecting `Sequencer.await` / `Sequencer.loop` (`internal/sequencer/sequencer.go`) and `bench/e2.sh`.
+- Root cause: Two things combined. First, `bench/e2.sh` inherited `RETRY_WINDOW=10s` (`ATTEMPT_TIMEOUT=2s`) from `bench/run.sh`, so once offered load (20k/s) exceeded uniform shard capacity, queueing delay crossed 2.0s after ~1.2s (`16,821` ok) and every subsequent attempt timed out and retried until hitting the 10s retry window (`583,414` `outcome_unknown`). Second, `Sequencer.await` queued `pending{op, reply}` into the 262,144-slot `s.inbox` without `ctx`; after `actx` timed out at 2s, `Sequencer.loop` still sequenced, synced to `epochs.log`, and executed those abandoned attempts across all 4 shards alongside their retries (the sequencer-mode counterpart of `BUG-012`).
+- Fix: `internal/sequencer/sequencer.go` (`pending`, `await`, `loop`) and `bench/e2.sh` (fixed in the same commit as this entry). Client `pending` entries now carry `ctx`, and `loop` drops unsequenced client entries whose `ctx.Err() != nil` before `closeEpoch` assigns an epoch or writes to the log; once sequenced, an operation still executes identically on every shard (`TestCanceledBeforeEpochCloseIsNotLoggedOrApplied`). `bench/e2.sh` also defaults `RETRY_WINDOW=0s` so skew/escrow sweeps measure capacity without retry amplification unless retries are explicitly enabled.
+- Invariant protected: none (overload goodput and benchmark validity; preserves I3 and I5 once sequenced)
+- What I learned:
+- Status: resolved

@@ -120,6 +120,58 @@ func TestSubmitSameAndCrossShard(t *testing.T) {
 	}
 }
 
+func TestCanceledBeforeEpochCloseIsNotLoggedOrApplied(t *testing.T) {
+	const shards, per, start = 2, 8, int64(1000)
+	addrs, shardClients, stop := startShards(t, shards, per, start)
+	defer stop()
+
+	logPath := filepath.Join(t.TempDir(), "epochs.log")
+	seq, err := Start(Config{
+		ShardAddrs: addrs,
+		NumShards:  shards,
+		EpochMs:    120,
+		EpochMax:   4096,
+		LogPath:    logPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	groups, err := shardmap.Accounts(shards, per)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	_, err = seq.Submit(ctx, &pb.TransferRequest{
+		IdempotencyKey: "canceled-in-inbox",
+		From:           groups[0][0],
+		To:             groups[1][0],
+		AmountCents:    50,
+	})
+	cancel()
+	if err == nil {
+		t.Fatal("expected deadline exceeded")
+	}
+
+	time.Sleep(180 * time.Millisecond)
+	seq.Close()
+
+	payer, err := shardClients[0].Balance(context.Background(), &pb.BalanceRequest{Account: groups[0][0]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if payer.GetBalanceCents() != start {
+		t.Fatalf("payer = %d, want %d (unsequenced canceled op must not apply)", payer.GetBalanceCents(), start)
+	}
+	epochs, err := epochlog.ReadAll(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(epochs) != 0 {
+		t.Fatalf("logged %d epochs for canceled op, want 0", len(epochs))
+	}
+}
+
 func startShards(t *testing.T, shards, per int, bal int64) ([]string, []pb.LedgerClient, func()) {
 	t.Helper()
 	return startShardsWith(t, shards, per, bal, shard.Options{})
