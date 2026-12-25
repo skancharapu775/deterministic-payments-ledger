@@ -1,0 +1,88 @@
+{
+  "timestamp": "20261225T153822Z",
+  "label": "uniform-knee 2pc d500 18k",
+  "git": {
+    "commit": "328b44d3132483bd2e19c0ffb05da69712e250b4",
+    "dirty": true
+  },
+  "machine": {
+    "os": "darwin",
+    "arch": "arm64",
+    "cpu_model": "Apple M5",
+    "num_cpu": 10,
+    "go_version": "go1.27.3"
+  },
+  "config": {
+    "num_shards": 4,
+    "accounts_per_shard": 1000,
+    "starting_balance_cents": 10000000,
+    "rate_per_sec": 18000,
+    "duration_sec": 15,
+    "seed": 1,
+    "payer_mode": "uniform",
+    "zipf_s": 1.2,
+    "min_amount_cents": 1,
+    "max_amount_cents": 100,
+    "shard_addrs": [
+      "127.0.0.1:50051",
+      "127.0.0.1:50052",
+      "127.0.0.1:50053",
+      "127.0.0.1:50054"
+    ],
+    "mode": "2pc",
+    "cross_shard_pct": 50,
+    "epoch_ms": 5,
+    "inject_delay": "500µs",
+    "request_timeout": "2m0s",
+    "max_drain": "1m0s",
+    "dedupe_epochs": 4000,
+    "escrow": "off",
+    "rebalance_threshold": 0.25,
+    "rebalance_every_epochs": 40
+  },
+  "metrics": {
+    "status": "drained",
+    "in_flight": 0,
+    "throughput_ok_per_sec": 18007.8,
+    "drain_seconds": 0.003012834,
+    "p50_micros": 3117,
+    "p99_micros": 6255,
+    "p999_micros": 15999,
+    "ok_p50_micros": 3117,
+    "ok_p99_micros": 6255,
+    "ok_p999_micros": 15999,
+    "scheduled": 270117,
+    "completed": 270117,
+    "ok": 270117,
+    "rejections_by_reason": {},
+    "cpu_seconds": {
+      "shard0": 13.1,
+      "shard1": 13.12,
+      "shard2": 13.15,
+      "shard3": 13.15
+    }
+  },
+  "checker": {
+    "pass": true,
+    "invariants": [
+      {
+        "id": "I1",
+        "pass": true,
+        "detail": "all 4000 balances \u003e= 0"
+      },
+      {
+        "id": "I2",
+        "pass": true,
+        "detail": "total 40000000000 cents"
+      },
+      {
+        "id": "ACCOUNTS",
+        "pass": true,
+        "detail": "4000 accounts"
+      }
+    ],
+    "expected_total_cents": 40000000000,
+    "actual_total_cents": 40000000000,
+    "accounts": 4000
+  }
+}

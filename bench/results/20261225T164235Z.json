@@ -1,0 +1,90 @@
+{
+  "timestamp": "20261225T164235Z",
+  "label": "2pc-coord-sweep c2 zipf1.2 50pct d500 8k",
+  "git": {
+    "commit": "61d9050ac13b152c357c0abcff4c958be364109e",
+    "dirty": true
+  },
+  "machine": {
+    "os": "darwin",
+    "arch": "arm64",
+    "cpu_model": "Apple M5",
+    "num_cpu": 10,
+    "go_version": "go1.27.3"
+  },
+  "config": {
+    "num_shards": 4,
+    "accounts_per_shard": 1000,
+    "starting_balance_cents": 10000000,
+    "rate_per_sec": 8000,
+    "duration_sec": 15,
+    "seed": 1,
+    "payer_mode": "zipf",
+    "zipf_s": 1.2,
+    "min_amount_cents": 1,
+    "max_amount_cents": 100,
+    "shard_addrs": [
+      "127.0.0.1:50051",
+      "127.0.0.1:50052",
+      "127.0.0.1:50053",
+      "127.0.0.1:50054"
+    ],
+    "mode": "2pc",
+    "cross_shard_pct": 50,
+    "epoch_ms": 5,
+    "inject_delay": "500µs",
+    "request_timeout": "2m0s",
+    "max_drain": "1m0s",
+    "dedupe_epochs": 4000,
+    "escrow": "off",
+    "rebalance_threshold": 0.25,
+    "rebalance_every_epochs": 40
+  },
+  "metrics": {
+    "status": "drained",
+    "in_flight": 0,
+    "throughput_ok_per_sec": 7990.533333333334,
+    "drain_seconds": 1.4179265,
+    "p50_micros": 3075,
+    "p99_micros": 1129471,
+    "p999_micros": 1405951,
+    "ok_p50_micros": 3075,
+    "ok_p99_micros": 1129471,
+    "ok_p999_micros": 1405951,
+    "scheduled": 119858,
+    "completed": 119858,
+    "ok": 119858,
+    "rejections_by_reason": {},
+    "cpu_seconds": {
+      "coordinator0": 19.88,
+      "coordinator1": 19.76,
+      "shard0": 15,
+      "shard1": 5.47,
+      "shard2": 5.21,
+      "shard3": 5.12
+    }
+  },
+  "checker": {
+    "pass": true,
+    "invariants": [
+      {
+        "id": "I1",
+        "pass": true,
+        "detail": "all 4000 balances \u003e= 0"
+      },
+      {
+        "id": "I2",
+        "pass": true,
+        "detail": "total 40000000000 cents"
+      },
+      {
+        "id": "ACCOUNTS",
+        "pass": true,
+        "detail": "4000 accounts"
+      }
+    ],
+    "expected_total_cents": 40000000000,
+    "actual_total_cents": 40000000000,
+    "accounts": 4000
+  }
+}
