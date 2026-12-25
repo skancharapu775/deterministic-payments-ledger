@@ -67,8 +67,11 @@ func main() {
 			log.Fatal(err)
 		}
 	case "2pc":
-		var err error
-		runtime, err = shard.Start2PC(*shardID, *numShards, *accounts, *balance)
+		overrides, err := exec.ParseHotBalancesWith(*numShards, *accounts, *hotBalances, *hotPlacement, *seed)
+		if err != nil {
+			log.Fatal(err)
+		}
+		runtime, err = shard.Start2PCWith(*shardID, *numShards, *accounts, *balance, overrides)
 		if err != nil {
 			log.Fatal(err)
 		}

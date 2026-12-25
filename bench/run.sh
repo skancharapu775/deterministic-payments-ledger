@@ -74,7 +74,7 @@ build() {
 
 build
 
-if [[ "$MODE" == "sequencer" && "$HOT_ACCOUNTS" -gt 0 && -z "$HOT_BALANCES" ]]; then
+if [[ ( "$MODE" == "sequencer" || "$MODE" == "2pc" ) && "$HOT_ACCOUNTS" -gt 0 && -z "$HOT_BALANCES" ]]; then
   # headroom x expected debits: see loadgen.HotBalances.
   HOT_BALANCES="$("$ROOT/bin/hotbalances" \
     -hot-accounts "$HOT_ACCOUNTS" -num-shards "$SHARDS" -accounts-per-shard "$ACCOUNTS" \

@@ -132,11 +132,15 @@ bench_start_shards() {
     local -a mode_args=(-mode "$mode" -inject-delay "$delay")
     if [[ "$mode" == "sequencer" ]]; then
       mode_args+=(-shard-addrs "$BENCH_ADDRS_CSV" -dedupe-epochs "${DEDUPE_EPOCHS:-4000}")
-      # Hot balances are the same in every escrow mode, "off" included, so
-      # modes are compared on the same money.
+    fi
+    if [[ "$mode" == "sequencer" || "$mode" == "2pc" ]]; then
+      # Hot balances are the same in every escrow mode, "off" included, and
+      # in 2PC, so modes are compared on the same money.
       if [[ -n "${HOT_BALANCES:-}" ]]; then
         mode_args+=(-hot-balances "$HOT_BALANCES" -hot-placement "${HOT_PLACEMENT:-hashed}" -seed "${SEED:-1}")
       fi
+    fi
+    if [[ "$mode" == "sequencer" ]]; then
       # Only escrow "on" asks for rebalances; the shards ask, the sequencer
       # decides and logs.
       if [[ "${ESCROW:-off}" == "on" ]]; then

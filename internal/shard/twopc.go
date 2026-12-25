@@ -59,7 +59,14 @@ type twopcState struct {
 
 // Start2PC seeds the shard and runs the lock-aware executor.
 func Start2PC(shardID, numShards, accountsPerShard int, startingBalance int64) (*Runtime, error) {
-	st, err := exec.Seed(shardID, numShards, accountsPerShard, startingBalance)
+	return Start2PCWith(shardID, numShards, accountsPerShard, startingBalance, nil)
+}
+
+// Start2PCWith is Start2PC with per-account starting balances. Hot-account
+// sizing uses this so a Zipf payer does not drain a hot account to zero
+// during a 2PC run.
+func Start2PCWith(shardID, numShards, accountsPerShard int, startingBalance int64, overrides map[string]int64) (*Runtime, error) {
+	st, err := exec.SeedWith(shardID, numShards, accountsPerShard, startingBalance, overrides)
 	if err != nil {
 		return nil, err
 	}
