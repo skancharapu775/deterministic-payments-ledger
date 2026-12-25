@@ -204,3 +204,13 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - What I learned:
 - Status: resolved
 
+## BUG-020: 2PC commit waits for the log write on the shard executor
+- Date / milestone: 2026-12-25 / per-account-waiting
+- Symptom: A Commit that was waiting for its COMMITTED record to be written stopped the shard executor. Other accounts could not prepare, commit, or abort until that write returned.
+- How it was found: Phase C was paused to check whether `internal/shard/twopc.go` `run2PC` blocks while a PREPARED or COMMITTED record is pending. Prepare and the single-shard transfer already reply from `twopcState.finishDurable`. `twopcState.commit` called `durablelog.Writer.AppendNoSync` on the executor and replied only after that call returned.
+- Root cause: Group commit writes on its own goroutine, but `AppendNoSync` waits until the batch is in the file. If the writer is inside an fsync, or the file write itself stalls, the executor stays in `commit` and does not read `ops` or durability completions. The yes/no reply for every other transaction on that shard waits behind that one write.
+- Fix: `twopcState.commit` applies the balance change, keeps the lock, and starts the unforced COMMITTED write with `beginDurable`. `finishDurable` releases the lock and replies. A Commit retry that arrives while that write is pending waits for the same callback.
+- Invariant protected: none (shard liveness during a log write)
+- What I learned:
+- Status: resolved
+
