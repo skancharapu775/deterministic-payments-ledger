@@ -126,7 +126,14 @@ type Sequencer struct {
 
 	stop chan struct{}
 	wg   sync.WaitGroup
+
+	loopStarted bool
+	loopDone    chan struct{}
 }
+
+// closeDrainTimeout bounds how long Close waits for shards to acknowledge the
+// epochs already logged.
+const closeDrainTimeout = 10 * time.Second
 
 // Start dials every shard, opens one epoch stream per shard, and begins
 // closing epochs on the configured timer.
@@ -171,6 +178,7 @@ func Start(cfg Config) (*Sequencer, error) {
 
 		donorTurn: make(map[string]int),
 		stop:      make(chan struct{}),
+		loopDone:  make(chan struct{}),
 	}
 	for i, addr := range cfg.ShardAddrs {
 		opts := []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
@@ -208,16 +216,36 @@ func Start(cfg Config) (*Sequencer, error) {
 		s.closeEpoch(ops)
 	}
 	s.wg.Add(1)
+	s.loopStarted = true
 	go s.loop()
 	return s, nil
 }
 
 // Close stops epoching and closes shard connections.
+//
+// An epoch is written to the log before it is sent, so the log is only a
+// faithful record of what the shards applied if no epoch is cut off between
+// the two. Close therefore stops the loop first, so no new epoch starts and
+// the one in progress finishes, then waits until every shard has acknowledged
+// every epoch that was logged, and only then closes the streams and the log.
 func (s *Sequencer) Close() {
 	select {
 	case <-s.stop:
 	default:
 		close(s.stop)
+	}
+	if s.loopStarted {
+		<-s.loopDone
+		deadline := time.Now().Add(closeDrainTimeout)
+		for time.Now().Before(deadline) {
+			s.mu.Lock()
+			outstanding := len(s.waiting)
+			s.mu.Unlock()
+			if outstanding == 0 {
+				break
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
 	}
 	for _, c := range s.conns {
 		_ = c.Close()
@@ -289,6 +317,7 @@ func (s *Sequencer) await(ctx context.Context, op *pb.Payment) (outcome, error) 
 
 func (s *Sequencer) loop() {
 	defer s.wg.Done()
+	defer close(s.loopDone)
 	ticker := time.NewTicker(time.Duration(s.cfg.EpochMs) * time.Millisecond)
 	defer ticker.Stop()
 	var batch []pending

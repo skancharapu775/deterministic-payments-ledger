@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/skancharapu775/deterministic-payments-ledger/check"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/epochlog"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/escrow"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/exec"
@@ -338,5 +339,53 @@ func TestReadSumsSlicesAndSeesEarlierOperations(t *testing.T) {
 	defer cancel()
 	if _, err := seq.Read(ctx, &pb.BalanceRequest{Account: "nobody"}); status.Code(err) != codes.NotFound {
 		t.Fatalf("unknown account err = %v, want NotFound", err)
+	}
+}
+
+// Rebalancing keeps the sequencer closing epochs even when no client is
+// sending. Stopping it must not leave an epoch in the log that the shards were
+// never sent: a replay of the log would then disagree with the live state.
+func TestCloseNeverLeavesALoggedEpochUnsent(t *testing.T) {
+	const shards, per, start = 3, 8, int64(1000)
+	hot, _ := shardmap.Hottest(shards, per, 2)
+	groups, _ := shardmap.Accounts(shards, per)
+	for i := 0; i < 12; i++ {
+		seq, clients := startSeqWith(t, shards, per, start,
+			Config{Escrow: EscrowOn, HotAccounts: hot},
+			shard.Options{RebalanceThreshold: 0.99})
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		// Draw a slice below the threshold so shards keep asking for top-ups.
+		if _, err := seq.Submit(ctx, &pb.TransferRequest{IdempotencyKey: "a", From: hot[0], To: groups[1][1], AmountCents: 50}); err != nil {
+			t.Fatal(err)
+		}
+		cancel()
+		time.Sleep(time.Duration(3+i*3) * time.Millisecond)
+		seq.Close()
+
+		p := check.Params{NumShards: shards, AccountsPerShard: per, StartingBalance: start, DedupeEpochs: exec.DefaultDedupeEpochs}
+		deadline := time.Now().Add(3 * time.Second)
+		var rep check.Report
+		for time.Now().Before(deadline) {
+			epochs, err := epochlog.ReadAll(seq.cfg.LogPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dumps := make([]check.Dump, shards)
+			for s, c := range clients {
+				st, err := c.DumpState(context.Background(), &pb.Empty{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				dumps[s] = check.DumpFromProto(st)
+			}
+			rep = check.EvaluateSequencer(dumps, epochs, p)
+			if rep.Pass {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		if !rep.Pass {
+			t.Fatalf("iteration %d: after Close the log and the shards disagree: %+v", i, rep.Invariants)
+		}
 	}
 }

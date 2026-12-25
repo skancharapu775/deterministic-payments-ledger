@@ -143,3 +143,13 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Invariant protected: I2
 - What I learned:
 - Status: resolved
+
+## BUG-014: sequencer shutdown logs an epoch the shards never receive
+- Date / milestone: 2026-12-25 / escrow-idempotency
+- Symptom: A 5s smoke run of escrow "on" with `--drop-reply-pct 5` failed I3 although I1, I2 and I5 passed: hot-account slices on the live shards were about twice, or half, what a replay of the log gave (for example home slice 334 live against 167 replayed, shard 1 slice 283 live against 450 replayed, the pair summing to the same 617). The same configuration without dropped replies passed, and so did escrow "static" with dropped replies. The failure repeated on every retry of the checker, so it was not shards still catching up.
+- How it was found: The first end-to-end run of `bench/run.sh` with escrow on, before any E2 numbers were taken. `TestCloseNeverLeavesALoggedEpochUnsent` reproduces it on its first iteration.
+- Root cause: `Sequencer.Close` closed the shard connections and the epoch log without waiting for the epoch loop. Rebalancing keeps the sequencer closing epochs even when no client is sending, so at shutdown the loop could be between `log.Append` and `stream.Send`. That epoch was in the log, so the checker's replay applied it, but the shards never received it, so the live state lacked one rebalance. Money was still conserved because every shard missed the same epoch.
+- Fix: this commit (the hash is recorded in the next component commit). `Close` now stops the loop and waits for it to leave, so the epoch in progress finishes being logged and sent. It then waits, up to 10s, until every shard has acknowledged every epoch that was logged, and only then closes the streams and the log.
+- Invariant protected: I3
+- What I learned:
+- Status: resolved
