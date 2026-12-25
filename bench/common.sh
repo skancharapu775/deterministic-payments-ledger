@@ -15,6 +15,7 @@ bench_kill_stale() {
   local seq_port="${SEQUENCER_PORT:-50061}"
   local coord_port="${COORD_BASE_PORT:-50071}"
   local coords="${COORDINATORS:-2}"
+  local max_coords=$(( coords > 16 ? coords : 16 ))
   if [[ -n "${ROOT:-}" ]]; then
     pkill -f "${ROOT}/bin/shard" 2>/dev/null || true
     pkill -f "${ROOT}/bin/loadgen" 2>/dev/null || true
@@ -28,7 +29,7 @@ bench_kill_stale() {
   done
   if command -v lsof >/dev/null 2>&1; then
     lsof -ti :"$seq_port" 2>/dev/null | xargs kill -9 2>/dev/null || true
-    for ((port = coord_port; port < coord_port + coords; port++)); do
+    for ((port = coord_port; port < coord_port + max_coords; port++)); do
       lsof -ti :"$port" 2>/dev/null | xargs kill -9 2>/dev/null || true
     done
   fi
@@ -207,7 +208,7 @@ bench_cpu_seconds() {
   ps -o cputime= -p "$1" 2>/dev/null | awk 'NF { n = split($1, a, ":"); s = 0; for (i = 1; i <= n; i++) s = s * 60 + a[i]; printf "%.2f", s }'
 }
 
-# Prints "shard0=12.3,shard1=...,sequencer=..." for the running processes.
+# Prints "shard0=12.3,shard1=...,sequencer=..." (or coordinator0=...) for the running processes.
 # Call before bench_stop_extras.
 bench_cpu_csv() {
   local out="" i v
@@ -218,6 +219,11 @@ bench_cpu_csv() {
   if [[ "${MODE:-direct}" == "sequencer" && ${#BENCH_EXTRA_PIDS[@]} -gt 0 ]]; then
     v="$(bench_cpu_seconds "${BENCH_EXTRA_PIDS[0]}")"
     [[ -n "$v" ]] && out+="sequencer=${v},"
+  elif [[ "${MODE:-direct}" == "2pc" ]]; then
+    for ((i = 0; i < ${#BENCH_EXTRA_PIDS[@]}; i++)); do
+      v="$(bench_cpu_seconds "${BENCH_EXTRA_PIDS[$i]}")"
+      [[ -n "$v" ]] && out+="coordinator${i}=${v},"
+    done
   fi
   echo "${out%,}"
 }
