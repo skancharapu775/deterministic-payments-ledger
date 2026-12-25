@@ -61,6 +61,9 @@ type Config struct {
 	RebalanceEveryEpochs int
 	// NoFsync leaves epoch writes unsynced. The default is to fsync each epoch.
 	NoFsync bool
+	// GroupCommitMaxDelay waits this long to gather more epochs into one fsync.
+	// Zero means the fsync itself is the batching window.
+	GroupCommitMaxDelay time.Duration
 }
 
 // DefaultRebalanceEveryEpochs is 200 ms at 5 ms epochs.
@@ -166,7 +169,7 @@ func Start(cfg Config) (*Sequencer, error) {
 	if cfg.EscrowSlices <= 0 || cfg.EscrowSlices > cfg.NumShards {
 		cfg.EscrowSlices = cfg.NumShards
 	}
-	log, err := epochlog.CreateSync(cfg.LogPath, !cfg.NoFsync)
+	log, err := epochlog.CreateDelayed(cfg.LogPath, !cfg.NoFsync, cfg.GroupCommitMaxDelay)
 	if err != nil {
 		return nil, err
 	}

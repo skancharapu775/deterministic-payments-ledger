@@ -2,12 +2,16 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"flag"
 	"log"
 	"net"
+	"net/http"
+	_ "net/http/pprof"
 	"os"
 	"os/signal"
+	"runtime"
 	"strings"
 	"syscall"
 
@@ -26,6 +30,8 @@ func main() {
 	policy := flag.String("twopc-policy", coordinator.PolicyWaitSorted, "wait-sorted, no-wait, or wait-die")
 	decisionLog := flag.String("decision-log", "", "2PC decision log path")
 	fsyncFlag := flag.String("fsync", "on", "fsync each decision log write: on or off")
+	groupDelay := flag.Duration("group-commit-max-delay", 0, "extra wait to gather records into one fsync; 0 lets fsync be the batching window")
+	pprofAddr := flag.String("pprof", "", "if set, serve pprof and enable block profiling")
 	flag.Parse()
 	fsyncOn, err := parseFsync(*fsyncFlag)
 	if err != nil {
@@ -41,9 +47,25 @@ func main() {
 		log.Fatal(err)
 	}
 	defer co.Close()
-	if err := co.OpenDecisionLog(*decisionLog, fsyncOn); err != nil {
+	if err := co.OpenDecisionLogDelayed(*decisionLog, fsyncOn, *groupDelay); err != nil {
 		log.Fatal(err)
 	}
+	if *pprofAddr != "" {
+		runtime.SetBlockProfileRate(1)
+		go func() {
+			if err := http.ListenAndServe(*pprofAddr, nil); err != nil {
+				log.Printf("coordinator pprof: %v", err)
+			}
+		}()
+	}
+	defer func() {
+		if *decisionLog == "" {
+			return
+		}
+		attempts, restarts := co.RestartStats()
+		b, _ := json.Marshal(map[string]uint64{"attempts": attempts, "restarts": restarts})
+		_ = os.WriteFile(*decisionLog+".restarts.json", append(b, '\n'), 0o644)
+	}()
 
 	lis, err := net.Listen("tcp", *addr)
 	if err != nil {

@@ -46,16 +46,22 @@ type Coordinator struct {
 	policy    string
 	stampBase int64
 	decision  *durablelog.Writer
-	logMu     sync.Mutex
+	restarts  atomic.Uint64
+	attempts  atomic.Uint64
 }
 
 // OpenDecisionLog records each commit decision before commits are sent.
 // fsync true waits for the disk on every decision.
 func (c *Coordinator) OpenDecisionLog(path string, fsync bool) error {
+	return c.OpenDecisionLogDelayed(path, fsync, 0)
+}
+
+// OpenDecisionLogDelayed is OpenDecisionLog with a group-commit gathering delay.
+func (c *Coordinator) OpenDecisionLogDelayed(path string, fsync bool, maxDelay time.Duration) error {
 	if path == "" {
 		return nil
 	}
-	w, err := durablelog.Create(path, fsync)
+	w, err := durablelog.CreateDelayed(path, fsync, maxDelay)
 	if err != nil {
 		return err
 	}
@@ -149,6 +155,12 @@ func (c *Coordinator) Close() {
 	_ = c.decision.Close()
 }
 
+// RestartStats reports wait-die restarts. Attempts counts client transfers
+// that entered the wait-die retry loop.
+func (c *Coordinator) RestartStats() (attempts, restarts uint64) {
+	return c.attempts.Load(), c.restarts.Load()
+}
+
 // Transfer executes one payment.
 func (c *Coordinator) Transfer(ctx context.Context, req *pb.TransferRequest) (*pb.TransferResult, error) {
 	if req == nil {
@@ -167,11 +179,13 @@ func (c *Coordinator) Transfer(ctx context.Context, req *pb.TransferRequest) (*p
 	// prepare that is refused retries the whole transaction after a short backoff.
 	ts := c.nextTimestamp()
 	backoff := time.Millisecond
+	c.attempts.Add(1)
 	for {
 		res, retry, err := c.crossShard(ctx, req, fromShard, toShard, ts)
 		if err != nil || !retry {
 			return res, err
 		}
+		c.restarts.Add(1)
 		timer := time.NewTimer(backoff)
 		select {
 		case <-ctx.Done():
@@ -266,14 +280,12 @@ func (c *Coordinator) crossShard(ctx context.Context, req *pb.TransferRequest, f
 	// waiting: Abort cannot undo a debit that already committed, and a
 	// commit that might have applied cannot be treated as failed.
 	if c.decision != nil {
-		c.logMu.Lock()
 		err := c.decision.Append(map[string]any{
 			"kind": "commit",
 			"txn":  txn,
 			"from": req.GetFrom(),
 			"to":   req.GetTo(),
 		})
-		c.logMu.Unlock()
 		if err != nil {
 			return nil, false, err
 		}

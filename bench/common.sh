@@ -129,7 +129,10 @@ bench_start_shards() {
     if (( i == 0 )) && declare -p SHARD_0_EXTRA_ARGS &>/dev/null; then
       extra=("${SHARD_0_EXTRA_ARGS[@]}")
     fi
-    local -a mode_args=(-mode "$mode" -inject-delay "$delay" -fsync "${FSYNC:-on}")
+    if [[ -n "${SHARD_PPROF:-}" && "$i" == "0" ]]; then
+      extra+=(-pprof "$SHARD_PPROF")
+    fi
+    local -a mode_args=(-mode "$mode" -inject-delay "$delay" -fsync "${FSYNC:-on}" -group-commit-max-delay "${GROUP_COMMIT_MAX_DELAY:-0}")
     if [[ "$mode" == "2pc" ]]; then
       mode_args+=(-twopc-log "${log_dir}/shard-${i}.2pc.log" -twopc-escrow "${TWOPC_ESCROW:-off}")
     fi
@@ -203,6 +206,7 @@ bench_start_sequencer() {
     -rebalance-every-epochs "${REBALANCE_EVERY_EPOCHS:-40}" \
     -drop-reply-pct "${DROP_REPLY_PCT:-0}" \
     -fsync "${FSYNC:-on}" \
+    -group-commit-max-delay "${GROUP_COMMIT_MAX_DELAY:-0}" \
     >"${log_dir}/sequencer.log" 2>&1 &
   BENCH_EXTRA_PIDS+=("$!")
   if ! bench_wait_tcp "$addr"; then
@@ -248,6 +252,10 @@ bench_start_coordinators() {
     port=$((base + i))
     addr="127.0.0.1:${port}"
     BENCH_COORD_ADDRS+=("$addr")
+    local -a coord_extra=()
+    if [[ "$i" == "0" && -n "${COORD_PPROF:-}" ]]; then
+      coord_extra=(-pprof "$COORD_PPROF")
+    fi
     "$ROOT/bin/coordinator" \
       -addr "$addr" \
       -id "c${i}" \
@@ -257,6 +265,8 @@ bench_start_coordinators() {
       -twopc-policy "${TWOPC_POLICY:-wait-sorted}" \
       -decision-log "${log_dir}/coordinator-${i}.decision.log" \
       -fsync "${FSYNC:-on}" \
+      -group-commit-max-delay "${GROUP_COMMIT_MAX_DELAY:-0}" \
+      ${coord_extra[@]+"${coord_extra[@]}"} \
       >"${log_dir}/coordinator-${i}.log" 2>&1 &
     BENCH_EXTRA_PIDS+=("$!")
   done

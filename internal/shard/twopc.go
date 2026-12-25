@@ -2,6 +2,7 @@ package shard
 
 import (
 	"context"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -109,6 +110,11 @@ func Start2PCConfigured(shardID, numShards, accountsPerShard int, startingBalanc
 // is on, every account named in overrides uses reservations instead of an
 // exclusive lock. Accounts absent from overrides keep strict 2PL.
 func Start2PCEscrow(shardID, numShards, accountsPerShard int, startingBalance int64, overrides map[string]int64, logPath string, fsync, escrow bool) (*Runtime, error) {
+	return Start2PCEscrowDelayed(shardID, numShards, accountsPerShard, startingBalance, overrides, logPath, fsync, escrow, 0)
+}
+
+// Start2PCEscrowDelayed is Start2PCEscrow with a group-commit gathering delay.
+func Start2PCEscrowDelayed(shardID, numShards, accountsPerShard int, startingBalance int64, overrides map[string]int64, logPath string, fsync, escrow bool, groupDelay time.Duration) (*Runtime, error) {
 	st, err := exec.SeedWith(shardID, numShards, accountsPerShard, startingBalance, overrides)
 	if err != nil {
 		return nil, err
@@ -123,7 +129,7 @@ func Start2PCEscrow(shardID, numShards, accountsPerShard int, startingBalance in
 	}
 	var log *durablelog.Writer
 	if logPath != "" {
-		log, err = durablelog.Create(logPath, fsync)
+		log, err = durablelog.CreateDelayed(logPath, fsync, groupDelay)
 		if err != nil {
 			return nil, err
 		}

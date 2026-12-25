@@ -21,16 +21,23 @@ import (
 type Runtime struct {
 	Server *Server
 	stop   chan struct{}
+	done   chan struct{}
 	cmds   chan exec.Command
 	conns  []*grpc.ClientConn
 }
 
 // Close ends the executor loop and closes shard-to-shard connections.
+// It waits until the loop has closed its log, so durability stats are on disk
+// before the process exits.
 func (r *Runtime) Close() {
 	select {
 	case <-r.stop:
 	default:
 		close(r.stop)
+	}
+	if r.done != nil {
+		<-r.done
+		r.done = nil
 	}
 	for _, c := range r.conns {
 		_ = c.Close()
@@ -54,6 +61,7 @@ func StartSequencerWith(shardID, numShards, accountsPerShard int, startingBalanc
 	}
 	rt := &Runtime{
 		stop: make(chan struct{}),
+		done: make(chan struct{}),
 		cmds: make(chan exec.Command, 1024),
 	}
 	clients := make([]pb.LedgerClient, numShards)
@@ -123,7 +131,10 @@ func StartSequencerWith(shardID, numShards, accountsPerShard int, startingBalanc
 	}
 	rt.Server = srv
 
-	go srv.runEpochs(eng)
+	go func() {
+		defer close(rt.done)
+		srv.runEpochs(eng)
+	}()
 	return rt, nil
 }
 

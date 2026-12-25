@@ -11,6 +11,7 @@ import (
 	_ "net/http/pprof"
 	"os"
 	"os/signal"
+	goruntime "runtime"
 	"strings"
 	"syscall"
 
@@ -42,6 +43,7 @@ func main() {
 	twopcLog := flag.String("twopc-log", "", "2PC prepare log path")
 	fsyncFlag := flag.String("fsync", "on", "fsync each 2PC prepare log write: on or off")
 	twopcEscrow := flag.String("twopc-escrow", "off", "2PC hot-account escrow: off or on")
+	groupDelay := flag.Duration("group-commit-max-delay", 0, "extra wait to gather records into one fsync; 0 lets fsync be the batching window")
 	flag.Parse()
 	fsyncOn, err := parseFsync(*fsyncFlag)
 	if err != nil {
@@ -53,6 +55,7 @@ func main() {
 	}
 
 	if *pprofAddr != "" {
+		goruntime.SetBlockProfileRate(1)
 		host, _, err := net.SplitHostPort(*pprofAddr)
 		if err != nil {
 			log.Fatalf("pprof: invalid address %q: %v", *pprofAddr, err)
@@ -82,7 +85,7 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		runtime, err = shard.Start2PCEscrow(*shardID, *numShards, *accounts, *balance, overrides, *twopcLog, fsyncOn, escrowOn)
+		runtime, err = shard.Start2PCEscrowDelayed(*shardID, *numShards, *accounts, *balance, overrides, *twopcLog, fsyncOn, escrowOn, *groupDelay)
 		if err != nil {
 			log.Fatal(err)
 		}

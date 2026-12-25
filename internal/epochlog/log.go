@@ -1,5 +1,6 @@
 // Package epochlog appends sequencer epochs to a length-prefixed log.
-// The checker replays this file for I3. The log is not replicated yet.
+// The checker replays this file for I3. Writes go through groupcommit.
+// The log is not replicated yet.
 package epochlog
 
 import (
@@ -7,17 +8,21 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/groupcommit"
 	pb "github.com/skancharapu775/deterministic-payments-ledger/internal/proto"
 )
 
-// Writer appends epochs. Append must be called from one goroutine.
+// Writer appends epochs. One record is one epoch.
 type Writer struct {
-	f    *os.File
-	sync bool
+	log *groupcommit.Log
 }
+
+// Stats summarizes epoch-log durability cost.
+type Stats = groupcommit.Stats
 
 // Create truncates path and opens it for append. Each append is fsynced.
 func Create(path string) (*Writer, error) {
@@ -27,39 +32,46 @@ func Create(path string) (*Writer, error) {
 // CreateSync is Create with fsync optional. sync false still writes the
 // record; it does not wait for the disk.
 func CreateSync(path string, sync bool) (*Writer, error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	return CreateDelayed(path, sync, 0)
+}
+
+// CreateDelayed is CreateSync with a group-commit gathering delay.
+func CreateDelayed(path string, sync bool, maxDelay time.Duration) (*Writer, error) {
+	l, err := groupcommit.Create(path, groupcommit.Options{Sync: sync, MaxDelay: maxDelay})
 	if err != nil {
 		return nil, err
 	}
-	return &Writer{f: f, sync: sync}, nil
+	return &Writer{log: l}, nil
 }
 
-// Append writes one epoch and flushes it to the file.
+// Append writes one epoch and waits until it is durable.
 func (w *Writer) Append(ep *pb.Epoch) error {
 	b, err := proto.Marshal(ep)
 	if err != nil {
 		return err
 	}
-	var hdr [4]byte
-	binary.BigEndian.PutUint32(hdr[:], uint32(len(b)))
-	if _, err := w.f.Write(hdr[:]); err != nil {
-		return err
-	}
-	if _, err := w.f.Write(b); err != nil {
-		return err
-	}
-	if !w.sync {
-		return nil
-	}
-	return w.f.Sync()
+	rec := make([]byte, 4+len(b))
+	binary.BigEndian.PutUint32(rec[:4], uint32(len(b)))
+	copy(rec[4:], b)
+	return w.log.Append(rec)
 }
 
-// Close closes the log file.
+// Snapshot returns the durability counters collected so far.
+func (w *Writer) Snapshot() Stats {
+	if w == nil {
+		return Stats{}
+	}
+	return w.log.Snapshot()
+}
+
+// Close writes durability stats and closes the log file.
 func (w *Writer) Close() error {
-	if w == nil || w.f == nil {
+	if w == nil || w.log == nil {
 		return nil
 	}
-	return w.f.Close()
+	err := w.log.Close()
+	w.log = nil
+	return err
 }
 
 // ReadAll loads every epoch in order.
