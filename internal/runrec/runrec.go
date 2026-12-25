@@ -75,8 +75,10 @@ type LoadConfig struct {
 // scheduling window until all in-flight requests finished or timed out.
 // P50/P99/P999 are latencies of every response (ok, rejected, rpc_error).
 // OK percentiles cover successful transfers only.
-// Status is "drained", or "saturated: did not drain" when in-flight requests
-// outlasted the max-drain bound; InFlight counts those requests.
+// Status is "drained", "saturated: did not drain" when in-flight requests
+// outlasted the max-drain bound, or "aborted: exceeded time cap" when the
+// bench driver stopped the run at duration + max-drain + 120s. InFlight
+// counts requests still outstanding at a drain or abort cutoff.
 type Metrics struct {
 	Status             string           `json:"status,omitempty"`
 	InFlight           int64            `json:"in_flight"`

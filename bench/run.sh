@@ -52,7 +52,7 @@ REBALANCE_THRESHOLD="${REBALANCE_THRESHOLD:-0.25}"
 REBALANCE_EVERY_EPOCHS="${REBALANCE_EVERY_EPOCHS:-40}"
 HOT_BALANCES="${HOT_BALANCES:-}"
 
-RESULTS_DIR="$ROOT/bench/results"
+RESULTS_DIR="${RESULTS_DIR:-$ROOT/bench/results}"
 mkdir -p "$RESULTS_DIR"
 TS="$(date -u +%Y%m%dT%H%M%SZ)"
 RESULT_JSON="$RESULTS_DIR/${TS}.json"
@@ -143,14 +143,74 @@ case "$MODE" in
     ;;
 esac
 
-echo "Running loadgen mode=$MODE label=$LABEL rate=$RATE duration=$DURATION cross-shard-pct=$CROSS_SHARD_PCT inject-delay=$INJECT_DELAY"
-"$ROOT/bin/loadgen" "${LOADGEN_ARGS[@]}"
+# Hard wall-clock cap: scheduling window + drain bound + 120s for shutdown
+# and the checker. A run that hits it is recorded as aborted even if shards
+# are still applying a backlog.
+bench_seconds() {
+  local v="$1"
+  case "$v" in
+    *ms) echo $(( (${v%ms} + 999) / 1000 )) ;;
+    *s) echo "${v%s}" ;;
+    *m) echo $(( ${v%m} * 60 )) ;;
+    *) echo "$v" ;;
+  esac
+}
+RUN_CAP_SEC="${RUN_CAP_SEC:-$(( $(bench_seconds "$DURATION") + $(bench_seconds "$MAX_DRAIN") + 120 ))}"
+RUN_DEADLINE=$((SECONDS + RUN_CAP_SEC))
+ABORTED=0
+
+echo "Running loadgen mode=$MODE label=$LABEL rate=$RATE duration=$DURATION cross-shard-pct=$CROSS_SHARD_PCT inject-delay=$INJECT_DELAY cap=${RUN_CAP_SEC}s"
+"$ROOT/bin/loadgen" "${LOADGEN_ARGS[@]}" &
+LOADGEN_PID=$!
+BENCH_LOADGEN_PIDS+=("$LOADGEN_PID")
+while kill -0 "$LOADGEN_PID" 2>/dev/null; do
+  if (( SECONDS >= RUN_DEADLINE )); then
+    echo "bench: exceeded time cap ${RUN_CAP_SEC}s; stopping loadgen" >&2
+    kill -TERM "$LOADGEN_PID" 2>/dev/null || true
+    sleep 1
+    kill -KILL "$LOADGEN_PID" 2>/dev/null || true
+    ABORTED=1
+    break
+  fi
+  sleep 0.2
+done
+set +e
+wait "$LOADGEN_PID"
+LOADGEN_RC=$?
+set -e
+BENCH_LOADGEN_PIDS=()
+if (( ABORTED == 0 && LOADGEN_RC != 0 )); then
+  exit "$LOADGEN_RC"
+fi
 
 CPU_CSV="$(bench_cpu_csv)"
 
 # Stop everything except the shards before checking, so nothing is still
 # submitting or committing while the checker dumps state.
 bench_stop_extras
+
+if (( ABORTED )) || [[ ! -f "$RESULT_JSON" ]]; then
+  ABORTED=1
+  python3 - "$RESULT_JSON" "$TS" "$LABEL" "$MODE" "$RATE" "$DURATION" <<'PY'
+import json, os, sys
+path, ts, label, mode, rate, duration = sys.argv[1:7]
+status = "aborted: exceeded time cap"
+if os.path.exists(path):
+    with open(path) as f:
+        rec = json.load(f)
+    rec.setdefault("metrics", {})["status"] = status
+else:
+    rec = {
+        "timestamp": ts,
+        "label": label,
+        "config": {"mode": mode, "rate_per_sec": float(rate), "duration": duration},
+        "metrics": {"status": status},
+    }
+with open(path, "w") as f:
+    json.dump(rec, f, indent=2)
+    f.write("\n")
+PY
+fi
 
 CHECK_ARGS=(
   -addrs "$ADDRS_CSV"
@@ -171,6 +231,9 @@ fi
 # between shards, so retry the checker until the shards settle.
 CHECK_FAIL=1
 deadline=$((SECONDS + CHECK_SETTLE_SEC))
+if (( deadline > RUN_DEADLINE )); then
+  deadline=$RUN_DEADLINE
+fi
 while (( SECONDS <= deadline )); do
   if "$ROOT/bin/check" "${CHECK_ARGS[@]}"; then
     CHECK_FAIL=0
@@ -178,8 +241,24 @@ while (( SECONDS <= deadline )); do
   fi
   sleep 0.2
 done
-if [[ "$CHECK_FAIL" -ne 0 ]]; then
+if (( SECONDS >= RUN_DEADLINE )); then
+  ABORTED=1
+  echo "bench: exceeded time cap ${RUN_CAP_SEC}s during checker" >&2
+fi
+if [[ "$CHECK_FAIL" -ne 0 && "$ABORTED" -eq 0 ]]; then
   "$ROOT/bin/check" "${CHECK_ARGS[@]}" || true
+fi
+if (( ABORTED )) && [[ -f "$RESULT_JSON" ]]; then
+  python3 - "$RESULT_JSON" <<'PY'
+import json, sys
+path = sys.argv[1]
+with open(path) as f:
+    rec = json.load(f)
+rec.setdefault("metrics", {})["status"] = "aborted: exceeded time cap"
+with open(path, "w") as f:
+    json.dump(rec, f, indent=2)
+    f.write("\n")
+PY
 fi
 
 CPU_ARGS=()
@@ -197,6 +276,10 @@ else
 fi
 
 echo "result file: $RESULT_JSON"
+if (( ABORTED )); then
+  echo "aborted: exceeded time cap" >&2
+  exit 1
+fi
 if [[ "$CHECK_FAIL" -ne 0 ]]; then
   exit 1
 fi

@@ -183,3 +183,13 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Invariant protected: none (overload goodput and benchmark validity; preserves I3 and I5 once sequenced)
 - What I learned:
 - Status: resolved
+
+## BUG-018: hashed 45k and 50k runs lasted about 35 minutes despite --max-drain 60s
+- Date / milestone: 2026-12-25 / escrow-idempotency
+- Symptom: `escrow-ceiling-hashed seq off zipf1.2 d500 45k s1` (`bench/results/20261225T175825Z.json`) started at 17:58:25Z and wrote its result at 18:33:45Z, about 35 minutes later, while loadgen still recorded `drain_seconds` 60.00. The following 50k off run (`bench/results/20261225T183345Z.epochs.log`) was still inside loadgen after 16 minutes and was aborted with no result JSON. `--max-drain 60s` should have ended each loadgen within about 90s.
+- How it was found: The hashed Zipf 1.2 ceiling sweep stopped making progress. Epoch-log mtimes, `pmset -g log`, and an awake rerun of the same 45k point (`bench/results/20261225T192441Z.json`, wall 185s) separated host sleep from shard catch-up.
+- Root cause: The Mac entered clamshell sleep at 12:59:26 local, 61s after the 45k run started, and stayed asleep until 13:33:29. Loadgen, the sequencer, and the shards were frozen, so the drain timer did not advance in real time. The 50k run started at 13:33:45 and the machine slept again at 13:34:42. An awake rerun of 45k drained at the 60s bound and finished in 185s, including checker replay of the logged backlog. Shard catch-up after drain adds tens of seconds, not tens of minutes. The harness still had no wall-clock cap, so a frozen or wedged run could occupy the machine until something killed it.
+- Fix: `bench/run.sh` stops loadgen and the checker at `duration + max-drain + 120s` and records the run as `aborted: exceeded time cap` with whatever result JSON exists (fixed in the same commit as this entry).
+- Invariant protected: none (benchmark validity)
+- What I learned:
+- Status: resolved
