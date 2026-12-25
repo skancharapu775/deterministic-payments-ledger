@@ -209,3 +209,142 @@ func startSequencerShards(t *testing.T, shards, per int, bal int64) ([]string, [
 	}
 	return addrs, clients, stop
 }
+
+type gatedLedgerServer struct {
+	pb.LedgerServer
+	entered chan struct{}
+	release <-chan struct{}
+}
+
+func (g *gatedLedgerServer) ExchangeChecks(ctx context.Context, batch *pb.DecisionBatch) (*pb.Empty, error) {
+	select {
+	case g.entered <- struct{}{}:
+	default:
+	}
+	select {
+	case <-g.release:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return g.LedgerServer.ExchangeChecks(ctx, batch)
+}
+
+func TestOutboundPeersDoNotHeadOfLineBlockEachOther(t *testing.T) {
+	const (
+		shards = 3
+		per    = 4
+		start  = int64(1000)
+	)
+	listeners := make([]net.Listener, shards)
+	addrs := make([]string, shards)
+	for i := 0; i < shards; i++ {
+		lis, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		listeners[i] = lis
+		addrs[i] = lis.Addr().String()
+	}
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var runtimes []*Runtime
+	var servers []*grpc.Server
+	for i := 0; i < shards; i++ {
+		rt, err := StartSequencer(i, shards, per, start, addrs, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runtimes = append(runtimes, rt)
+		gs := grpc.NewServer()
+		var srv pb.LedgerServer = rt.Server
+		if i == 1 {
+			srv = &gatedLedgerServer{LedgerServer: rt.Server, entered: entered, release: release}
+		}
+		pb.RegisterLedgerServer(gs, srv)
+		servers = append(servers, gs)
+		go func(gs *grpc.Server, lis net.Listener) { _ = gs.Serve(lis) }(gs, listeners[i])
+	}
+	var conns []*grpc.ClientConn
+	clients := make([]pb.LedgerClient, shards)
+	for i, addr := range addrs {
+		conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		conns = append(conns, conn)
+		clients[i] = pb.NewLedgerClient(conn)
+	}
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+		for _, c := range conns {
+			_ = c.Close()
+		}
+		for _, gs := range servers {
+			gs.GracefulStop()
+		}
+		for _, rt := range runtimes {
+			rt.Close()
+		}
+	}()
+
+	groups, err := shardmap.Accounts(shards, per)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	streams := make([]pb.Ledger_EpochStreamClient, shards)
+	for i, c := range clients {
+		st, err := c.EpochStream(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		streams[i] = st
+	}
+	// Shard 0 flushes dest=1 then dest=2 at epoch end. Shard 1's ExchangeChecks
+	// blocks until release is closed; Shard 2 must still receive its decision
+	// and finish applying Epoch 1 without waiting behind Shard 1.
+	epoch := &pb.Epoch{
+		Number: 1,
+		Payments: []*pb.Payment{
+			{IdempotencyKey: "to-1", From: groups[0][0], To: groups[1][0], AmountCents: 10},
+			{IdempotencyKey: "to-2", From: groups[0][1], To: groups[2][0], AmountCents: 20},
+		},
+	}
+	for _, st := range streams {
+		if err := st.Send(epoch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("shard 1 never received ExchangeChecks")
+	}
+
+	shard2Done := make(chan error, 1)
+	go func() {
+		_, err := streams[2].Recv()
+		shard2Done <- err
+	}()
+	select {
+	case err := <-shard2Done:
+		if err != nil {
+			t.Fatalf("shard 2 epoch result: %v", err)
+		}
+	case <-time.After(300 * time.Millisecond):
+		t.Fatal("shard 2 blocked behind slow ExchangeChecks RPC to shard 1")
+	}
+
+	close(release)
+	if _, err := streams[0].Recv(); err != nil {
+		t.Fatalf("shard 0 epoch result: %v", err)
+	}
+	if _, err := streams[1].Recv(); err != nil {
+		t.Fatalf("shard 1 epoch result: %v", err)
+	}
+}

@@ -163,3 +163,13 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Invariant protected: none (liveness and log growth)
 - What I learned:
 - Status: resolved
+
+## BUG-016: single outbound worker serializes cross-shard decision RPCs across peers
+- Date / milestone: 2026-12-25 / escrow-idempotency
+- Symptom: With retries off and `--inject-delay 500us` at 50% cross-shard, uniform payers saturate just above 6,000/s (`8k/s` drains in 3.94s with p50 1.88s; `bench/results/20261225T152054Z.json`), `static-periodic` at 6k uniform builds a standing backlog of p50 647ms (`bench/results/20261225T050204Z.json`), and `Zipf 1.1` with escrow `off` and `static-periodic` at 20k/s builds a standing backlog of p50 500–575ms across seeds (`bench/results/20261225T045120Z.json`, `20261225T045228Z.json`).
+- How it was found: Uniform capacity-knee sweep and outbound-queue instrumentation of `StartSequencerWith` (`internal/shard/sequencer_server.go`) while investigating the uniform 20k collapse; `TestOutboundPeersDoNotHeadOfLineBlockEachOther` reproduces peer head-of-line blocking directly.
+- Root cause: `StartSequencerWith` created one shared `outbound` channel and one worker goroutine for all `numShards - 1` peers, calling `client.ExchangeChecks` synchronously. Whenever `Engine.flushDecisions` flushed batches to multiple peers (all 3 peers on a uniform epoch, Shard 0's 3 spread RPCs per hot account in `evenOutOps`, or Shard 0's ~7 flushes/epoch under Zipf), independent peer links queued behind each other's 500us injected network delays (`420us` mean queue wait per RPC at uniform 8k; `1,046us` on Shard 0 at Zipf 1.2 20k).
+- Fix: `internal/shard/sequencer_server.go` (`StartSequencerWith`, fixed in the same commit as this entry) gives each peer shard its own buffered `outbound` channel and sender goroutine, preserving per-destination FIFO order while letting `ExchangeChecks` RPCs to distinct peers run concurrently. Uniform 8k d500 drops from p50 1.88s (3.94s drain) to p50 11.5ms (0.01s drain), raising the uniform ceiling by ~50% to ~9.1k/s, and eliminates both the 6k `static-periodic` backlog (647ms to ~10ms) and the 20k `Zipf 1.1` `off`/`static-periodic` standing backlogs (~500–575ms to ~9ms). Above ~9.1k/s, uniform remains bounded by genuine multi-directional `decisionBox.wait` chains across in-order epoch execution.
+- Invariant protected: none (throughput and latency)
+- What I learned:
+- Status: resolved

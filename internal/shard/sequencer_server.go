@@ -71,14 +71,47 @@ func StartSequencerWith(shardID, numShards, accountsPerShard int, startingBalanc
 		rt.conns = append(rt.conns, conn)
 		clients[i] = pb.NewLedgerClient(conn)
 	}
-	type outboundBatch struct {
-		dest      int
-		decisions []Decision
+	outbound := make([]chan []Decision, numShards)
+	for i := 0; i < numShards; i++ {
+		if i == shardID {
+			continue
+		}
+		ch := make(chan []Decision, 4096)
+		outbound[i] = ch
+		client := clients[i]
+		go func(ch <-chan []Decision, client pb.LedgerClient) {
+			for {
+				select {
+				case <-rt.stop:
+					return
+				case decisions := <-ch:
+					if client == nil {
+						continue
+					}
+					msg := &pb.DecisionBatch{Decisions: make([]*pb.Decision, 0, len(decisions))}
+					for _, d := range decisions {
+						msg.Decisions = append(msg.Decisions, &pb.Decision{
+							Epoch:       d.Epoch,
+							Index:       d.Index,
+							Ok:          d.OK,
+							Duplicate:   d.Duplicate,
+							Reason:      d.Reason,
+							From:        d.From,
+							To:          d.To,
+							AmountCents: d.Amount,
+						})
+					}
+					_, _ = client.ExchangeChecks(context.Background(), msg)
+				}
+			}
+		}(ch, client)
 	}
-	outbound := make(chan outboundBatch, 4096)
 	eng.SendBatch = func(dest int, decisions []Decision) {
+		if dest < 0 || dest >= len(outbound) || outbound[dest] == nil {
+			return
+		}
 		cp := append([]Decision(nil), decisions...)
-		outbound <- outboundBatch{dest: dest, decisions: cp}
+		outbound[dest] <- cp
 	}
 	srv := &Server{
 		mode:    "sequencer",
@@ -89,34 +122,6 @@ func StartSequencerWith(shardID, numShards, accountsPerShard int, startingBalanc
 		stop:    rt.stop,
 	}
 	rt.Server = srv
-
-	go func() {
-		for {
-			select {
-			case <-rt.stop:
-				return
-			case batch := <-outbound:
-				client := clients[batch.dest]
-				if client == nil {
-					continue
-				}
-				msg := &pb.DecisionBatch{Decisions: make([]*pb.Decision, 0, len(batch.decisions))}
-				for _, d := range batch.decisions {
-					msg.Decisions = append(msg.Decisions, &pb.Decision{
-						Epoch:       d.Epoch,
-						Index:       d.Index,
-						Ok:          d.OK,
-						Duplicate:   d.Duplicate,
-						Reason:      d.Reason,
-						From:        d.From,
-						To:          d.To,
-						AmountCents: d.Amount,
-					})
-				}
-				_, _ = client.ExchangeChecks(context.Background(), msg)
-			}
-		}
-	}()
 
 	go srv.runEpochs(eng)
 	return rt, nil
