@@ -4,7 +4,13 @@
 //	I2: total cents across shards equals numShards * accountsPerShard * startingBalance.
 //	ACCOUNTS: the dumped account count equals numShards * accountsPerShard,
 //	and no account ID appears on two shards.
-//	I3 (sequencer mode): replaying the epoch log matches the dumped balances.
+//	I3 (sequencer mode): replaying the epoch log reproduces the dumped
+//	balances, escrow slices and idempotency tables.
+//	I5 (sequencer mode): an idempotency key applies once within the dedupe
+//	window; a retry inside it is answered as a duplicate and changes nothing.
+//
+// Escrow slices count toward I1 and I2: a hot account's money is the sum of
+// its slices, wherever they sit.
 package check
 
 import (
@@ -29,6 +35,8 @@ type Report struct {
 	ActualTotalCents   int64       `json:"actual_total_cents"`
 	Accounts           int         `json:"accounts"`
 	Negatives          []string    `json:"negatives,omitempty"`
+	// Escrow is set by EvaluateSequencer.
+	Escrow *EscrowStats `json:"escrow,omitempty"`
 }
 
 type negative struct {
@@ -40,6 +48,15 @@ type negative struct {
 // states[i] is shard i's account -> cents map. Account identity is not
 // re-checked here; conservation and non-negativity are.
 func Evaluate(states []map[string]int64, numShards, accountsPerShard int, startingBalance int64) Report {
+	expected, ok := expectedTotal(numShards, accountsPerShard, startingBalance)
+	return evaluate(states, nil, numShards, accountsPerShard, startingBalance, expected, ok)
+}
+
+// evaluate is Evaluate with the expected total supplied and with each shard's
+// escrow slices counted alongside its balances. A slice is part of an account
+// that also has an entry in states, so slices add to the total and the sign
+// check but not to the account count.
+func evaluate(states, slices []map[string]int64, numShards, accountsPerShard int, startingBalance int64, expected int64, expectedOK bool) Report {
 	var actual int64
 	var accounts int
 	var negatives []negative
@@ -59,6 +76,14 @@ func Evaluate(states []map[string]int64, numShards, accountsPerShard int, starti
 			}
 		}
 	}
+	for shard, sl := range slices {
+		for id, bal := range sl {
+			actual += bal
+			if bal < 0 {
+				negatives = append(negatives, negative{id: fmt.Sprintf("%s@%d", id, shard), bal: bal})
+			}
+		}
+	}
 	sort.Strings(duplicates)
 	sort.Slice(negatives, func(i, j int) bool {
 		if negatives[i].id != negatives[j].id {
@@ -67,11 +92,9 @@ func Evaluate(states []map[string]int64, numShards, accountsPerShard int, starti
 		return negatives[i].bal < negatives[j].bal
 	})
 
-	expected, expectedOK := expectedTotal(numShards, accountsPerShard, startingBalance)
-
 	i1 := Invariant{ID: "I1", Pass: len(negatives) == 0}
 	if i1.Pass {
-		i1.Detail = fmt.Sprintf("all %d balances >= 0", accounts)
+		i1.Detail = fmt.Sprintf("all %d balances >= 0", accounts+countSlices(slices))
 	} else {
 		i1.Detail = formatNegatives(negatives)
 	}
@@ -116,6 +139,14 @@ func Evaluate(states []map[string]int64, numShards, accountsPerShard int, starti
 		rep.Negatives = append(rep.Negatives, fmt.Sprintf("%s=%d", negatives[i].id, negatives[i].bal))
 	}
 	return rep
+}
+
+func countSlices(slices []map[string]int64) int {
+	n := 0
+	for _, sl := range slices {
+		n += len(sl)
+	}
+	return n
 }
 
 func expectedTotal(numShards, accountsPerShard int, starting int64) (int64, bool) {

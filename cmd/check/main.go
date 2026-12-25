@@ -17,6 +17,7 @@ import (
 
 	"github.com/skancharapu775/deterministic-payments-ledger/check"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/epochlog"
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/exec"
 	pb "github.com/skancharapu775/deterministic-payments-ledger/internal/proto"
 )
 
@@ -28,7 +29,9 @@ func main() {
 	timeout := flag.Duration("timeout", 10*time.Second, "per-shard DumpState timeout")
 	jsonOut := flag.String("json-out", "", "write check.Report JSON to this file")
 	mode := flag.String("mode", "direct", "direct, sequencer, or 2pc")
-	epochLog := flag.String("epoch-log", "", "sequencer epoch log for I3 replay")
+	epochLog := flag.String("epoch-log", "", "sequencer epoch log for I3 and I5 replay")
+	dedupeEpochs := flag.Int64("dedupe-epochs", exec.DefaultDedupeEpochs, "sequencer mode: the shards' idempotency-key window in epochs")
+	hotBalances := flag.String("hot-balances", "", "comma-separated starting balances for the hottest accounts, as given to the shards")
 	flag.Parse()
 
 	addrs := splitAddrs(*addrsFlag)
@@ -42,9 +45,21 @@ func main() {
 		log.Fatalf("check: --num-shards=%d but %d addresses were given", *numShards, len(addrs))
 	}
 
-	states, err := dumpAll(addrs, *timeout)
-	var rep check.Report
+	overrides, err := exec.ParseHotBalances(*numShards, *accounts, *hotBalances)
 	if err != nil {
+		log.Fatalf("check: %v", err)
+	}
+	params := check.Params{
+		NumShards:        *numShards,
+		AccountsPerShard: *accounts,
+		StartingBalance:  *balance,
+		Overrides:        overrides,
+		DedupeEpochs:     *dedupeEpochs,
+	}
+	dumps, err := dumpAll(addrs, *timeout)
+	var rep check.Report
+	switch {
+	case err != nil:
 		rep = check.Report{
 			Pass: false,
 			Invariants: []check.Invariant{
@@ -52,11 +67,10 @@ func main() {
 				{ID: "I2", Pass: false, Detail: err.Error()},
 			},
 		}
-	} else {
-		rep = check.Evaluate(states, *numShards, *accounts, *balance)
-		if *mode == "sequencer" {
-			rep = withI3(rep, states, *epochLog, *numShards, *accounts, *balance)
-		}
+	case *mode == "sequencer":
+		rep = withLog(dumps, *epochLog, params)
+	default:
+		rep = check.EvaluateDumps(dumps, params)
 	}
 	printReport(rep)
 	if *jsonOut != "" {
@@ -89,12 +103,12 @@ func splitAddrs(s string) []string {
 	return out
 }
 
-func dumpAll(addrs []string, timeout time.Duration) ([]map[string]int64, error) {
-	states := make([]map[string]int64, len(addrs))
+func dumpAll(addrs []string, timeout time.Duration) ([]check.Dump, error) {
+	dumps := make([]check.Dump, len(addrs))
 	for i, addr := range addrs {
 		conn, err := grpc.NewClient(addr,
 			grpc.WithTransportCredentials(insecure.NewCredentials()),
-			grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(32<<20)),
+			grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(256<<20)),
 		)
 		if err != nil {
 			return nil, fmt.Errorf("shard %d (%s): %w", i, addr, err)
@@ -107,35 +121,28 @@ func dumpAll(addrs []string, timeout time.Duration) ([]map[string]int64, error) 
 		if err != nil {
 			return nil, fmt.Errorf("shard %d (%s): %w", i, addr, err)
 		}
-		if resp.GetBalances() == nil {
-			states[i] = map[string]int64{}
-		} else {
-			states[i] = resp.GetBalances()
-		}
+		dumps[i] = check.DumpFromProto(resp)
 	}
-	return states, nil
+	return dumps, nil
 }
 
-func withI3(rep check.Report, states []map[string]int64, logPath string, numShards, accounts int, balance int64) check.Report {
-	var inv check.Invariant
-	if logPath == "" {
-		inv = check.Invariant{ID: "I3", Detail: "sequencer mode requires --epoch-log"}
-	} else {
-		epochs, err := epochlog.ReadAll(logPath)
-		if err != nil {
-			inv = check.Invariant{ID: "I3", Detail: err.Error()}
-		} else {
-			replayed, err := check.Replay(epochs, numShards, accounts, balance)
-			if err != nil {
-				inv = check.Invariant{ID: "I3", Detail: err.Error()}
-			} else {
-				inv = check.CompareI3(replayed, check.MergeDumps(states))
-			}
-		}
+// withLog runs the invariants that need the epoch log. Without a readable log
+// the sequencer-only invariants fail rather than being skipped.
+func withLog(dumps []check.Dump, logPath string, p check.Params) check.Report {
+	fail := func(detail string) check.Report {
+		rep := check.EvaluateDumps(dumps, p)
+		rep.Invariants = append(rep.Invariants, check.Invariant{ID: "I3", Detail: detail})
+		rep.Pass = false
+		return rep
 	}
-	rep.Invariants = append(rep.Invariants, inv)
-	rep.Pass = rep.Pass && inv.Pass
-	return rep
+	if logPath == "" {
+		return fail("sequencer mode requires --epoch-log")
+	}
+	epochs, err := epochlog.ReadAll(logPath)
+	if err != nil {
+		return fail(err.Error())
+	}
+	return check.EvaluateSequencer(dumps, epochs, p)
 }
 
 func printReport(rep check.Report) {
@@ -145,6 +152,10 @@ func printReport(rep check.Report) {
 			status = "FAIL"
 		}
 		fmt.Printf("%s %s: %s\n", inv.ID, status, inv.Detail)
+	}
+	if e := rep.Escrow; e != nil {
+		fmt.Printf("ESCROW: promotes=%d rebalances=%d reads=%d transfers=%d applied=%d duplicates=%d rejected=%d slice_insufficient=%d false_rejections=%d (%.4f%%)\n",
+			e.Promotes, e.Rebalances, e.Reads, e.Transfers, e.Applied, e.Duplicates, e.Rejected, e.SliceInsufficient, e.FalseRejections, e.FalseRejectionRate*100)
 	}
 	if rep.Pass {
 		fmt.Println("OVERALL PASS")

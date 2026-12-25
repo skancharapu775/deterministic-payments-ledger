@@ -2,102 +2,112 @@ package sequencer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand/v2"
-	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/skancharapu775/deterministic-payments-ledger/check"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/epochlog"
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/exec"
 	pb "github.com/skancharapu775/deterministic-payments-ledger/internal/proto"
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/shard"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/shardmap"
 )
 
-func TestRandomCrossShardWorkloadKeepsInvariants(t *testing.T) {
+// A random workload through the real sequencer and shards must satisfy every
+// invariant, with escrow off and with each escrow mode, while a fifth of the
+// replies are dropped and the client retries the same key until it hears back.
+func TestRandomWorkloadKeepsInvariants(t *testing.T) {
+	for _, mode := range []string{EscrowOff, EscrowStatic, EscrowStaticPeriodic, EscrowOn} {
+		t.Run(mode, func(t *testing.T) { randomWorkload(t, mode) })
+	}
+}
+
+func randomWorkload(t *testing.T, mode string) {
 	const (
 		shards = 3
 		per    = 12
 		start  = int64(200)
-		n      = 300
+		n      = 100
 	)
-	addrs, clients, stop := startShards(t, shards, per, start)
-	defer stop()
-
-	logPath := filepath.Join(t.TempDir(), "epochs.log")
-	seq, err := Start(Config{
-		ShardAddrs: addrs,
-		NumShards:  shards,
-		EpochMs:    2,
-		EpochMax:   16,
-		LogPath:    logPath,
-	})
+	hot, err := shardmap.Hottest(shards, per, 3)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer seq.Close()
+	cfg := Config{Escrow: mode, HotAccounts: hot, DropReplyPct: 20, DropSeed: 5, RebalanceEveryEpochs: 7}
+	seq, clients := startSeqWith(t, shards, per, start, cfg, shard.Options{RebalanceThreshold: 0.5})
+	logPath := seq.cfg.LogPath
 
 	groups, err := shardmap.Accounts(shards, per)
 	if err != nil {
 		t.Fatal(err)
 	}
-	flat := append(append([]string{}, groups[0]...), groups[1]...)
-	flat = append(flat, groups[2]...)
+	var flat []string
+	for _, g := range groups {
+		flat = append(flat, g...)
+	}
 	rng := rand.New(rand.NewPCG(7, 11))
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-
-	for i := 0; i < n; i++ {
-		from := flat[rng.IntN(len(flat))]
-		to := flat[rng.IntN(len(flat))]
-		if from == to {
-			to = flat[(rng.IntN(len(flat)-1)+1)%len(flat)]
-			if to == from {
-				continue
-			}
+	pick := func() string {
+		if rng.IntN(2) == 0 {
+			return hot[rng.IntN(len(hot))]
 		}
-		amount := int64(1 + rng.IntN(15))
-		_, err := seq.Submit(ctx, &pb.TransferRequest{
+		return flat[rng.IntN(len(flat))]
+	}
+	for i := 0; i < n; i++ {
+		from, to := pick(), pick()
+		if from == to {
+			continue
+		}
+		req := &pb.TransferRequest{
 			IdempotencyKey: fmt.Sprintf("p-%d", i),
 			From:           from,
 			To:             to,
-			AmountCents:    amount,
-		})
+			AmountCents:    int64(1 + rng.IntN(40)),
+		}
+		for attempt := 0; ; attempt++ {
+			ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+			_, err := seq.Submit(ctx, req)
+			cancel()
+			if err == nil {
+				break
+			}
+			if !errors.Is(err, context.DeadlineExceeded) || attempt > 50 {
+				t.Fatalf("payment %d: %v", i, err)
+			}
+		}
+	}
+
+	// Payee credits and rebalances can still be in flight after the last
+	// reply. Dump until the cluster matches the replay of the log, or fail.
+	p := check.Params{NumShards: shards, AccountsPerShard: per, StartingBalance: start, DedupeEpochs: exec.DefaultDedupeEpochs}
+	deadline := time.Now().Add(5 * time.Second)
+	var last check.Report
+	for time.Now().Before(deadline) {
+		epochs, err := epochlog.ReadAll(logPath)
 		if err != nil {
 			t.Fatal(err)
 		}
-	}
-
-	epochs, err := epochlog.ReadAll(logPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	replayed, err := check.Replay(epochs, shards, per, start)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Payee credits can still be in flight after Submit returns, because the
-	// payer shard reports before the payee applies the decision. Dump until
-	// the cluster matches the replay, or fail.
-	deadline := time.Now().Add(5 * time.Second)
-	var last check.Report
-	var lastI3 check.Invariant
-	for time.Now().Before(deadline) {
-		states := make([]map[string]int64, shards)
+		dumps := make([]check.Dump, shards)
 		for i, c := range clients {
-			dump, err := c.DumpState(ctx, &pb.Empty{})
+			st, err := c.DumpState(context.Background(), &pb.Empty{})
 			if err != nil {
 				t.Fatal(err)
 			}
-			states[i] = dump.GetBalances()
+			dumps[i] = check.DumpFromProto(st)
 		}
-		last = check.Evaluate(states, shards, per, start)
-		lastI3 = check.CompareI3(replayed, check.MergeDumps(states))
-		if last.Pass && lastI3.Pass {
+		last = check.EvaluateSequencer(dumps, epochs, p)
+		if last.Pass {
+			if mode != EscrowOff && (last.Escrow == nil || last.Escrow.Promotes != len(hot)) {
+				t.Fatalf("escrow stats = %+v", last.Escrow)
+			}
+			if last.Escrow.Duplicates == 0 {
+				t.Fatal("20% of replies were dropped but no retry was deduplicated")
+			}
 			return
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	t.Fatalf("invariants did not settle: report=%+v I3=%+v", last, lastI3)
+	t.Fatalf("invariants did not settle: %+v", last.Invariants)
 }
