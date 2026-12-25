@@ -1,0 +1,93 @@
+{
+  "timestamp": "20261225T195008Z",
+  "label": "knee-hashed 2pc zipf1.2 d500 4k s1",
+  "git": {
+    "commit": "b6878791f70e2fb040d5b555e11ca2505b0c21ac",
+    "dirty": true
+  },
+  "machine": {
+    "os": "darwin",
+    "arch": "arm64",
+    "cpu_model": "Apple M5",
+    "num_cpu": 10,
+    "go_version": "go1.27.3"
+  },
+  "config": {
+    "num_shards": 4,
+    "accounts_per_shard": 1000,
+    "starting_balance_cents": 10000000,
+    "rate_per_sec": 4000,
+    "duration_sec": 15,
+    "seed": 1,
+    "payer_mode": "zipf",
+    "zipf_s": 1.2,
+    "hot_placement": "hashed",
+    "min_amount_cents": 1,
+    "max_amount_cents": 100,
+    "shard_addrs": [
+      "127.0.0.1:50051",
+      "127.0.0.1:50052",
+      "127.0.0.1:50053",
+      "127.0.0.1:50054"
+    ],
+    "mode": "2pc",
+    "cross_shard_pct": 50,
+    "epoch_ms": 5,
+    "inject_delay": "500µs",
+    "request_timeout": "2m0s",
+    "max_drain": "1m0s",
+    "dedupe_epochs": 4000,
+    "escrow": "off",
+    "hot_accounts": 10,
+    "rebalance_threshold": 0.25,
+    "rebalance_every_epochs": 40,
+    "hot_balances": "acct-000872=783658,acct-001877=341107,acct-002090=209692,acct-000592=148476,acct-000309=113596,acct-002459=91274,acct-003889=75860,acct-003463=64628,acct-001645=56110,acct-000333=49446"
+  },
+  "metrics": {
+    "status": "drained",
+    "in_flight": 0,
+    "throughput_ok_per_sec": 4004.6,
+    "drain_seconds": 0.001586917,
+    "p50_micros": 2885,
+    "p99_micros": 4867,
+    "p999_micros": 6795,
+    "ok_p50_micros": 2885,
+    "ok_p99_micros": 4867,
+    "ok_p999_micros": 6795,
+    "scheduled": 60069,
+    "completed": 60069,
+    "ok": 60069,
+    "rejections_by_reason": {},
+    "cpu_seconds": {
+      "coordinator0": 9.8,
+      "coordinator1": 9.71,
+      "shard0": 4.21,
+      "shard1": 3.62,
+      "shard2": 3.99,
+      "shard3": 3.15
+    }
+  },
+  "checker": {
+    "pass": true,
+    "invariants": [
+      {
+        "id": "I1",
+        "pass": true,
+        "detail": "all 4000 balances \u003e= 0"
+      },
+      {
+        "id": "I2",
+        "pass": true,
+        "detail": "total 39901933847 cents"
+      },
+      {
+        "id": "ACCOUNTS",
+        "pass": true,
+        "detail": "4000 accounts"
+      }
+    ],
+    "expected_total_cents": 39901933847,
+    "actual_total_cents": 39901933847,
+    "accounts": 4000
+  }
+}
