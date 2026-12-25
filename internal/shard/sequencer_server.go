@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log"
 	"time"
 
 	"google.golang.org/grpc"
@@ -147,6 +148,11 @@ func (s *Server) runEpochs(eng *Engine) {
 		case ep := <-s.epochs:
 			for _, ready := range gate.push(ep) {
 				results := eng.ApplyEpoch(ready)
+				if eng.WaitStats {
+					st := eng.LastWaitStats()
+					log.Printf("shard %d epoch %d wait-stats waits=%d blocked_ns=%d pending_accounts=%d direction_flips=%d",
+						eng.ShardID, ready.Number, st.BlockingWaits, st.BlockedNanos, st.PendingAccounts, st.DirectionFlips)
+				}
 				batch := &pb.EpochResult{Epoch: ready.Number}
 				for _, rq := range eng.RebalanceRequests() {
 					batch.RebalanceRequests = append(batch.RebalanceRequests, &pb.RebalanceRequest{

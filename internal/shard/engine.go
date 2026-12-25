@@ -3,6 +3,7 @@ package shard
 import (
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/escrow"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/exec"
@@ -180,6 +181,10 @@ type Engine struct {
 	// that account.
 	WaitMode string
 	held     map[string][]heldOp
+	waitDir  int
+	// WaitStats turns on per-epoch wait counters. Off by default.
+	WaitStats bool
+	lastWait  WaitStats
 	// SendBatch delivers every buffered decision for one destination shard.
 	// It must not perform the RPC itself; the executor does no network I/O.
 	SendBatch func(toShard int, decisions []Decision)
@@ -198,6 +203,8 @@ type Options struct {
 	RebalanceCooldownEpochs int64
 	// WaitMode is "shard" or "account". Empty means "shard".
 	WaitMode string
+	// WaitStats records per-epoch wait counters when true.
+	WaitStats bool
 }
 
 // DefaultRebalanceCooldown is 50ms at 5ms epochs.
@@ -243,6 +250,7 @@ func NewEngineWith(shardID, numShards, accountsPerShard int, startingBalance int
 		decisions:          newDecisionBox(),
 		pending:            make(map[int][]Decision),
 		WaitMode:           waitMode,
+		WaitStats:          opts.WaitStats,
 		held:               make(map[string][]heldOp),
 	}, nil
 }
@@ -268,6 +276,37 @@ type heldOp struct {
 	epoch int64
 	index int32
 	pay   Payment
+}
+
+// WaitStats counts waits inside one epoch.
+type WaitStats struct {
+	BlockingWaits   int   `json:"blocking_waits"`
+	BlockedNanos    int64 `json:"blocked_nanos"`
+	PendingAccounts int   `json:"pending_accounts"`
+	DirectionFlips  int   `json:"direction_flips"`
+}
+
+// LastWaitStats returns the counters from the epoch ApplyEpoch just finished.
+func (e *Engine) LastWaitStats() WaitStats {
+	return e.lastWait
+}
+
+func (e *Engine) noteDir(dir int) {
+	if !e.WaitStats {
+		return
+	}
+	if e.waitDir != 0 && e.waitDir != dir {
+		e.lastWait.DirectionFlips++
+	}
+	e.waitDir = dir
+}
+
+func (e *Engine) noteWait(start time.Time) {
+	if !e.WaitStats {
+		return
+	}
+	e.lastWait.BlockingWaits++
+	e.lastWait.BlockedNanos += time.Since(start).Nanoseconds()
 }
 
 // bufferDecision queues a decision for one destination shard.
@@ -317,6 +356,8 @@ func (e *Engine) DeliverDecision(d Decision) {
 func (e *Engine) ApplyEpoch(ep Epoch) []PayResult {
 	e.State.Applied.Expire(ep.Number, e.DedupeEpochs)
 	e.lastEpoch = ep.Number
+	e.lastWait = WaitStats{}
+	e.waitDir = 0
 	var out []PayResult
 	for i, p := range ep.Payments {
 		idx := int32(i)
@@ -353,7 +394,10 @@ func (e *Engine) resolve(account string) {
 	}
 	e.flushDecisions()
 	for _, op := range queue {
-		e.applyHeld(op, e.decisions.wait(op.epoch, op.index))
+		start := time.Now()
+		d := e.decisions.wait(op.epoch, op.index)
+		e.noteWait(start)
+		e.applyHeld(op, d)
 	}
 	delete(e.held, account)
 }
@@ -376,9 +420,16 @@ func (e *Engine) resolveAll() {
 			watches = append(watches, watch{op: op, ch: e.decisions.watch(op.epoch, op.index)})
 		}
 	}
+	if e.WaitStats {
+		e.lastWait.PendingAccounts = len(e.held)
+	}
 	got := make(map[decisionKey]Decision, len(watches))
+	start := time.Now()
 	for _, w := range watches {
 		got[decisionKey{epoch: w.op.epoch, index: w.op.index}] = <-w.ch
+	}
+	if len(watches) > 0 {
+		e.noteWait(start)
 	}
 	for account, queue := range e.held {
 		for _, op := range queue {
@@ -442,16 +493,21 @@ func (e *Engine) applyTransfer(epoch int64, idx int32, p Payment) (PayResult, bo
 		e.State.Applied.Record(p.Key, res.OK, res.Reason, epoch)
 		d.OK, d.Reason = res.OK, res.Reason
 		e.bufferDecision(r.Credit, d)
+		e.noteDir(1)
 		return PayResult{Index: idx, OK: res.OK, Reason: res.Reason}, true
 	case r.Credit == e.ShardID:
 		if e.accountWaits() {
 			// The decision may still be in flight. Record the credit and
 			// keep going; a later reader or debit of this account waits.
 			e.hold(p.To, heldOp{kind: heldCredit, epoch: epoch, index: idx, pay: p})
+			e.noteDir(2)
 			return PayResult{}, false
 		}
 		e.flushDecisions()
+		start := time.Now()
 		d := e.decisions.wait(epoch, idx)
+		e.noteWait(start)
+		e.noteDir(2)
 		if d.OK && !d.Duplicate {
 			// Credit the epoch amount. The decision only says whether
 			// the debit succeeded.
@@ -495,7 +551,9 @@ func (e *Engine) applyPromote(epoch int64, idx int32, p Payment) {
 			return
 		}
 		e.flushDecisions()
+		start := time.Now()
 		d := e.decisions.wait(epoch, idx)
+		e.noteWait(start)
 		exec.InstallSlice(e.State, p.Account, d.Amount)
 		e.sliceInit[p.Account] = d.Amount
 	}
@@ -531,7 +589,9 @@ func (e *Engine) applyRebalance(epoch int64, idx int32, p Payment) {
 			return
 		}
 		e.flushDecisions()
+		start := time.Now()
 		d := e.decisions.wait(epoch, idx)
+		e.noteWait(start)
 		_ = exec.RebalanceGive(e.State, p.Account, d.Amount)
 	}
 }
