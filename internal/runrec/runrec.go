@@ -71,6 +71,8 @@ type LoadConfig struct {
 	TwoPCPolicy          string  `json:"twopc_policy,omitempty"`
 	Fsync                string  `json:"fsync,omitempty"`
 	TwoPCEscrow          string  `json:"twopc_escrow,omitempty"`
+	WaitMode             string  `json:"wait_mode,omitempty"`
+	Protocol             string  `json:"protocol,omitempty"`
 }
 
 // Metrics are load-test outcomes.

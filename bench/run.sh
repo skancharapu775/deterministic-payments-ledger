@@ -125,6 +125,7 @@ LOADGEN_ARGS=(
   -twopc-policy "$TWOPC_POLICY"
   -fsync "$FSYNC"
   -twopc-escrow "$TWOPC_ESCROW"
+  -wait-mode "${WAIT_MODE:-shard}"
   -max-drain "$MAX_DRAIN"
   -retry-window "$RETRY_WINDOW"
   -attempt-timeout "$ATTEMPT_TIMEOUT"
