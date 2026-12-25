@@ -41,8 +41,13 @@ func main() {
 	seed := flag.Uint64("seed", 1, "RNG seed used when --hot-placement=hashed")
 	twopcLog := flag.String("twopc-log", "", "2PC prepare log path")
 	fsyncFlag := flag.String("fsync", "on", "fsync each 2PC prepare log write: on or off")
+	twopcEscrow := flag.String("twopc-escrow", "off", "2PC hot-account escrow: off or on")
 	flag.Parse()
 	fsyncOn, err := parseFsync(*fsyncFlag)
+	if err != nil {
+		log.Fatal(err)
+	}
+	escrowOn, err := parseEscrow(*twopcEscrow)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -77,7 +82,7 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		runtime, err = shard.Start2PCConfigured(*shardID, *numShards, *accounts, *balance, overrides, *twopcLog, fsyncOn)
+		runtime, err = shard.Start2PCEscrow(*shardID, *numShards, *accounts, *balance, overrides, *twopcLog, fsyncOn, escrowOn)
 		if err != nil {
 			log.Fatal(err)
 		}
@@ -117,6 +122,17 @@ func main() {
 		*shardID, *numShards, lis.Addr(), *accounts, *balance)
 	if err := gs.Serve(lis); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 		log.Fatal(err)
+	}
+}
+
+func parseEscrow(v string) (bool, error) {
+	switch v {
+	case "off", "":
+		return false, nil
+	case "on":
+		return true, nil
+	default:
+		return false, errors.New("shard: --twopc-escrow must be on or off")
 	}
 }
 

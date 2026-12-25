@@ -131,7 +131,7 @@ bench_start_shards() {
     fi
     local -a mode_args=(-mode "$mode" -inject-delay "$delay" -fsync "${FSYNC:-on}")
     if [[ "$mode" == "2pc" ]]; then
-      mode_args+=(-twopc-log "${log_dir}/shard-${i}.2pc.log")
+      mode_args+=(-twopc-log "${log_dir}/shard-${i}.2pc.log" -twopc-escrow "${TWOPC_ESCROW:-off}")
     fi
     if [[ "$mode" == "sequencer" ]]; then
       mode_args+=(-shard-addrs "$BENCH_ADDRS_CSV" -dedupe-epochs "${DEDUPE_EPOCHS:-4000}")

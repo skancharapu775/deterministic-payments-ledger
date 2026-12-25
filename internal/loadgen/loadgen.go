@@ -51,9 +51,9 @@ type Config struct {
 	// ranks 0..AccountsPerShard-1 on shard 0.
 	HotPlacement   string
 	MinAmountCents int64
-	MaxAmountCents   int64
-	Mode             string
-	CrossShardPct    int
+	MaxAmountCents int64
+	Mode           string
+	CrossShardPct  int
 	// Targets are sequencer or coordinator addresses. Direct mode ignores them
 	// and sends each transfer to the payer's shard.
 	Targets        []string
@@ -73,6 +73,7 @@ type Config struct {
 	TwoPCPrepare string
 	TwoPCPolicy  string
 	Fsync        string
+	TwoPCEscrow  string
 }
 
 // Stats summarizes a completed run.

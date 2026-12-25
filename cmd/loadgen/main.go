@@ -53,6 +53,7 @@ func main() {
 	twopcPrepare := flag.String("twopc-prepare", "", "2PC prepare mode recorded in the result")
 	twopcPolicy := flag.String("twopc-policy", "", "2PC lock policy recorded in the result")
 	fsyncFlag := flag.String("fsync", "on", "fsync setting recorded in the result")
+	twopcEscrow := flag.String("twopc-escrow", "", "2PC escrow setting recorded in the result")
 	flag.Parse()
 
 	addrs := splitAddrs(*addrsFlag)
@@ -123,6 +124,7 @@ func main() {
 		TwoPCPrepare:     *twopcPrepare,
 		TwoPCPolicy:      *twopcPolicy,
 		Fsync:            *fsyncFlag,
+		TwoPCEscrow:      *twopcEscrow,
 	}
 	st, err := loadgen.Run(context.Background(), cfg)
 	if err != nil {
@@ -182,6 +184,7 @@ func main() {
 				TwoPCPrepare:         cfg.TwoPCPrepare,
 				TwoPCPolicy:          cfg.TwoPCPolicy,
 				Fsync:                cfg.Fsync,
+				TwoPCEscrow:          cfg.TwoPCEscrow,
 			},
 			Metrics: runrec.Metrics{
 				Status:             status,

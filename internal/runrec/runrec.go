@@ -70,6 +70,7 @@ type LoadConfig struct {
 	TwoPCPrepare         string  `json:"twopc_prepare,omitempty"`
 	TwoPCPolicy          string  `json:"twopc_policy,omitempty"`
 	Fsync                string  `json:"fsync,omitempty"`
+	TwoPCEscrow          string  `json:"twopc_escrow,omitempty"`
 }
 
 // Metrics are load-test outcomes.
@@ -241,7 +242,7 @@ var indexHeader = []string{
 	"status", "in_flight",
 	"escrow", "hot_accounts", "retries", "duplicates", "unknown",
 	"false_rejection_rate", "rebalances_per_sec", "hot_placement",
-	"twopc_prepare", "twopc_policy", "fsync",
+	"twopc_prepare", "twopc_policy", "fsync", "twopc_escrow",
 }
 
 func appendIndex(dir string, r Result) error {
@@ -354,6 +355,7 @@ func indexRow(r Result) []string {
 		r.Config.TwoPCPrepare,
 		r.Config.TwoPCPolicy,
 		r.Config.Fsync,
+		r.Config.TwoPCEscrow,
 	}
 }
 

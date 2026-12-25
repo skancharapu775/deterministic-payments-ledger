@@ -57,6 +57,9 @@ type prepared struct {
 	account string
 	debit   bool
 	amount  int64
+	// escrow means this prepare used a hot-account reservation or an
+	// unlocked hot credit, and did not take the exclusive lock.
+	escrow bool
 }
 
 type twopcState struct {
@@ -70,6 +73,11 @@ type twopcState struct {
 	// stamp is the wait-die timestamp of the txn that holds a prepared lock.
 	stamp map[string]int64
 	log   *durablelog.Writer
+	// escrow turns hot accounts into reservation accounts. Non-hot accounts
+	// keep strict 2PL. reserved is the sum of outstanding debit reservations.
+	escrow   bool
+	hot      map[string]struct{}
+	reserved map[string]int64
 }
 
 // Start2PC seeds the shard and runs the lock-aware executor.
@@ -94,9 +102,24 @@ func Start2PCWithLog(shardID, numShards, accountsPerShard int, startingBalance i
 // and runs the lock-aware executor. An empty log path disables the prepare log.
 // fsync true makes each prepare record durable before the shard votes yes.
 func Start2PCConfigured(shardID, numShards, accountsPerShard int, startingBalance int64, overrides map[string]int64, logPath string, fsync bool) (*Runtime, error) {
+	return Start2PCEscrow(shardID, numShards, accountsPerShard, startingBalance, overrides, logPath, fsync, false)
+}
+
+// Start2PCEscrow is Start2PCConfigured with hot-account escrow. When escrow
+// is on, every account named in overrides uses reservations instead of an
+// exclusive lock. Accounts absent from overrides keep strict 2PL.
+func Start2PCEscrow(shardID, numShards, accountsPerShard int, startingBalance int64, overrides map[string]int64, logPath string, fsync, escrow bool) (*Runtime, error) {
 	st, err := exec.SeedWith(shardID, numShards, accountsPerShard, startingBalance, overrides)
 	if err != nil {
 		return nil, err
+	}
+	hot := map[string]struct{}{}
+	if escrow {
+		for account := range overrides {
+			if _, ok := st.Balances[account]; ok {
+				hot[account] = struct{}{}
+			}
+		}
 	}
 	var log *durablelog.Writer
 	if logPath != "" {
@@ -117,11 +140,11 @@ func Start2PCConfigured(shardID, numShards, accountsPerShard int, startingBalanc
 		stop:    rt.stop,
 	}
 	rt.Server = srv
-	go run2PC(rt.stop, st, ops, rt.cmds, log)
+	go run2PC(rt.stop, st, ops, rt.cmds, log, escrow, hot)
 	return rt, nil
 }
 
-func run2PC(stop <-chan struct{}, state *exec.State, ops <-chan twopcOp, reads <-chan exec.Command, log *durablelog.Writer) {
+func run2PC(stop <-chan struct{}, state *exec.State, ops <-chan twopcOp, reads <-chan exec.Command, log *durablelog.Writer, escrow bool, hot map[string]struct{}) {
 	ex := &twopcState{
 		state:     state,
 		locks:     exec.NewLocks(),
@@ -130,6 +153,9 @@ func run2PC(stop <-chan struct{}, state *exec.State, ops <-chan twopcOp, reads <
 		aborted:   make(map[string]struct{}),
 		stamp:     make(map[string]int64),
 		log:       log,
+		escrow:    escrow,
+		hot:       hot,
+		reserved:  make(map[string]int64),
 	}
 	for {
 		select {
@@ -160,6 +186,13 @@ func (ex *twopcState) handle(op twopcOp) {
 			ex.reply(op, ex.apply(op))
 			return
 		}
+	}
+	if ex.escrowOp(op) {
+		// Hot-account escrow does not take the exclusive lock. A debit
+		// reserve or a credit proceeds even while other transactions hold
+		// reservations on the same account.
+		ex.reply(op, ex.apply(op))
+		return
 	}
 	accounts := opAccounts(op)
 	if account, held := ex.locks.FirstHeld(accounts); held {
@@ -206,6 +239,30 @@ func (ex *twopcState) reply(op twopcOp, res exec.Result) {
 	}
 }
 
+// escrowOp reports whether this operation touches only hot accounts that
+// escrow handles without the exclusive lock. A same-shard transfer uses
+// escrow when its payer is hot; the payee credit does not lock either.
+func (ex *twopcState) escrowOp(op twopcOp) bool {
+	if !ex.escrow {
+		return false
+	}
+	switch op.kind {
+	case twopcPrepare, twopcCommit, twopcAbort:
+		_, ok := ex.hot[op.account]
+		return ok
+	case twopcTransfer:
+		_, fromHot := ex.hot[op.from]
+		_, toHot := ex.hot[op.to]
+		return fromHot || toHot
+	default:
+		return false
+	}
+}
+
+func (ex *twopcState) available(account string) int64 {
+	return ex.state.Balances[account] - ex.reserved[account]
+}
+
 func opAccounts(op twopcOp) []string {
 	switch op.kind {
 	case twopcTransfer:
@@ -229,6 +286,13 @@ func (ex *twopcState) apply(op twopcOp) exec.Result {
 	case twopcAbort:
 		return ex.abort(op)
 	case twopcTransfer:
+		// A same-shard debit of a hot account must not spend money that
+		// outstanding reservations already cover.
+		if ex.escrow {
+			if _, hot := ex.hot[op.from]; hot && ex.available(op.from) < op.amount {
+				return exec.Result{OK: false, Reason: exec.ReasonInsufficientFunds}
+			}
+		}
 		return exec.Apply(ex.state, exec.Command{
 			Kind:        exec.KindTransfer,
 			From:        op.from,
@@ -252,11 +316,23 @@ func (ex *twopcState) prepare(op twopcOp) exec.Result {
 		if op.amount <= 0 {
 			return exec.Result{OK: false, Reason: exec.ReasonInvalidAmount}
 		}
-		if ex.state.Balances[op.account] < op.amount {
+	}
+	_, hot := ex.hot[op.account]
+	useEscrow := ex.escrow && hot
+	if op.debit {
+		funds := ex.state.Balances[op.account]
+		if useEscrow {
+			funds = ex.available(op.account)
+		}
+		if funds < op.amount {
 			return exec.Result{OK: false, Reason: exec.ReasonInsufficientFunds}
 		}
 	}
-	if !ex.locks.Acquire(op.account, op.txn) {
+	if useEscrow {
+		if op.debit {
+			ex.reserved[op.account] += op.amount
+		}
+	} else if !ex.locks.Acquire(op.account, op.txn) {
 		return exec.Result{OK: false, Reason: "locked"}
 	}
 	if ex.log != nil {
@@ -268,11 +344,15 @@ func (ex *twopcState) prepare(op twopcOp) exec.Result {
 			"amount":  op.amount,
 		})
 		if err != nil {
-			ex.release(op.account, op.txn)
+			if useEscrow && op.debit {
+				ex.reserved[op.account] -= op.amount
+			} else if !useEscrow {
+				ex.release(op.account, op.txn)
+			}
 			return exec.Result{OK: false, Reason: "log_error"}
 		}
 	}
-	ex.preps[op.txn] = prepared{account: op.account, debit: op.debit, amount: op.amount}
+	ex.preps[op.txn] = prepared{account: op.account, debit: op.debit, amount: op.amount, escrow: useEscrow}
 	ex.stamp[op.txn] = op.timestamp
 	// A waiter that parked while this account was free to wait for the
 	// previous holder must be reconsidered now. Otherwise a younger
@@ -314,10 +394,15 @@ func (ex *twopcState) commit(op twopcOp) exec.Result {
 	} else {
 		res = exec.Credit(ex.state, prep.account, prep.amount)
 	}
+	if prep.escrow && prep.debit {
+		ex.reserved[prep.account] -= prep.amount
+	}
 	delete(ex.preps, op.txn)
 	delete(ex.stamp, op.txn)
 	ex.committed[op.txn] = struct{}{}
-	ex.release(prep.account, op.txn)
+	if !prep.escrow {
+		ex.release(prep.account, op.txn)
+	}
 	return res
 }
 
@@ -329,9 +414,14 @@ func (ex *twopcState) abort(op twopcOp) exec.Result {
 		}
 		return exec.Result{OK: true}
 	}
+	if prep.escrow && prep.debit {
+		ex.reserved[prep.account] -= prep.amount
+	}
 	delete(ex.preps, op.txn)
 	delete(ex.stamp, op.txn)
-	ex.release(prep.account, op.txn)
+	if !prep.escrow {
+		ex.release(prep.account, op.txn)
+	}
 	return exec.Result{OK: true}
 }
 
