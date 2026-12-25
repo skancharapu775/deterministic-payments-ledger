@@ -42,6 +42,12 @@ func main() {
 	attemptTimeout := flag.Duration("attempt-timeout", 2*time.Second, "sequencer mode: per-attempt deadline when retrying")
 	dedupeEpochs := flag.Int64("dedupe-epochs", exec.DefaultDedupeEpochs, "the shards' dedupe window, checked against retry-window and recorded")
 	dropReplyPct := flag.Float64("drop-reply-pct", 0, "the sequencer's reply drop rate, recorded in the result config")
+	escrowMode := flag.String("escrow", "", "the escrow mode the sequencer runs, recorded in the result config")
+	hotAccounts := flag.Int("hot-accounts", 0, "the number of hot accounts, recorded in the result config")
+	escrowSlices := flag.Int("escrow-slices", 0, "slices per hot account, recorded")
+	rebalanceThreshold := flag.Float64("rebalance-threshold", 0, "the shards' rebalance threshold, recorded")
+	rebalanceEvery := flag.Int("rebalance-every-epochs", 0, "the static-periodic period, recorded")
+	hotBalances := flag.String("hot-balances", "", "the hot accounts' starting balances, recorded")
 	flag.Parse()
 
 	addrs := splitAddrs(*addrsFlag)
@@ -149,6 +155,13 @@ func main() {
 				AttemptTimeout:   attemptRecord,
 				DropReplyPct:     *dropReplyPct,
 				DedupeEpochs:     *dedupeEpochs,
+
+				Escrow:               *escrowMode,
+				HotAccounts:          *hotAccounts,
+				EscrowSlices:         *escrowSlices,
+				RebalanceThreshold:   *rebalanceThreshold,
+				RebalanceEveryEpochs: *rebalanceEvery,
+				HotBalances:          *hotBalances,
 			},
 			Metrics: runrec.Metrics{
 				Status:             status,

@@ -57,6 +57,15 @@ type LoadConfig struct {
 	AttemptTimeout string  `json:"attempt_timeout,omitempty"`
 	DedupeEpochs   int64   `json:"dedupe_epochs,omitempty"`
 	DropReplyPct   float64 `json:"drop_reply_pct,omitempty"`
+	// Escrow settings. They configure the sequencer and shards; the load
+	// generator records them. HotBalances is the sized starting balances of the
+	// hot accounts, identical in every escrow mode of a comparison.
+	Escrow               string  `json:"escrow,omitempty"`
+	HotAccounts          int     `json:"hot_accounts,omitempty"`
+	EscrowSlices         int     `json:"escrow_slices,omitempty"`
+	RebalanceThreshold   float64 `json:"rebalance_threshold,omitempty"`
+	RebalanceEveryEpochs int     `json:"rebalance_every_epochs,omitempty"`
+	HotBalances          string  `json:"hot_balances,omitempty"`
 }
 
 // Metrics are load-test outcomes.
@@ -88,6 +97,9 @@ type Metrics struct {
 	Retries            int64 `json:"retries,omitempty"`
 	DuplicatesDetected int64 `json:"duplicates_detected,omitempty"`
 	UnknownOutcomes    int64 `json:"unknown_outcomes,omitempty"`
+	// CPUSeconds is each process's total CPU time over the run, by name
+	// (shard0.., sequencer). It includes startup and the checker's dumps.
+	CPUSeconds map[string]float64 `json:"cpu_seconds,omitempty"`
 }
 
 // Result is stored as bench/results/<timestamp>.json.
@@ -175,6 +187,24 @@ func WriteJSON(dir, timestamp string, r Result) (string, error) {
 	return path, nil
 }
 
+// AttachCPU records per-process CPU seconds in an existing result file.
+func AttachCPU(resultPath string, cpu map[string]float64) error {
+	b, err := os.ReadFile(resultPath)
+	if err != nil {
+		return err
+	}
+	var r Result
+	if err := json.Unmarshal(b, &r); err != nil {
+		return err
+	}
+	r.Metrics.CPUSeconds = cpu
+	b, err = json.MarshalIndent(r, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(resultPath, append(b, '\n'), 0o644)
+}
+
 // AttachChecker merges a checker report into an existing result file and
 // appends one line to index.csv.
 func AttachChecker(resultPath string, rep check.Report) error {
@@ -203,6 +233,8 @@ var indexHeader = []string{
 	"throughput", "drain_seconds", "p50_micros", "p99_micros", "p999_micros", "checker",
 	"mode", "cross_shard_pct", "epoch_ms", "inject_delay",
 	"status", "in_flight",
+	"escrow", "hot_accounts", "retries", "duplicates", "unknown",
+	"false_rejection_rate", "rebalances_per_sec",
 }
 
 func appendIndex(dir string, r Result) error {
@@ -304,5 +336,35 @@ func indexRow(r Result) []string {
 		r.Config.InjectDelay,
 		r.Metrics.Status,
 		fmt.Sprintf("%d", r.Metrics.InFlight),
+		escrowMode(r),
+		fmt.Sprintf("%d", r.Config.HotAccounts),
+		fmt.Sprintf("%d", r.Metrics.Retries),
+		fmt.Sprintf("%d", r.Metrics.DuplicatesDetected),
+		fmt.Sprintf("%d", r.Metrics.UnknownOutcomes),
+		falseRejectionRate(r),
+		rebalancesPerSec(r),
 	}
+}
+
+func escrowMode(r Result) string {
+	if r.Config.Escrow == "" {
+		return "off"
+	}
+	return r.Config.Escrow
+}
+
+// falseRejectionRate and rebalancesPerSec come from the checker's replay of
+// the epoch log; they are empty for runs the checker could not replay.
+func falseRejectionRate(r Result) string {
+	if r.Checker == nil || r.Checker.Escrow == nil {
+		return ""
+	}
+	return fmt.Sprintf("%.6f", r.Checker.Escrow.FalseRejectionRate)
+}
+
+func rebalancesPerSec(r Result) string {
+	if r.Checker == nil || r.Checker.Escrow == nil || r.Config.DurationSec <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("%.2f", float64(r.Checker.Escrow.Rebalances)/r.Config.DurationSec)
 }

@@ -130,7 +130,17 @@ bench_start_shards() {
     fi
     local -a mode_args=(-mode "$mode" -inject-delay "$delay")
     if [[ "$mode" == "sequencer" ]]; then
-      mode_args+=(-shard-addrs "$BENCH_ADDRS_CSV")
+      mode_args+=(-shard-addrs "$BENCH_ADDRS_CSV" -dedupe-epochs "${DEDUPE_EPOCHS:-4000}")
+      # Hot balances are the same in every escrow mode, "off" included, so
+      # modes are compared on the same money.
+      if [[ -n "${HOT_BALANCES:-}" ]]; then
+        mode_args+=(-hot-balances "$HOT_BALANCES")
+      fi
+      # Only escrow "on" asks for rebalances; the shards ask, the sequencer
+      # decides and logs.
+      if [[ "${ESCROW:-off}" == "on" ]]; then
+        mode_args+=(-rebalance-threshold "${REBALANCE_THRESHOLD:-0.25}")
+      fi
     fi
     if [[ ${#extra[@]} -gt 0 ]]; then
       "$ROOT/bin/shard" \
@@ -176,6 +186,12 @@ bench_start_sequencer() {
     -epoch-max "${EPOCH_MAX:-4096}" \
     -log "$log_path" \
     -inject-delay "${INJECT_DELAY:-0}" \
+    -escrow "${ESCROW:-off}" \
+    -hot-accounts "${HOT_ACCOUNTS:-0}" \
+    -accounts-per-shard "${ACCOUNTS_PER_SHARD:-1000}" \
+    -escrow-slices "${ESCROW_SLICES:-0}" \
+    -rebalance-every-epochs "${REBALANCE_EVERY_EPOCHS:-40}" \
+    -drop-reply-pct "${DROP_REPLY_PCT:-0}" \
     >"${log_dir}/sequencer.log" 2>&1 &
   BENCH_EXTRA_PIDS+=("$!")
   if ! bench_wait_tcp "$addr"; then
@@ -184,6 +200,26 @@ bench_start_sequencer() {
     exit 1
   fi
   BENCH_SEQUENCER_ADDR="$addr"
+}
+
+# Prints a process's total CPU time in seconds. ps reports [[d-]hh:]mm:ss(.ss).
+bench_cpu_seconds() {
+  ps -o cputime= -p "$1" 2>/dev/null | awk 'NF { n = split($1, a, ":"); s = 0; for (i = 1; i <= n; i++) s = s * 60 + a[i]; printf "%.2f", s }'
+}
+
+# Prints "shard0=12.3,shard1=...,sequencer=..." for the running processes.
+# Call before bench_stop_extras.
+bench_cpu_csv() {
+  local out="" i v
+  for ((i = 0; i < ${#BENCH_SHARD_PIDS[@]}; i++)); do
+    v="$(bench_cpu_seconds "${BENCH_SHARD_PIDS[$i]}")"
+    [[ -n "$v" ]] && out+="shard${i}=${v},"
+  done
+  if [[ "${MODE:-direct}" == "sequencer" && ${#BENCH_EXTRA_PIDS[@]} -gt 0 ]]; then
+    v="$(bench_cpu_seconds "${BENCH_EXTRA_PIDS[0]}")"
+    [[ -n "$v" ]] && out+="sequencer=${v},"
+  fi
+  echo "${out%,}"
 }
 
 bench_start_coordinators() {

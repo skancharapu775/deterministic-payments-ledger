@@ -33,6 +33,24 @@ MAX_DRAIN="${MAX_DRAIN:-60s}"
 CHECK_SETTLE_SEC="${CHECK_SETTLE_SEC:-60}"
 REQUEST_TIMEOUT="${REQUEST_TIMEOUT:-}"
 
+# Idempotent retries (sequencer mode). The dedupe window must exceed
+# RETRY_WINDOW / epoch length; loadgen refuses a window that does not.
+RETRY_WINDOW="${RETRY_WINDOW:-10s}"
+ATTEMPT_TIMEOUT="${ATTEMPT_TIMEOUT:-2s}"
+DEDUPE_EPOCHS="${DEDUPE_EPOCHS:-4000}"
+DROP_REPLY_PCT="${DROP_REPLY_PCT:-0}"
+
+# Escrow (sequencer mode). ESCROW is off, static, static-periodic or on.
+# HOT_ACCOUNTS names how many of the hottest accounts get a sized starting
+# balance; escrow modes also promote them. The sized balances are given to the
+# shards and the checker in every mode, "off" included.
+ESCROW="${ESCROW:-off}"
+HOT_ACCOUNTS="${HOT_ACCOUNTS:-0}"
+ESCROW_SLICES="${ESCROW_SLICES:-0}"
+REBALANCE_THRESHOLD="${REBALANCE_THRESHOLD:-0.25}"
+REBALANCE_EVERY_EPOCHS="${REBALANCE_EVERY_EPOCHS:-40}"
+HOT_BALANCES="${HOT_BALANCES:-}"
+
 RESULTS_DIR="$ROOT/bench/results"
 mkdir -p "$RESULTS_DIR"
 TS="$(date -u +%Y%m%dT%H%M%SZ)"
@@ -50,9 +68,20 @@ build() {
   go build -o "$ROOT/bin/wait-shards" ./cmd/wait-shards
   go build -o "$ROOT/bin/sequencer" ./cmd/sequencer
   go build -o "$ROOT/bin/coordinator" ./cmd/coordinator
+  go build -o "$ROOT/bin/hotbalances" ./cmd/hotbalances
 }
 
 build
+
+if [[ "$MODE" == "sequencer" && "$HOT_ACCOUNTS" -gt 0 && -z "$HOT_BALANCES" ]]; then
+  # headroom x expected debits: see loadgen.HotBalances.
+  HOT_BALANCES="$("$ROOT/bin/hotbalances" \
+    -hot-accounts "$HOT_ACCOUNTS" -num-shards "$SHARDS" -accounts-per-shard "$ACCOUNTS" \
+    -payer "$PAYER" -zipf-s "$ZIPF_S" -rate "$RATE" -duration "$DURATION" \
+    -min-amount "$MIN_AMOUNT" -max-amount "$MAX_AMOUNT")"
+  echo "hot balances ($HOT_ACCOUNTS accounts): $HOT_BALANCES"
+fi
+export MODE ESCROW HOT_ACCOUNTS ESCROW_SLICES REBALANCE_THRESHOLD REBALANCE_EVERY_EPOCHS HOT_BALANCES DEDUPE_EPOCHS DROP_REPLY_PCT
 
 trap bench_cleanup EXIT
 
@@ -79,6 +108,16 @@ LOADGEN_ARGS=(
   -inject-delay "$INJECT_DELAY"
   -epoch-ms "$EPOCH_MS"
   -max-drain "$MAX_DRAIN"
+  -retry-window "$RETRY_WINDOW"
+  -attempt-timeout "$ATTEMPT_TIMEOUT"
+  -dedupe-epochs "$DEDUPE_EPOCHS"
+  -drop-reply-pct "$DROP_REPLY_PCT"
+  -escrow "$ESCROW"
+  -hot-accounts "$HOT_ACCOUNTS"
+  -escrow-slices "$ESCROW_SLICES"
+  -rebalance-threshold "$REBALANCE_THRESHOLD"
+  -rebalance-every-epochs "$REBALANCE_EVERY_EPOCHS"
+  -hot-balances "$HOT_BALANCES"
 )
 if [[ -n "$REQUEST_TIMEOUT" ]]; then
   LOADGEN_ARGS+=(-request-timeout "$REQUEST_TIMEOUT")
@@ -104,6 +143,8 @@ esac
 echo "Running loadgen mode=$MODE label=$LABEL rate=$RATE duration=$DURATION cross-shard-pct=$CROSS_SHARD_PCT inject-delay=$INJECT_DELAY"
 "$ROOT/bin/loadgen" "${LOADGEN_ARGS[@]}"
 
+CPU_CSV="$(bench_cpu_csv)"
+
 # Stop everything except the shards before checking, so nothing is still
 # submitting or committing while the checker dumps state.
 bench_stop_extras
@@ -117,7 +158,10 @@ CHECK_ARGS=(
   -json-out "$CHECK_JSON"
 )
 if [[ "$MODE" == "sequencer" ]]; then
-  CHECK_ARGS+=(-epoch-log "$EPOCH_LOG")
+  CHECK_ARGS+=(-epoch-log "$EPOCH_LOG" -dedupe-epochs "$DEDUPE_EPOCHS")
+fi
+if [[ -n "$HOT_BALANCES" ]]; then
+  CHECK_ARGS+=(-hot-balances "$HOT_BALANCES")
 fi
 
 # Sequencer payee credits for epochs already sent can still be in flight
@@ -135,10 +179,14 @@ if [[ "$CHECK_FAIL" -ne 0 ]]; then
   "$ROOT/bin/check" "${CHECK_ARGS[@]}" || true
 fi
 
+CPU_ARGS=()
+if [[ -n "$CPU_CSV" ]]; then
+  CPU_ARGS=(-cpu "$CPU_CSV")
+fi
 if [[ -f "$CHECK_JSON" ]]; then
-  "$ROOT/bin/attach-checker" -result "$RESULT_JSON" -checker-json "$CHECK_JSON"
+  "$ROOT/bin/attach-checker" -result "$RESULT_JSON" -checker-json "$CHECK_JSON" ${CPU_ARGS[@]+"${CPU_ARGS[@]}"}
 else
-  ATTACH_ARGS=(-result "$RESULT_JSON")
+  ATTACH_ARGS=(-result "$RESULT_JSON" ${CPU_ARGS[@]+"${CPU_ARGS[@]}"})
   if [[ "$CHECK_FAIL" -ne 0 ]]; then
     ATTACH_ARGS+=(-fail)
   fi

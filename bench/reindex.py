@@ -8,6 +8,23 @@ import os
 RESULTS = os.path.join(os.path.dirname(__file__), "results")
 
 
+def escrow_stats(r: dict):
+    return (r.get("checker") or {}).get("escrow")
+
+
+def false_rejection_rate(r: dict) -> str:
+    e = escrow_stats(r)
+    return "" if e is None else f"{e.get('false_rejection_rate', 0):.6f}"
+
+
+def rebalances_per_sec(r: dict) -> str:
+    e = escrow_stats(r)
+    secs = r.get("config", {}).get("duration_sec", 0)
+    if e is None or not secs:
+        return ""
+    return f"{e.get('rebalances', 0) / secs:.2f}"
+
+
 def main() -> None:
     paths = sorted(glob.glob(os.path.join(RESULTS, "*.json")))
     rows = []
@@ -43,6 +60,13 @@ def main() -> None:
                 c.get("inject_delay", ""),
                 m.get("status", ""),
                 str(m.get("in_flight", 0)),
+                c.get("escrow") or "off",
+                str(c.get("hot_accounts", 0)),
+                str(m.get("retries", 0)),
+                str(m.get("duplicates_detected", 0)),
+                str(m.get("unknown_outcomes", 0)),
+                false_rejection_rate(r),
+                rebalances_per_sec(r),
             ]
         )
     out = os.path.join(RESULTS, "index.csv")
@@ -68,6 +92,13 @@ def main() -> None:
                 "inject_delay",
                 "status",
                 "in_flight",
+                "escrow",
+                "hot_accounts",
+                "retries",
+                "duplicates",
+                "unknown",
+                "false_rejection_rate",
+                "rebalances_per_sec",
             ]
         )
         w.writerows(rows)
