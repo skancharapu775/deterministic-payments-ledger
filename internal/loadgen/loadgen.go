@@ -69,6 +69,10 @@ type Config struct {
 	RetryWindow time.Duration
 	// AttemptTimeout is the per-attempt deadline when retrying; zero uses 2s.
 	AttemptTimeout time.Duration
+	// Recorded only. The coordinator processes own the 2PC mode.
+	TwoPCPrepare string
+	TwoPCPolicy  string
+	Fsync        string
 }
 
 // Stats summarizes a completed run.
@@ -369,6 +373,11 @@ func validate(cfg Config) error {
 	}
 	if cfg.CrossShardPct > 0 && cfg.NumShards < 2 {
 		return fmt.Errorf("loadgen: cross-shard transfers need at least 2 shards")
+	}
+	switch cfg.HotPlacement {
+	case "", "hashed", "shard0":
+	default:
+		return fmt.Errorf("loadgen: hot-placement %q", cfg.HotPlacement)
 	}
 	switch cfg.PayerMode {
 	case PayerUniform:

@@ -50,6 +50,9 @@ func main() {
 	rebalanceThreshold := flag.Float64("rebalance-threshold", 0, "the shards' rebalance threshold, recorded")
 	rebalanceEvery := flag.Int("rebalance-every-epochs", 0, "the static-periodic period, recorded")
 	hotBalances := flag.String("hot-balances", "", "the hot accounts' starting balances, recorded")
+	twopcPrepare := flag.String("twopc-prepare", "", "2PC prepare mode recorded in the result")
+	twopcPolicy := flag.String("twopc-policy", "", "2PC lock policy recorded in the result")
+	fsyncFlag := flag.String("fsync", "on", "fsync setting recorded in the result")
 	flag.Parse()
 
 	addrs := splitAddrs(*addrsFlag)
@@ -117,6 +120,9 @@ func main() {
 		MaxDrain:         *maxDrain,
 		RetryWindow:      *retryWindow,
 		AttemptTimeout:   *attemptTimeout,
+		TwoPCPrepare:     *twopcPrepare,
+		TwoPCPolicy:      *twopcPolicy,
+		Fsync:            *fsyncFlag,
 	}
 	st, err := loadgen.Run(context.Background(), cfg)
 	if err != nil {
@@ -173,6 +179,9 @@ func main() {
 				RebalanceThreshold:   *rebalanceThreshold,
 				RebalanceEveryEpochs: *rebalanceEvery,
 				HotBalances:          *hotBalances,
+				TwoPCPrepare:         cfg.TwoPCPrepare,
+				TwoPCPolicy:          cfg.TwoPCPolicy,
+				Fsync:                cfg.Fsync,
 			},
 			Metrics: runrec.Metrics{
 				Status:             status,

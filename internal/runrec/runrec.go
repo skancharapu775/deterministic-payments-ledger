@@ -67,6 +67,9 @@ type LoadConfig struct {
 	RebalanceThreshold   float64 `json:"rebalance_threshold,omitempty"`
 	RebalanceEveryEpochs int     `json:"rebalance_every_epochs,omitempty"`
 	HotBalances          string  `json:"hot_balances,omitempty"`
+	TwoPCPrepare         string  `json:"twopc_prepare,omitempty"`
+	TwoPCPolicy          string  `json:"twopc_policy,omitempty"`
+	Fsync                string  `json:"fsync,omitempty"`
 }
 
 // Metrics are load-test outcomes.
@@ -238,6 +241,7 @@ var indexHeader = []string{
 	"status", "in_flight",
 	"escrow", "hot_accounts", "retries", "duplicates", "unknown",
 	"false_rejection_rate", "rebalances_per_sec", "hot_placement",
+	"twopc_prepare", "twopc_policy", "fsync",
 }
 
 func appendIndex(dir string, r Result) error {
@@ -347,6 +351,9 @@ func indexRow(r Result) []string {
 		falseRejectionRate(r),
 		rebalancesPerSec(r),
 		r.Config.HotPlacement,
+		r.Config.TwoPCPrepare,
+		r.Config.TwoPCPolicy,
+		r.Config.Fsync,
 	}
 }
 
