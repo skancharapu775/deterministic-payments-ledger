@@ -149,7 +149,17 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Symptom: A 5s smoke run of escrow "on" with `--drop-reply-pct 5` failed I3 although I1, I2 and I5 passed: hot-account slices on the live shards were about twice, or half, what a replay of the log gave (for example home slice 334 live against 167 replayed, shard 1 slice 283 live against 450 replayed, the pair summing to the same 617). The same configuration without dropped replies passed, and so did escrow "static" with dropped replies. The failure repeated on every retry of the checker, so it was not shards still catching up.
 - How it was found: The first end-to-end run of `bench/run.sh` with escrow on, before any E2 numbers were taken. `TestCloseNeverLeavesALoggedEpochUnsent` reproduces it on its first iteration.
 - Root cause: `Sequencer.Close` closed the shard connections and the epoch log without waiting for the epoch loop. Rebalancing keeps the sequencer closing epochs even when no client is sending, so at shutdown the loop could be between `log.Append` and `stream.Send`. That epoch was in the log, so the checker's replay applied it, but the shards never received it, so the live state lacked one rebalance. Money was still conserved because every shard missed the same epoch.
-- Fix: this commit (the hash is recorded in the next component commit). `Close` now stops the loop and waits for it to leave, so the epoch in progress finishes being logged and sent. It then waits, up to 10s, until every shard has acknowledged every epoch that was logged, and only then closes the streams and the log.
+- Fix: `01dc5b0d13bcc647ad9d9ec0a371d9c6e06f5055`. `Close` now stops the loop and waits for it to leave, so the epoch in progress finishes being logged and sent. It then waits, up to 10s, until every shard has acknowledged every epoch that was logged, and only then closes the streams and the log.
 - Invariant protected: I3
+- What I learned:
+- Status: resolved
+
+## BUG-015: idle rebalancing never settles
+- Date / milestone: 2026-12-25 / escrow-idempotency
+- Symptom: With escrow "on", a smoke run logged 20460 REBALANCE operations for 15008 transfers in 5s, about 4000 a second, and an idle cluster kept closing an epoch every 5ms for as long as it ran (`TestIdleClusterStopsRebalancing`: 120 epochs in 500ms with no client). The epoch log grew without bound.
+- How it was found: The same first end-to-end `bench/run.sh` escrow-on run that found BUG-014; the rebalance count in the checker's escrow block was out of proportion to the load.
+- Root cause: A shard asked for a top-up whenever its slice was below the threshold and no request was outstanding. A slice can be low simply because the whole account is nearly empty. Each answered request moved half a donor's slice to the recipient, which left the donor below the threshold, so the donor asked next. Requests ping-ponged between slices forever, each one costing an epoch, a decision between two shards and a log record, and none of it served any payment.
+- Fix: a shard now asks only if its slice was drawn on (a debit was attempted, successful or rejected) since its last request, and at least `RebalanceCooldown` epochs (default 10) after its last request for that account. A slice nothing is drawing on stays quiet, and a slice that is drawn on and starved still asks. Fixed in the commit that adds this entry; the hash is recorded in the next component commit.
+- Invariant protected: none (liveness and log growth)
 - What I learned:
 - Status: resolved

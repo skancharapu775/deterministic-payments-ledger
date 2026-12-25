@@ -150,8 +150,14 @@ type Engine struct {
 	// size. Zero disables requests. The shard only asks; the sequencer decides
 	// and logs the REBALANCE, so the log stays the one source of truth.
 	RebalanceThreshold float64
-	sliceInit          map[string]int64 // account -> slice size at promotion
-	rebalPending       map[string]bool  // account -> a request is outstanding
+	// RebalanceCooldown is the least number of epochs between two requests for
+	// the same account.
+	RebalanceCooldown int64
+	sliceInit         map[string]int64 // account -> slice size at promotion
+	rebalPending      map[string]bool  // account -> a request is outstanding
+	drawn             map[string]bool  // account -> a debit touched this slice since the last request
+	lastAsk           map[string]int64 // account -> epoch of the last request
+	lastEpoch         int64
 	// DedupeEpochs is how many epochs an idempotency key is remembered.
 	// Expiry is by epoch number, so every replica of the log agrees on it.
 	DedupeEpochs int64
@@ -170,7 +176,13 @@ type Options struct {
 	DedupeEpochs int64
 	// RebalanceThreshold enables on-demand rebalance requests; see Engine.
 	RebalanceThreshold float64
+	// RebalanceCooldownEpochs is the least number of epochs between requests
+	// for one account; zero uses DefaultRebalanceCooldown.
+	RebalanceCooldownEpochs int64
 }
+
+// DefaultRebalanceCooldown is 50ms at 5ms epochs.
+const DefaultRebalanceCooldown int64 = 10
 
 // NewEngine seeds one shard's balances.
 func NewEngine(shardID, numShards, accountsPerShard int, startingBalance int64) (*Engine, error) {
@@ -188,6 +200,10 @@ func NewEngineWith(shardID, numShards, accountsPerShard int, startingBalance int
 	if window <= 0 {
 		window = exec.DefaultDedupeEpochs
 	}
+	cooldown := opts.RebalanceCooldownEpochs
+	if cooldown <= 0 {
+		cooldown = DefaultRebalanceCooldown
+	}
 	return &Engine{
 		ShardID:      shardID,
 		NumShards:    numShards,
@@ -196,8 +212,11 @@ func NewEngineWith(shardID, numShards, accountsPerShard int, startingBalance int
 		DedupeEpochs: window,
 
 		RebalanceThreshold: opts.RebalanceThreshold,
+		RebalanceCooldown:  cooldown,
 		sliceInit:          make(map[string]int64),
 		rebalPending:       make(map[string]bool),
+		drawn:              make(map[string]bool),
+		lastAsk:            make(map[string]int64),
 		decisions:          newDecisionBox(),
 		pending:            make(map[int][]Decision),
 	}, nil
@@ -249,6 +268,7 @@ func (e *Engine) DeliverDecision(d Decision) {
 // the credit is skipped.
 func (e *Engine) ApplyEpoch(ep Epoch) []PayResult {
 	e.State.Applied.Expire(ep.Number, e.DedupeEpochs)
+	e.lastEpoch = ep.Number
 	var out []PayResult
 	for i, p := range ep.Payments {
 		idx := int32(i)
@@ -279,6 +299,7 @@ func (e *Engine) applyTransfer(epoch int64, idx int32, p Payment) (PayResult, bo
 			return PayResult{Index: idx, OK: prev.OK, Reason: prev.Reason, Duplicate: true}, true
 		}
 		res := escrow.ApplyLocal(e.State, e.Table, p.From, p.To, p.Amount)
+		e.noteDraw(p.From)
 		e.State.Applied.Record(p.Key, res.OK, res.Reason, epoch)
 		return PayResult{Index: idx, OK: res.OK, Reason: res.Reason}, true
 	case r.Debit == e.ShardID:
@@ -290,6 +311,7 @@ func (e *Engine) applyTransfer(epoch int64, idx int32, p Payment) (PayResult, bo
 			return PayResult{Index: idx, OK: prev.OK, Reason: prev.Reason, Duplicate: true}, true
 		}
 		res := escrow.Debit(e.State, e.Table, p.From, p.Amount)
+		e.noteDraw(p.From)
 		e.State.Applied.Record(p.Key, res.OK, res.Reason, epoch)
 		d.OK, d.Reason = res.OK, res.Reason
 		e.bufferDecision(r.Credit, d)
@@ -304,6 +326,15 @@ func (e *Engine) applyTransfer(epoch int64, idx int32, p Payment) (PayResult, bo
 		}
 	}
 	return PayResult{}, false
+}
+
+// noteDraw records that a payment tried to debit this shard's slice of an
+// account, whether or not it succeeded. A slice that is low but that nothing is
+// drawing on needs no top-up.
+func (e *Engine) noteDraw(account string) {
+	if _, ok := e.Table.Escrowed(account); ok {
+		e.drawn[account] = true
+	}
 }
 
 // applyPromote splits a hot account into slices. The home shard keeps its
@@ -386,9 +417,16 @@ type RebalanceRequest struct {
 }
 
 // RebalanceRequests lists the slices on this shard that have fallen below the
-// threshold and have no request outstanding. The executor calls it after each
-// epoch. A request stays outstanding until a REBALANCE naming this shard as
-// recipient is applied, so a shard asks at most once at a time per account.
+// threshold, have been drawn on since the last request, have no request
+// outstanding, and were last asked for at least RebalanceCooldown epochs ago.
+// The executor calls it after each epoch. A request stays outstanding until a
+// REBALANCE naming this shard as recipient is applied, so a shard asks at most
+// once at a time per account.
+//
+// The draw condition is what lets a quiet cluster settle: without it a slice
+// that is low merely because the account is nearly empty would ask again after
+// every answer, and the sequencer would keep cutting epochs that only shuffle
+// money between slices.
 func (e *Engine) RebalanceRequests() []RebalanceRequest {
 	if e.RebalanceThreshold <= 0 {
 		return nil
@@ -396,7 +434,10 @@ func (e *Engine) RebalanceRequests() []RebalanceRequest {
 	var out []RebalanceRequest
 	for _, acct := range e.Table.Accounts() {
 		init := e.sliceInit[acct]
-		if init <= 0 || e.rebalPending[acct] {
+		if init <= 0 || e.rebalPending[acct] || !e.drawn[acct] {
+			continue
+		}
+		if last, asked := e.lastAsk[acct]; asked && e.lastEpoch-last < e.RebalanceCooldown {
 			continue
 		}
 		bal, ok := exec.SliceBalance(e.State, acct)
@@ -404,6 +445,8 @@ func (e *Engine) RebalanceRequests() []RebalanceRequest {
 			continue
 		}
 		e.rebalPending[acct] = true
+		e.drawn[acct] = false
+		e.lastAsk[acct] = e.lastEpoch
 		out = append(out, RebalanceRequest{Account: acct, Shard: e.ShardID})
 	}
 	return out

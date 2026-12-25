@@ -389,3 +389,32 @@ func TestCloseNeverLeavesALoggedEpochUnsent(t *testing.T) {
 		}
 	}
 }
+
+// With nobody sending, rebalancing must settle. A slice below the threshold
+// that nothing is drawing on has no reason to ask again, and top-ups that
+// merely shuffle money between slices must not keep the sequencer cutting
+// epochs forever.
+func TestIdleClusterStopsRebalancing(t *testing.T) {
+	const shards, per, start = 3, 8, int64(1000)
+	hot, _ := shardmap.Hottest(shards, per, 2)
+	groups, _ := shardmap.Accounts(shards, per)
+	seq, _ := startSeqWith(t, shards, per, start,
+		Config{Escrow: EscrowOn, HotAccounts: hot},
+		shard.Options{RebalanceThreshold: 0.99})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := seq.Submit(ctx, &pb.TransferRequest{IdempotencyKey: "a", From: hot[0], To: groups[1][1], AmountCents: 50}); err != nil {
+		t.Fatal(err)
+	}
+	epochCount := func() int64 {
+		seq.mu.Lock()
+		defer seq.mu.Unlock()
+		return seq.next
+	}
+	time.Sleep(500 * time.Millisecond) // let the top-ups finish
+	before := epochCount()
+	time.Sleep(500 * time.Millisecond)
+	if after := epochCount(); after != before {
+		t.Fatalf("an idle cluster closed %d more epochs in 500ms: rebalancing never settles", after-before)
+	}
+}

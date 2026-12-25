@@ -298,6 +298,7 @@ func TestShardAsksOnceUntilTheRebalanceIsApplied(t *testing.T) {
 	engines, groups, hot := escrowSetup(t, escShards)
 	for _, e := range engines {
 		e.RebalanceThreshold = 0.5
+		e.RebalanceCooldown = 0
 	}
 	// Shard 2's slice is 250; draw it down to 100, below half of 250.
 	payee := groups[2][1]
@@ -336,5 +337,53 @@ func TestNoRequestsWhenThresholdIsZero(t *testing.T) {
 	applyAll(engines, Epoch{Number: 2, Payments: []Payment{{Key: "a", From: hot, To: groups[2][1], Amount: 249}}})
 	if reqs := engines[2].RebalanceRequests(); len(reqs) != 0 {
 		t.Fatalf("requests = %+v with the threshold off", reqs)
+	}
+}
+
+func TestNoRequestWithoutADrawOnTheSlice(t *testing.T) {
+	engines, groups, hot := escrowSetup(t, escShards)
+	for _, e := range engines {
+		e.RebalanceThreshold = 0.5
+		e.RebalanceCooldown = 0
+	}
+	// Move shard 2's slice below the threshold by rebalance alone, with no
+	// payment touching it: nothing is short, so nothing asks.
+	applyAll(engines, Epoch{Number: 2, Payments: []Payment{rebalanceOp(hot, 2, 0, 1)}})
+	if sliceAt(t, engines[2], hot) != 0 {
+		t.Fatal("setup: slice not emptied")
+	}
+	for s, e := range engines {
+		if reqs := e.RebalanceRequests(); len(reqs) != 0 {
+			t.Fatalf("shard %d asked with no draw on its slice: %+v", s, reqs)
+		}
+	}
+	// A rejected payment is a draw: the shard now has a reason to ask.
+	applyAll(engines, Epoch{Number: 3, Payments: []Payment{{Key: "a", From: hot, To: groups[2][1], Amount: 5}}})
+	if reqs := engines[2].RebalanceRequests(); len(reqs) != 1 {
+		t.Fatalf("no request after a rejected draw: %+v", reqs)
+	}
+}
+
+func TestRequestsWaitOutTheCooldown(t *testing.T) {
+	engines, groups, hot := escrowSetup(t, escShards)
+	for _, e := range engines {
+		e.RebalanceThreshold = 0.5
+		e.RebalanceCooldown = 5
+	}
+	draw := func(n int64) {
+		applyAll(engines, Epoch{Number: n, Payments: []Payment{{Key: fmt.Sprint("k", n), From: hot, To: groups[2][1], Amount: 200}}})
+	}
+	draw(2)
+	if len(engines[2].RebalanceRequests()) != 1 {
+		t.Fatal("no first request")
+	}
+	applyAll(engines, Epoch{Number: 3, Payments: []Payment{rebalanceOp(hot, 0, 2, 1000000)}}) // answers it with nothing
+	draw(4)
+	if reqs := engines[2].RebalanceRequests(); len(reqs) != 0 {
+		t.Fatalf("asked again 2 epochs after the last request: %+v", reqs)
+	}
+	draw(8)
+	if reqs := engines[2].RebalanceRequests(); len(reqs) != 1 {
+		t.Fatalf("did not ask once the cooldown passed: %+v", reqs)
 	}
 }
