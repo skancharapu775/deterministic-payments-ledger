@@ -159,6 +159,10 @@ message PrepareRequest {
   // lock the account and ignore the amount.
   int64 amount_cents = 3;
   bool debit = 4;
+  // lock_policy is wait, no-wait, or wait-die. Empty means wait.
+  string lock_policy = 5;
+  // timestamp orders wait-die decisions. Smaller is older. Ignored otherwise.
+  int64 timestamp = 6;
 }
 
 message PrepareResult {

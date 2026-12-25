@@ -22,13 +22,15 @@ func main() {
 	id := flag.String("id", "c0", "coordinator id, unique among coordinators")
 	shardAddrs := flag.String("shard-addrs", "", "comma-separated shard addresses in shard-id order")
 	injectDelay := flag.Duration("inject-delay", 0, "sleep before each RPC to a shard")
+	prepare := flag.String("twopc-prepare", coordinator.PrepareSequential, "sequential or parallel prepares")
+	policy := flag.String("twopc-policy", coordinator.PolicyWaitSorted, "wait-sorted, no-wait, or wait-die")
 	flag.Parse()
 
 	addrs := splitAddrs(*shardAddrs)
 	if len(addrs) == 0 {
 		log.Fatal("coordinator: --shard-addrs is required")
 	}
-	co, err := coordinator.Dial(*id, addrs, *injectDelay)
+	co, err := coordinator.DialWith(*id, addrs, *injectDelay, *prepare, *policy)
 	if err != nil {
 		log.Fatal(err)
 	}

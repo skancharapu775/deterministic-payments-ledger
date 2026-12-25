@@ -12,8 +12,17 @@ import (
 
 // Prepare rejection reasons specific to 2PC.
 const (
-	ReasonCanceled = "canceled"
-	ReasonAborted  = "aborted"
+	ReasonCanceled     = "canceled"
+	ReasonAborted      = "aborted"
+	ReasonLockConflict = "lock_conflict"
+	ReasonWaitDie      = "wait_die"
+)
+
+// Lock policies carried on Prepare.
+const (
+	PolicyWait    = "wait"
+	PolicyNoWait  = "no-wait"
+	PolicyWaitDie = "wait-die"
 )
 
 type twopcKind int
@@ -29,16 +38,18 @@ const (
 type twopcOp struct {
 	// ctx is the RPC context. A Prepare whose caller has gone away is
 	// dropped instead of taking a lock nobody will commit or abort.
-	ctx     context.Context
-	kind    twopcKind
-	txn     string
-	account string
-	amount  int64
-	debit   bool
-	from    string
-	to      string
-	read    exec.Command
-	reply   chan exec.Result
+	ctx       context.Context
+	kind      twopcKind
+	txn       string
+	account   string
+	amount    int64
+	debit     bool
+	from      string
+	to        string
+	policy    string
+	timestamp int64
+	read      exec.Command
+	reply     chan exec.Result
 }
 
 type prepared struct {
@@ -55,6 +66,8 @@ type twopcState struct {
 	// aborted holds txns aborted before their Prepare ran here, so a late
 	// Prepare cannot lock an account for a transaction that already ended.
 	aborted map[string]struct{}
+	// stamp is the wait-die timestamp of the txn that holds a prepared lock.
+	stamp map[string]int64
 }
 
 // Start2PC seeds the shard and runs the lock-aware executor.
@@ -93,6 +106,7 @@ func run2PC(stop <-chan struct{}, state *exec.State, ops <-chan twopcOp, reads <
 		preps:     make(map[string]prepared),
 		committed: make(map[string]struct{}),
 		aborted:   make(map[string]struct{}),
+		stamp:     make(map[string]int64),
 	}
 	for {
 		select {
@@ -126,9 +140,22 @@ func (ex *twopcState) handle(op twopcOp) {
 	accounts := opAccounts(op)
 	if account, held := ex.locks.FirstHeld(accounts); held {
 		// A commit or abort from the lock holder must proceed. Everyone
-		// else waits in that account's queue.
+		// else waits in that account's queue, unless the prepare policy
+		// refuses the lock instead of waiting.
 		holder, _ := ex.locks.Holder(account)
 		if !(op.kind == twopcCommit || op.kind == twopcAbort) || holder != op.txn {
+			if op.kind == twopcPrepare && holder != op.txn {
+				switch op.policy {
+				case PolicyNoWait:
+					ex.reply(op, exec.Result{OK: false, Reason: ReasonLockConflict})
+					return
+				case PolicyWaitDie:
+					if younger(op.timestamp, op.txn, ex.stamp[holder], holder) {
+						ex.reply(op, exec.Result{OK: false, Reason: ReasonWaitDie})
+						return
+					}
+				}
+			}
 			ex.locks.Park(account, exec.Waiter{
 				Accounts: accounts,
 				Run:      func() { ex.handle(op) },
@@ -137,6 +164,16 @@ func (ex *twopcState) handle(op twopcOp) {
 		}
 	}
 	ex.reply(op, ex.apply(op))
+}
+
+// younger reports whether the requester must die rather than wait. Smaller
+// timestamp is older. Equal timestamps break ties by txn id so the order is
+// total across coordinators.
+func younger(reqTS int64, reqTxn string, holderTS int64, holderTxn string) bool {
+	if reqTS != holderTS {
+		return reqTS > holderTS
+	}
+	return reqTxn > holderTxn
 }
 
 func (ex *twopcState) reply(op twopcOp, res exec.Result) {
@@ -199,7 +236,29 @@ func (ex *twopcState) prepare(op twopcOp) exec.Result {
 		return exec.Result{OK: false, Reason: "locked"}
 	}
 	ex.preps[op.txn] = prepared{account: op.account, debit: op.debit, amount: op.amount}
+	ex.stamp[op.txn] = op.timestamp
+	// A waiter that parked while this account was free to wait for the
+	// previous holder must be reconsidered now. Otherwise a younger
+	// waiter can stay queued behind an older holder that is itself
+	// waiting on the younger transaction.
+	ex.recheckWaiters(op.account)
 	return exec.Result{OK: true}
+}
+
+// recheckWaiters reruns prepares parked on account. Wait-die waiters younger
+// than the new holder are refused instead of staying queued.
+func (ex *twopcState) recheckWaiters(account string) {
+	var pending []exec.Waiter
+	for {
+		w, ok := ex.locks.NextWaiter(account)
+		if !ok {
+			break
+		}
+		pending = append(pending, w)
+	}
+	for _, w := range pending {
+		w.Run()
+	}
 }
 
 func (ex *twopcState) commit(op twopcOp) exec.Result {
@@ -219,6 +278,7 @@ func (ex *twopcState) commit(op twopcOp) exec.Result {
 		res = exec.Credit(ex.state, prep.account, prep.amount)
 	}
 	delete(ex.preps, op.txn)
+	delete(ex.stamp, op.txn)
 	ex.committed[op.txn] = struct{}{}
 	ex.release(prep.account, op.txn)
 	return res
@@ -233,6 +293,7 @@ func (ex *twopcState) abort(op twopcOp) exec.Result {
 		return exec.Result{OK: true}
 	}
 	delete(ex.preps, op.txn)
+	delete(ex.stamp, op.txn)
 	ex.release(prep.account, op.txn)
 	return exec.Result{OK: true}
 }
@@ -282,11 +343,13 @@ func (s *Server) Prepare(ctx context.Context, req *pb.PrepareRequest) (*pb.Prepa
 		return &pb.PrepareResult{Ok: false, Reason: exec.ReasonInvalidAmount}, nil
 	}
 	res, err := s.submitOp(ctx, twopcOp{
-		kind:    twopcPrepare,
-		txn:     req.GetTxnId(),
-		account: req.GetAccount(),
-		amount:  req.GetAmountCents(),
-		debit:   req.GetDebit(),
+		kind:      twopcPrepare,
+		txn:       req.GetTxnId(),
+		account:   req.GetAccount(),
+		amount:    req.GetAmountCents(),
+		debit:     req.GetDebit(),
+		policy:    req.GetLockPolicy(),
+		timestamp: req.GetTimestamp(),
 	})
 	if err != nil {
 		return nil, err
