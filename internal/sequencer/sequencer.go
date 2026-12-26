@@ -158,10 +158,11 @@ type epochWait struct {
 // Sequencer implements the Sequencer gRPC service.
 type Sequencer struct {
 	pb.UnimplementedSequencerServer
-	cfg     Config
-	log     *epochlog.Writer
-	streams []pb.Ledger_EpochStreamClient
-	conns   []*grpc.ClientConn
+	cfg      Config
+	log      *epochlog.Writer
+	streams  []pb.Ledger_EpochStreamClient
+	conns    []*grpc.ClientConn
+	streamMu sync.Mutex
 
 	inbox chan pending
 
@@ -256,23 +257,77 @@ func Start(cfg Config) (*Sequencer, error) {
 }
 
 func (s *Sequencer) openStreams() error {
-	for i, addr := range s.cfg.ShardAddrs {
-		opts := []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
-		opts = append(opts, rpcdelay.DialOptions(s.cfg.InjectDelay)...)
-		conn, err := grpc.NewClient(addr, opts...)
-		if err != nil {
-			return fmt.Errorf("sequencer: dial shard %d: %w", i, err)
+	s.streamMu.Lock()
+	if len(s.streams) == 0 {
+		s.streams = make([]pb.Ledger_EpochStreamClient, len(s.cfg.ShardAddrs))
+		s.conns = make([]*grpc.ClientConn, len(s.cfg.ShardAddrs))
+	}
+	s.streamMu.Unlock()
+	live := make([]int, s.cfg.NumShards)
+	for i := range s.cfg.ShardAddrs {
+		if s.ensureStream(i) {
+			live[i/s.replicas()]++
 		}
-		s.conns = append(s.conns, conn)
-		stream, err := pb.NewLedgerClient(conn).EpochStream(context.Background())
-		if err != nil {
-			return fmt.Errorf("sequencer: epoch stream shard %d: %w", i, err)
+	}
+	for shard, n := range live {
+		if n == 0 {
+			return fmt.Errorf("sequencer: no replica of shard %d accepted an epoch stream", shard)
 		}
-		s.streams = append(s.streams, stream)
-		s.wg.Add(1)
-		go s.recvLoop(i/s.cfg.ShardReplicas, stream)
 	}
 	return nil
+}
+
+func (s *Sequencer) replicas() int {
+	if s.cfg.ShardReplicas <= 0 {
+		return 1
+	}
+	return s.cfg.ShardReplicas
+}
+
+func (s *Sequencer) ensureStream(i int) bool {
+	s.streamMu.Lock()
+	defer s.streamMu.Unlock()
+	if i < 0 || i >= len(s.streams) {
+		return false
+	}
+	if s.streams[i] != nil {
+		return true
+	}
+	addr := s.cfg.ShardAddrs[i]
+	opts := []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
+	opts = append(opts, rpcdelay.DialOptions(s.cfg.InjectDelay)...)
+	conn, err := grpc.NewClient(addr, opts...)
+	if err != nil {
+		return false
+	}
+	// The stream lives until the connection closes. A timeout context would
+	// cancel it as soon as EpochStream returned.
+	stream, err := pb.NewLedgerClient(conn).EpochStream(context.Background())
+	if err != nil {
+		_ = conn.Close()
+		return false
+	}
+	if s.conns[i] != nil {
+		_ = s.conns[i].Close()
+	}
+	s.conns[i] = conn
+	s.streams[i] = stream
+	s.wg.Add(1)
+	go s.recvLoop(i/s.replicas(), stream)
+	return true
+}
+
+func (s *Sequencer) dropStream(i int, stream pb.Ledger_EpochStreamClient) {
+	s.streamMu.Lock()
+	defer s.streamMu.Unlock()
+	if i < 0 || i >= len(s.streams) || s.streams[i] != stream {
+		return
+	}
+	s.streams[i] = nil
+	if s.conns[i] != nil {
+		_ = s.conns[i].Close()
+		s.conns[i] = nil
+	}
 }
 
 func (s *Sequencer) promoteHot() {
@@ -304,7 +359,10 @@ func (s *Sequencer) BecomeLeader() {
 	}
 	s.leading = true
 	s.mu.Unlock()
-	if len(s.streams) == 0 {
+	s.streamMu.Lock()
+	opened := len(s.streams) > 0
+	s.streamMu.Unlock()
+	if !opened {
 		if err := s.openStreams(); err != nil {
 			return
 		}
@@ -380,8 +438,13 @@ func (s *Sequencer) Close() {
 			time.Sleep(2 * time.Millisecond)
 		}
 	}
-	for _, c := range s.conns {
-		_ = c.Close()
+	s.streamMu.Lock()
+	conns := append([]*grpc.ClientConn(nil), s.conns...)
+	s.streamMu.Unlock()
+	for _, c := range conns {
+		if c != nil {
+			_ = c.Close()
+		}
 	}
 	_ = s.log.Close()
 }
@@ -602,14 +665,80 @@ func (s *Sequencer) closeEpoch(batch []pending) {
 		wait.ops[i] = w
 	}
 	s.waiting[ep.GetNumber()] = wait
-	streams := append([]pb.Ledger_EpochStreamClient(nil), s.streams...)
 	s.mu.Unlock()
 
-	for _, stream := range streams {
-		if err := stream.Send(ep); err != nil {
-			s.failEpoch(ep.GetNumber(), "stream_error")
-			return
+	if err := s.sendEpoch(ep); err != nil {
+		s.failEpoch(ep.GetNumber(), "stream_error")
+	}
+}
+
+// sendEpoch delivers ep to every reachable replica. One live replica is
+// enough for a shard: the others apply the same committed epoch, and a
+// restarted replica catches up from the log. Sends run together so a
+// killed replica whose TCP connection has not failed yet cannot stall
+// the rest of the epoch.
+func (s *Sequencer) sendEpoch(ep *pb.Epoch) error {
+	delivered := make([]bool, s.cfg.NumShards)
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for i := range s.cfg.ShardAddrs {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			if s.sendOne(i, ep) {
+				mu.Lock()
+				delivered[i/s.replicas()] = true
+				mu.Unlock()
+			}
+		}(i)
+	}
+	wg.Wait()
+	for shard, ok := range delivered {
+		if !ok {
+			return fmt.Errorf("sequencer: no replica of shard %d received epoch %d", shard, ep.GetNumber())
 		}
+	}
+	return nil
+}
+
+const streamSendTimeout = 200 * time.Millisecond
+
+func (s *Sequencer) sendOne(i int, ep *pb.Epoch) bool {
+	if !s.ensureStream(i) {
+		return false
+	}
+	s.streamMu.Lock()
+	stream := s.streams[i]
+	s.streamMu.Unlock()
+	if stream == nil {
+		return false
+	}
+	if err := sendStream(stream, ep); err != nil {
+		s.dropStream(i, stream)
+		if !s.ensureStream(i) {
+			return false
+		}
+		s.streamMu.Lock()
+		stream = s.streams[i]
+		s.streamMu.Unlock()
+		if stream == nil || sendStream(stream, ep) != nil {
+			if stream != nil {
+				s.dropStream(i, stream)
+			}
+			return false
+		}
+	}
+	return true
+}
+
+func sendStream(stream pb.Ledger_EpochStreamClient, ep *pb.Epoch) error {
+	done := make(chan error, 1)
+	go func() { done <- stream.Send(ep) }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(streamSendTimeout):
+		return fmt.Errorf("sequencer: epoch stream send timed out")
 	}
 }
 

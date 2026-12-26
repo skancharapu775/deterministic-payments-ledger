@@ -41,11 +41,12 @@ type Server struct {
 	seqConns       map[string]*grpc.ClientConn
 	seqClients     map[string]pb.SequencerClient
 
-	termMu      sync.Mutex
-	highestTerm uint64
-	lastApplied int64
-	termLog     []*pb.TermApply
-	streamGen   uint64
+	termMu       sync.Mutex
+	highestTerm  uint64
+	lastApplied  int64
+	termLog      []*pb.TermApply
+	streamGen    uint64
+	streamCancel context.CancelFunc
 
 	peerAddrs []string
 	replicas  int

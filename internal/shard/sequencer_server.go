@@ -234,9 +234,17 @@ func (s *Server) EpochStream(stream pb.Ledger_EpochStreamServer) error {
 		return status.Error(codes.FailedPrecondition, "EpochStream requires sequencer mode")
 	}
 	s.termMu.Lock()
+	if s.streamCancel != nil {
+		// A frozen leader can leave Send blocked. Cancel that stream so the
+		// new leader is not stuck behind a full result buffer.
+		s.streamCancel()
+	}
+	ctx, cancel := context.WithCancel(stream.Context())
+	s.streamCancel = cancel
 	s.streamGen++
 	gen := s.streamGen
 	s.termMu.Unlock()
+	defer cancel()
 	errCh := make(chan error, 1)
 	go func() {
 		for {
@@ -272,8 +280,8 @@ func (s *Server) EpochStream(stream pb.Ledger_EpochStreamServer) error {
 			case <-s.stop:
 				errCh <- nil
 				return
-			case <-stream.Context().Done():
-				errCh <- stream.Context().Err()
+			case <-ctx.Done():
+				errCh <- ctx.Err()
 				return
 			}
 		}
@@ -296,11 +304,24 @@ func (s *Server) EpochStream(stream pb.Ledger_EpochStreamServer) error {
 				}
 				return nil
 			}
-			if err := stream.Send(batch); err != nil {
-				return err
+			sent := make(chan error, 1)
+			go func() { sent <- stream.Send(batch) }()
+			select {
+			case err := <-sent:
+				if err != nil {
+					return err
+				}
+			case <-ctx.Done():
+				select {
+				case s.results <- batch:
+				default:
+				}
+				return ctx.Err()
+			case <-s.stop:
+				return nil
 			}
-		case <-stream.Context().Done():
-			return stream.Context().Err()
+		case <-ctx.Done():
+			return ctx.Err()
 		}
 	}
 }

@@ -309,7 +309,7 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Symptom: E4 Calvin leader-kill with escrow on left extra `slice_insufficient` rejections after failover. `bench/results/e4-20261226T173814Z/` zipf seed 1 recorded 208 false rejections. The new leader had applied the original PROMOTE epochs as a follower, but its in-memory escrow table was empty.
 - How it was found: E4 Calvin runs after the sequencer began replicating. `Sequencer.BecomeLeader` called `promoteHot`, which skipped accounts already present in `s.table`. A follower that never ran the first promote epoch had an empty table, so later transfers used the plain-balance path while shards still held slices.
 - Root cause: Escrow membership lived only in the leader that first promoted. Followers recorded committed PROMOTE operations in the epoch log and did not rebuild `escrow.Table` on election.
-- Fix: HASH. `Sequencer.BecomeLeader` calls `rebuildEscrowFromLog`, which replays committed `OP_PROMOTE` payments into the table before `promoteHot`. `TestRebuildEscrowFromLogRestoresPromote`.
+- Fix: af02760. `Sequencer.BecomeLeader` calls `rebuildEscrowFromLog`, which replays committed `OP_PROMOTE` payments into the table before `promoteHot`. `TestRebuildEscrowFromLogRestoresPromote`.
 - Invariant protected: I3
 - What I learned:
 - Status: resolved
@@ -319,8 +319,28 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Symptom: Replicated Calvin at 2k/s with no fault, `bench/results/e4-diag-nofault-20261226T175350Z/`, drained in 2.23s with p99 2.19s even though the load window itself stayed near 2k ok/s. After the digest change, `bench/results/e4-diag-digest-20261226T175511Z/` drained in 16ms with p99 20ms.
 - How it was found: No-fault diagnostic after I4 required matching replica digests. `stateDigest` snapshotted `AppliedTable`, sorted every live idempotency key, and hashed each record on every epoch.
 - Root cause: The applied-key set grows with the run. Sorting and formatting that set on the executor made digest publication slower than the epoch interval, so apply fell behind even without a fault.
-- Fix: HASH. `AppliedTable` keeps a commutative XOR digest updated by `Record` and `Expire`. `stateDigest` writes that digest and the live length. `TestAppliedDigestTracksLiveEntries`.
+- Fix: af02760. `AppliedTable` keeps a commutative XOR digest updated by `Record` and `Expire`. `stateDigest` writes that digest and the live length. `TestAppliedDigestTracksLiveEntries`.
 - Invariant protected: I4
+- What I learned:
+- Status: resolved
+
+## BUG-032: a frozen leader left EpochStream blocked, and a killed replica stalled the epoch send
+- Date / milestone: 2026-12-26 / raft-failover
+- Symptom: SIGSTOP of the sequencer leader for 5s, `bench/results/e4-diag-stop-20261226T174854Z/`, completed only 40% of payments, drained in 11s, and failed I3 with tens of thousands of balance mismatches. Calvin replica kill still depended on the sequencer noticing a dead stream. After the stream fix, `bench/results/e4-diag-stop2k-20261226T181119Z/` completed 39998/39998.
+- How it was found: Calvin-only stop-leader and replica-kill runs. The frozen leader kept TCP open, so `stream.Send` on the shard result path blocked. The new leader opened a second EpochStream, but the old handler still owned the result loop. `closeEpoch` sent to replicas one after another and failed the epoch if any send failed, so one killed replica stalled every shard.
+- Root cause: EpochStream did not cancel the previous stream. Result Send was synchronous, so a stuck predecessor filled the result buffer. The sequencer treated every replica stream as required and never reopened a dropped stream.
+- Fix: HASH. A new `EpochStream` cancels the previous handler. Result Send is abortable. `Sequencer.sendEpoch` delivers to replicas together, drops a failed stream, and reconnects; one live replica is enough for a shard. `TestNewerEpochStreamSurvivesStuckPredecessor`, `TestSubmitContinuesAfterReplicaKill`.
+- Invariant protected: I3
+- What I learned:
+- Status: resolved
+
+## BUG-033: applied epochs were stamped with the node's current Raft term
+- Date / milestone: 2026-12-26 / raft-failover
+- Symptom: After an election, a follower that applied a committed entry late stamped that epoch with the new term, while a node that applied the same entry earlier kept the proposing term. Shards then saw two terms for one epoch, or rejected a later stream as stale.
+- How it was found: Stop-leader and kill-leader runs after I6 started recording apply terms. `raftseq.Node.apply` set `ep.Term = n.term.Load()` instead of the Raft entry term.
+- Root cause: The term on an epoch must be the term that proposed it. Using the applying node's current term makes the same committed entry disagree across replicas after a term change.
+- Fix: HASH. `Node.apply` stamps `ep.Term` from `ent.GetTerm()` when that term is set.
+- Invariant protected: I6
 - What I learned:
 - Status: resolved
 

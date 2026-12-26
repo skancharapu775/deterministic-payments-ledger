@@ -104,6 +104,58 @@ func TestReplicasMatchDigestsAndCatchUp(t *testing.T) {
 	t.Fatalf("caught-up replica digest mismatch: %+v", dumps[0].Digest)
 }
 
+func TestSubmitContinuesAfterReplicaKill(t *testing.T) {
+	const (
+		shards   = 2
+		replicas = 3
+		per      = 8
+		start    = int64(500)
+	)
+	addrs, servers, runtimes, listeners := startReplicaShards(t, shards, replicas, per, start, nil, false)
+	seq, err := sequencer.Start(sequencer.Config{
+		ShardAddrs:    addrs,
+		NumShards:     shards,
+		ShardReplicas: replicas,
+		EpochMs:       5,
+		EpochMax:      32,
+		LogPath:       filepath.Join(t.TempDir(), "epochs.log"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer seq.Close()
+
+	groups, err := shardmap.Accounts(shards, per)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	res, err := seq.Submit(ctx, &pb.TransferRequest{
+		IdempotencyKey: "before",
+		From:           groups[0][0],
+		To:             groups[1][0],
+		AmountCents:    11,
+	})
+	if err != nil || !res.GetOk() {
+		t.Fatalf("submit before kill: %v %+v", err, res)
+	}
+
+	servers[0].Stop()
+	runtimes[0].Close()
+	_ = listeners[0].Close()
+
+	res, err = seq.Submit(ctx, &pb.TransferRequest{
+		IdempotencyKey: "during",
+		From:           groups[0][1],
+		To:             groups[1][1],
+		AmountCents:    7,
+	})
+	if err != nil || !res.GetOk() {
+		t.Fatalf("submit while replica 0 is down: %v %+v", err, res)
+	}
+}
+
 func startReplicaShards(t *testing.T, shards, replicas, per int, bal int64, seqAddrs []string, catchUp bool) ([]string, []*grpc.Server, []*shard.Runtime, []net.Listener) {
 	t.Helper()
 	n := shards * replicas

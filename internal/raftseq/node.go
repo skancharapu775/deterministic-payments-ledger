@@ -299,7 +299,14 @@ func (n *Node) apply(ent *raftpb.Entry) {
 	}
 	n.mu.Lock()
 	ep.Number = int64(len(n.committed) + 1)
-	ep.Term = n.term.Load()
+	// The entry term is the term that proposed the epoch. Stamping the
+	// node’s current term makes a follower that applies after an election
+	// disagree with a node that applied the same entry earlier.
+	if ent.GetTerm() > 0 {
+		ep.Term = ent.GetTerm()
+	} else {
+		ep.Term = n.term.Load()
+	}
 	n.committed = append(n.committed, ep)
 	waiter := n.waiters[ep.GetProposalId()]
 	delete(n.waiters, ep.GetProposalId())
