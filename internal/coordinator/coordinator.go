@@ -59,10 +59,15 @@ func (c *Coordinator) OpenDecisionLog(path string, fsync bool) error {
 
 // OpenDecisionLogDelayed is OpenDecisionLog with a group-commit gathering delay.
 func (c *Coordinator) OpenDecisionLogDelayed(path string, fsync bool, maxDelay time.Duration) error {
+	return c.OpenDecisionLogSimulated(path, fsync, maxDelay, 0)
+}
+
+// OpenDecisionLogSimulated is OpenDecisionLogDelayed with an optional simulated sync latency.
+func (c *Coordinator) OpenDecisionLogSimulated(path string, fsync bool, maxDelay, simLatency time.Duration) error {
 	if path == "" {
 		return nil
 	}
-	w, err := durablelog.CreateDelayed(path, fsync, maxDelay)
+	w, err := durablelog.CreateSimulated(path, fsync, maxDelay, simLatency)
 	if err != nil {
 		return err
 	}

@@ -132,12 +132,15 @@ bench_start_shards() {
     if [[ -n "${SHARD_PPROF:-}" && "$i" == "0" ]]; then
       extra+=(-pprof "$SHARD_PPROF")
     fi
-    local -a mode_args=(-mode "$mode" -inject-delay "$delay" -fsync "${FSYNC:-on}" -group-commit-max-delay "${GROUP_COMMIT_MAX_DELAY:-0}")
+    local -a mode_args=(-mode "$mode" -inject-delay "$delay" -fsync "${FSYNC:-on}" -fsync-sim-latency "${FSYNC_SIM_LATENCY:-1ms}" -group-commit-max-delay "${GROUP_COMMIT_MAX_DELAY:-0}")
     if [[ "$mode" == "2pc" ]]; then
       mode_args+=(-twopc-log "${log_dir}/shard-${i}.2pc.log" -twopc-escrow "${TWOPC_ESCROW:-off}")
     fi
     if [[ "$mode" == "sequencer" ]]; then
-      mode_args+=(-shard-addrs "$BENCH_ADDRS_CSV" -dedupe-epochs "${DEDUPE_EPOCHS:-4000}")
+      mode_args+=(-shard-addrs "$BENCH_ADDRS_CSV" -dedupe-epochs "${DEDUPE_EPOCHS:-4000}" -wait-mode "${WAIT_MODE:-shard}")
+      if [[ "${WAIT_STATS:-off}" == "on" ]]; then
+        mode_args+=(-wait-stats)
+      fi
     fi
     if [[ "$mode" == "sequencer" || "$mode" == "2pc" ]]; then
       # Hot balances are the same in every escrow mode, "off" included, and
@@ -206,6 +209,7 @@ bench_start_sequencer() {
     -rebalance-every-epochs "${REBALANCE_EVERY_EPOCHS:-40}" \
     -drop-reply-pct "${DROP_REPLY_PCT:-0}" \
     -fsync "${FSYNC:-on}" \
+    -fsync-sim-latency "${FSYNC_SIM_LATENCY:-1ms}" \
     -group-commit-max-delay "${GROUP_COMMIT_MAX_DELAY:-0}" \
     >"${log_dir}/sequencer.log" 2>&1 &
   BENCH_EXTRA_PIDS+=("$!")
@@ -265,6 +269,7 @@ bench_start_coordinators() {
       -twopc-policy "${TWOPC_POLICY:-wait-sorted}" \
       -decision-log "${log_dir}/coordinator-${i}.decision.log" \
       -fsync "${FSYNC:-on}" \
+      -fsync-sim-latency "${FSYNC_SIM_LATENCY:-1ms}" \
       -group-commit-max-delay "${GROUP_COMMIT_MAX_DELAY:-0}" \
       ${coord_extra[@]+"${coord_extra[@]}"} \
       >"${log_dir}/coordinator-${i}.log" 2>&1 &

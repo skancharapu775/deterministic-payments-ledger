@@ -53,7 +53,9 @@ func main() {
 	twopcPrepare := flag.String("twopc-prepare", "", "2PC prepare mode recorded in the result")
 	twopcPolicy := flag.String("twopc-policy", "", "2PC lock policy recorded in the result")
 	fsyncFlag := flag.String("fsync", "on", "fsync setting recorded in the result")
+	fsyncSim := flag.Duration("fsync-sim-latency", 0, "simulated sync latency recorded when --fsync=sim")
 	twopcEscrow := flag.String("twopc-escrow", "", "2PC escrow setting recorded in the result")
+	waitMode := flag.String("wait-mode", "", "sequencer wait mode recorded in the result")
 	flag.Parse()
 
 	addrs := splitAddrs(*addrsFlag)
@@ -125,6 +127,7 @@ func main() {
 		TwoPCPolicy:      *twopcPolicy,
 		Fsync:            *fsyncFlag,
 		TwoPCEscrow:      *twopcEscrow,
+		WaitMode:         *waitMode,
 	}
 	st, err := loadgen.Run(context.Background(), cfg)
 	if err != nil {
@@ -151,6 +154,7 @@ func main() {
 			Label:     *label,
 			Git:       runrec.ReadGit(),
 			Machine:   runrec.ReadMachine(),
+			Power:     runrec.ReadPower(),
 			Config: runrec.LoadConfig{
 				NumShards:        *numShards,
 				AccountsPerShard: *accounts,
@@ -184,7 +188,10 @@ func main() {
 				TwoPCPrepare:         cfg.TwoPCPrepare,
 				TwoPCPolicy:          cfg.TwoPCPolicy,
 				Fsync:                cfg.Fsync,
+				FsyncSimLatency:      fsyncSimLatencyRecord(*fsyncFlag, *fsyncSim),
 				TwoPCEscrow:          cfg.TwoPCEscrow,
+				WaitMode:             cfg.WaitMode,
+				Protocol:             execMode,
 			},
 			Metrics: runrec.Metrics{
 				Status:             status,
@@ -214,6 +221,13 @@ func main() {
 		}
 		fmt.Fprintf(os.Stderr, "wrote %s\n", path)
 	}
+}
+
+func fsyncSimLatencyRecord(mode string, sim time.Duration) string {
+	if mode != "sim" {
+		return ""
+	}
+	return sim.String()
 }
 
 func splitAddrs(s string) []string {

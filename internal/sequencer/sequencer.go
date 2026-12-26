@@ -64,6 +64,9 @@ type Config struct {
 	// GroupCommitMaxDelay waits this long to gather more epochs into one fsync.
 	// Zero means the fsync itself is the batching window.
 	GroupCommitMaxDelay time.Duration
+	// FsyncSimLatency, when greater than zero, replaces each epoch sync with
+	// a sleep of this duration. Zero uses the real disk sync.
+	FsyncSimLatency time.Duration
 }
 
 // DefaultRebalanceEveryEpochs is 200 ms at 5 ms epochs.
@@ -169,7 +172,7 @@ func Start(cfg Config) (*Sequencer, error) {
 	if cfg.EscrowSlices <= 0 || cfg.EscrowSlices > cfg.NumShards {
 		cfg.EscrowSlices = cfg.NumShards
 	}
-	log, err := epochlog.CreateDelayed(cfg.LogPath, !cfg.NoFsync, cfg.GroupCommitMaxDelay)
+	log, err := epochlog.CreateSimulated(cfg.LogPath, !cfg.NoFsync, cfg.GroupCommitMaxDelay, cfg.FsyncSimLatency)
 	if err != nil {
 		return nil, err
 	}

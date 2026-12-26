@@ -72,6 +72,9 @@ type twopcState struct {
 	locks     *exec.Locks
 	preps     map[string]prepared // txn -> prepared account on this shard
 	committed map[string]struct{} // txn ids whose Commit already applied
+	// commitWait holds Commit retries that arrived while the first
+	// COMMITTED record was still being written. They reply with that write.
+	commitWait map[string][]twopcOp
 	// aborted holds txns aborted before their Prepare ran here, so a late
 	// Prepare cannot lock an account for a transaction that already ended.
 	aborted map[string]struct{}
@@ -130,6 +133,11 @@ func Start2PCEscrow(shardID, numShards, accountsPerShard int, startingBalance in
 
 // Start2PCEscrowDelayed is Start2PCEscrow with a group-commit gathering delay.
 func Start2PCEscrowDelayed(shardID, numShards, accountsPerShard int, startingBalance int64, overrides map[string]int64, logPath string, fsync, escrow bool, groupDelay time.Duration) (*Runtime, error) {
+	return Start2PCEscrowSimulated(shardID, numShards, accountsPerShard, startingBalance, overrides, logPath, fsync, escrow, groupDelay, 0)
+}
+
+// Start2PCEscrowSimulated is Start2PCEscrowDelayed with an optional simulated sync latency.
+func Start2PCEscrowSimulated(shardID, numShards, accountsPerShard int, startingBalance int64, overrides map[string]int64, logPath string, fsync, escrow bool, groupDelay, simLatency time.Duration) (*Runtime, error) {
 	st, err := exec.SeedWith(shardID, numShards, accountsPerShard, startingBalance, overrides)
 	if err != nil {
 		return nil, err
@@ -144,7 +152,7 @@ func Start2PCEscrowDelayed(shardID, numShards, accountsPerShard int, startingBal
 	}
 	var log *durablelog.Writer
 	if logPath != "" {
-		log, err = durablelog.CreateDelayed(logPath, fsync, groupDelay)
+		log, err = durablelog.CreateSimulated(logPath, fsync, groupDelay, simLatency)
 		if err != nil {
 			return nil, err
 		}
@@ -174,7 +182,8 @@ func run2PC(stop <-chan struct{}, state *exec.State, ops <-chan twopcOp, reads <
 		state:     state,
 		locks:     exec.NewLocks(),
 		preps:     make(map[string]prepared),
-		committed: make(map[string]struct{}),
+		committed:  make(map[string]struct{}),
+		commitWait: make(map[string][]twopcOp),
 		aborted:   make(map[string]struct{}),
 		stamp:     make(map[string]int64),
 		log:       log,
@@ -416,6 +425,22 @@ func (ex *twopcState) finishDurable(d durableReply) {
 			return
 		}
 		ex.reply(op, exec.Result{OK: true})
+	case twopcCommit:
+		// The balance change is already applied. Release the lock only
+		// after the COMMITTED record is written, then reply.
+		if _, hot := ex.hot[op.account]; !(ex.escrow && hot) {
+			ex.release(op.account, op.txn)
+		}
+		waiters := ex.commitWait[op.txn]
+		delete(ex.commitWait, op.txn)
+		res := exec.Result{OK: true}
+		if d.err != nil {
+			res = exec.Result{OK: false, Reason: "log_error"}
+		}
+		ex.reply(op, res)
+		for _, waiter := range waiters {
+			ex.reply(waiter, res)
+		}
 	case twopcTransfer:
 		ex.unlockTransfer(op)
 		if d.err != nil {
@@ -459,6 +484,13 @@ func (ex *twopcState) commit(op twopcOp) exec.Result {
 	if _, done := ex.committed[op.txn]; done {
 		// A retried Commit after the first one applied must succeed.
 		// Otherwise a lost reply leaves a debit without its credit.
+		// If the COMMITTED record is still being written, wait for that
+		// write instead of acknowledging early.
+		if _, pending := ex.commitWait[op.txn]; pending {
+			ex.commitWait[op.txn] = append(ex.commitWait[op.txn], op)
+			ex.awaiting = true
+			return exec.Result{}
+		}
 		return exec.Result{OK: true}
 	}
 	prep, ok := ex.preps[op.txn]
@@ -478,15 +510,18 @@ func (ex *twopcState) commit(op twopcOp) exec.Result {
 	delete(ex.stamp, op.txn)
 	ex.committed[op.txn] = struct{}{}
 	if ex.log != nil {
+		ex.commitWait[op.txn] = nil
 		// COMMITTED is not forced. The coordinator already made the
-		// decision durable, and a retry is idempotent.
-		if err := ex.log.AppendNoSync(map[string]any{
+		// decision durable, and a retry is idempotent. The reply waits
+		// until the record is written, but the executor keeps serving
+		// other accounts while that write is pending. The lock stays
+		// held until the write callback releases it.
+		ex.beginDurable(op, map[string]any{
 			"kind":    "committed",
 			"txn":     op.txn,
 			"account": op.account,
-		}); err != nil {
-			return exec.Result{OK: false, Reason: "log_error"}
-		}
+		}, false)
+		return exec.Result{}
 	}
 	if !prep.escrow {
 		ex.release(prep.account, op.txn)

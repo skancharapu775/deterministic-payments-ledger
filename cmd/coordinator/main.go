@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strings"
 	"syscall"
+	"time"
 
 	"google.golang.org/grpc"
 
@@ -29,11 +30,12 @@ func main() {
 	prepare := flag.String("twopc-prepare", coordinator.PrepareSequential, "sequential or parallel prepares")
 	policy := flag.String("twopc-policy", coordinator.PolicyWaitSorted, "wait-sorted, no-wait, or wait-die")
 	decisionLog := flag.String("decision-log", "", "2PC decision log path")
-	fsyncFlag := flag.String("fsync", "on", "fsync each decision log write: on or off")
+	fsyncFlag := flag.String("fsync", "on", "fsync each decision log write: on, off, or sim")
+	fsyncSim := flag.Duration("fsync-sim-latency", time.Millisecond, "simulated sync latency when --fsync=sim")
 	groupDelay := flag.Duration("group-commit-max-delay", 0, "extra wait to gather records into one fsync; 0 lets fsync be the batching window")
 	pprofAddr := flag.String("pprof", "", "if set, serve pprof and enable block profiling")
 	flag.Parse()
-	fsyncOn, err := parseFsync(*fsyncFlag)
+	fsyncOn, simLatency, err := parseFsync(*fsyncFlag, *fsyncSim)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -47,7 +49,7 @@ func main() {
 		log.Fatal(err)
 	}
 	defer co.Close()
-	if err := co.OpenDecisionLogDelayed(*decisionLog, fsyncOn, *groupDelay); err != nil {
+	if err := co.OpenDecisionLogSimulated(*decisionLog, fsyncOn, *groupDelay, simLatency); err != nil {
 		log.Fatal(err)
 	}
 	if *pprofAddr != "" {
@@ -86,14 +88,19 @@ func main() {
 	}
 }
 
-func parseFsync(v string) (bool, error) {
+func parseFsync(v string, sim time.Duration) (bool, time.Duration, error) {
 	switch v {
 	case "on", "":
-		return true, nil
+		return true, 0, nil
 	case "off":
-		return false, nil
+		return false, 0, nil
+	case "sim":
+		if sim <= 0 {
+			return false, 0, errors.New("coordinator: --fsync-sim-latency must be positive when --fsync=sim")
+		}
+		return true, sim, nil
 	default:
-		return false, errors.New("coordinator: --fsync must be on or off")
+		return false, 0, errors.New("coordinator: --fsync must be on, off, or sim")
 	}
 }
 

@@ -19,6 +19,10 @@ import (
 type Options struct {
 	// Sync fsyncs each batch before forced appends return.
 	Sync bool
+	// SimLatency, when greater than zero, replaces the disk sync with a
+	// sleep of this duration. Each log sleeps on its own, so simulated
+	// syncs on different logs overlap. Zero uses the real disk sync.
+	SimLatency time.Duration
 	// MaxDelay waits this long after the first record of a batch for more
 	// records. Zero means no artificial delay.
 	MaxDelay time.Duration
@@ -171,7 +175,7 @@ func (l *Log) drain() {
 			l.commit(batch)
 		default:
 			if l.opt.Sync {
-				_ = syncFile(l.f)
+				_ = l.syncBatch()
 			}
 			return
 		}
@@ -202,7 +206,7 @@ func (l *Log) commit(batch []*request) {
 		}
 	}
 	if err == nil && l.opt.Sync && forced {
-		err = syncFile(l.f)
+		err = l.syncBatch()
 		if err == nil {
 			l.mu.Lock()
 			l.fsyncs++
@@ -225,6 +229,16 @@ func (l *Log) commit(batch []*request) {
 			req.done <- err
 		}
 	}
+}
+
+// syncBatch makes the written batch durable. A simulated sync sleeps and
+// does not touch the disk, so another log's sync can proceed at the same time.
+func (l *Log) syncBatch() error {
+	if l.opt.SimLatency > 0 {
+		time.Sleep(l.opt.SimLatency)
+		return nil
+	}
+	return syncFile(l.f)
 }
 
 // Snapshot returns durability counters collected so far.

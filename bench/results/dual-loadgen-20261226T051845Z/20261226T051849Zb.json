@@ -1,0 +1,71 @@
+{
+  "timestamp": "20261226T051849Zb",
+  "label": "dual-loadgen calvin wait-account escrow-off zipf cross50 fsync-sim-1ms seed3 b",
+  "git": {
+    "commit": "3a0e880e9f1c6bb2cc4f534ce433259a3735b8d6",
+    "dirty": true
+  },
+  "machine": {
+    "os": "darwin",
+    "arch": "arm64",
+    "cpu_model": "Apple M5",
+    "num_cpu": 10,
+    "go_version": "go1.27.3"
+  },
+  "power": {
+    "source": "AC Power",
+    "end": "AC Power",
+    "detail": "Now drawing from 'AC Power'\n -InternalBattery-0 (id=23658595)\t100%; charged; 0:00 remaining present: true"
+  },
+  "config": {
+    "num_shards": 4,
+    "accounts_per_shard": 1000,
+    "starting_balance_cents": 10000000,
+    "rate_per_sec": 30000,
+    "duration_sec": 15,
+    "seed": 4,
+    "payer_mode": "zipf",
+    "zipf_s": 1.2,
+    "hot_placement": "hashed",
+    "min_amount_cents": 1,
+    "max_amount_cents": 100,
+    "shard_addrs": [
+      "127.0.0.1:50051",
+      "127.0.0.1:50052",
+      "127.0.0.1:50053",
+      "127.0.0.1:50054"
+    ],
+    "mode": "sequencer",
+    "cross_shard_pct": 50,
+    "epoch_ms": 5,
+    "inject_delay": "500µs",
+    "request_timeout": "15m0s",
+    "max_drain": "20s",
+    "dedupe_epochs": 4000,
+    "escrow": "off",
+    "hot_accounts": 10,
+    "hot_balances": "acct-003318=11754870,acct-000492=5116605,acct-003397=3145375,acct-003048=2227132,acct-003073=1703939,acct-002075=1369104,acct-000658=1137890,acct-003632=969416,acct-000951=841641,acct-001477=741683",
+    "fsync": "sim",
+    "fsync_sim_latency": "1ms",
+    "wait_mode": "account",
+    "protocol": "sequencer"
+  },
+  "metrics": {
+    "status": "drained",
+    "in_flight": 0,
+    "throughput_ok_per_sec": 30004.6,
+    "drain_seconds": 0.007613042,
+    "p50_micros": 7175,
+    "p99_micros": 10743,
+    "p999_micros": 13839,
+    "ok_p50_micros": 7175,
+    "ok_p99_micros": 10743,
+    "ok_p999_micros": 13839,
+    "scheduled": 450069,
+    "completed": 450069,
+    "ok": 450069,
+    "success_rate": 1,
+    "lock_conflicts": 0,
+    "rejections_by_reason": {}
+  }
+}

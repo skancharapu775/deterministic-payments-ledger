@@ -74,6 +74,7 @@ type Config struct {
 	TwoPCPolicy  string
 	Fsync        string
 	TwoPCEscrow  string
+	WaitMode     string
 }
 
 // Stats summarizes a completed run.
