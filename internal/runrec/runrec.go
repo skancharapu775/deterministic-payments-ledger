@@ -276,6 +276,7 @@ var indexHeader = []string{
 	"escrow", "hot_accounts", "retries", "duplicates", "unknown",
 	"false_rejection_rate", "rebalances_per_sec", "hot_placement",
 	"twopc_prepare", "twopc_policy", "fsync", "twopc_escrow",
+	"wait_mode", "power_source", "fsync_sim_latency",
 }
 
 func appendIndex(dir string, r Result) error {
@@ -389,6 +390,9 @@ func indexRow(r Result) []string {
 		r.Config.TwoPCPolicy,
 		r.Config.Fsync,
 		r.Config.TwoPCEscrow,
+		r.Config.WaitMode,
+		r.Power.Source,
+		r.Config.FsyncSimLatency,
 	}
 }
 

@@ -1,0 +1,71 @@
+{
+  "timestamp": "20261226T050122Zb",
+  "label": "dual-loadgen calvin wait-account escrow-on zipf cross50 fsync-sim-1ms b",
+  "git": {
+    "commit": "2445783568b600e5446c7522600be0700485c224",
+    "dirty": true
+  },
+  "machine": {
+    "os": "darwin",
+    "arch": "arm64",
+    "cpu_model": "Apple M5",
+    "num_cpu": 10,
+    "go_version": "go1.27.3"
+  },
+  "power": {
+    "source": "AC Power",
+    "end": "AC Power",
+    "detail": "Now drawing from 'AC Power'\n -InternalBattery-0 (id=23658595)\t100%; charged; 0:00 remaining present: true"
+  },
+  "config": {
+    "num_shards": 4,
+    "accounts_per_shard": 1000,
+    "starting_balance_cents": 10000000,
+    "rate_per_sec": 40000,
+    "duration_sec": 15,
+    "seed": 2,
+    "payer_mode": "zipf",
+    "zipf_s": 1.2,
+    "hot_placement": "hashed",
+    "min_amount_cents": 1,
+    "max_amount_cents": 100,
+    "shard_addrs": [
+      "127.0.0.1:50051",
+      "127.0.0.1:50052",
+      "127.0.0.1:50053",
+      "127.0.0.1:50054"
+    ],
+    "mode": "sequencer",
+    "cross_shard_pct": 50,
+    "epoch_ms": 5,
+    "inject_delay": "500µs",
+    "request_timeout": "15m0s",
+    "max_drain": "20s",
+    "dedupe_epochs": 4000,
+    "escrow": "on",
+    "hot_accounts": 10,
+    "hot_balances": "acct-000872=15673160,acct-001877=6822139,acct-002090=4193833,acct-000592=2969509,acct-000309=2271918,acct-002459=1825472,acct-003889=1517187,acct-003463=1292554,acct-001645=1122188,acct-000333=988910",
+    "fsync": "sim",
+    "fsync_sim_latency": "1ms",
+    "wait_mode": "account",
+    "protocol": "sequencer"
+  },
+  "metrics": {
+    "status": "drained",
+    "in_flight": 0,
+    "throughput_ok_per_sec": 40066,
+    "drain_seconds": 0.006559125,
+    "p50_micros": 9175,
+    "p99_micros": 156287,
+    "p999_micros": 198527,
+    "ok_p50_micros": 9175,
+    "ok_p99_micros": 156287,
+    "ok_p999_micros": 198527,
+    "scheduled": 600990,
+    "completed": 600990,
+    "ok": 600990,
+    "success_rate": 1,
+    "lock_conflicts": 0,
+    "rejections_by_reason": {}
+  }
+}

@@ -1,0 +1,107 @@
+{
+  "timestamp": "20261225T233908Z",
+  "label": "phase-c c3 2pc parallel no-wait escrow-on uniform cross0 30000",
+  "git": {
+    "commit": "63d7f8da2d29ae65ff4a391171e53e35ccf99b6c",
+    "dirty": true
+  },
+  "machine": {
+    "os": "darwin",
+    "arch": "arm64",
+    "cpu_model": "Apple M5",
+    "num_cpu": 10,
+    "go_version": "go1.27.3"
+  },
+  "power": {
+    "source": "AC Power",
+    "start": "AC Power",
+    "end": "AC Power",
+    "detail": "Now drawing from 'AC Power'\n -InternalBattery-0 (id=23658595)\t70%; charging; 2:38 remaining present: true"
+  },
+  "config": {
+    "num_shards": 4,
+    "accounts_per_shard": 1000,
+    "starting_balance_cents": 10000000,
+    "rate_per_sec": 30000,
+    "duration_sec": 15,
+    "seed": 1,
+    "payer_mode": "uniform",
+    "zipf_s": 1.2,
+    "hot_placement": "hashed",
+    "min_amount_cents": 1,
+    "max_amount_cents": 100,
+    "shard_addrs": [
+      "127.0.0.1:50051",
+      "127.0.0.1:50052",
+      "127.0.0.1:50053",
+      "127.0.0.1:50054"
+    ],
+    "mode": "2pc",
+    "cross_shard_pct": 0,
+    "epoch_ms": 5,
+    "inject_delay": "500µs",
+    "request_timeout": "2m0s",
+    "max_drain": "1m0s",
+    "dedupe_epochs": 4000,
+    "escrow": "off",
+    "hot_accounts": 10,
+    "rebalance_threshold": 0.25,
+    "rebalance_every_epochs": 40,
+    "hot_balances": "acct-000872=6818,acct-001877=6818,acct-002090=6818,acct-000592=6818,acct-000309=6818,acct-002459=6818,acct-003889=6818,acct-003463=6818,acct-001645=6818,acct-000333=6818",
+    "twopc_prepare": "parallel",
+    "twopc_policy": "no-wait",
+    "fsync": "on",
+    "twopc_escrow": "on",
+    "wait_mode": "shard",
+    "protocol": "2pc"
+  },
+  "metrics": {
+    "status": "drained",
+    "in_flight": 0,
+    "throughput_ok_per_sec": 29991.4,
+    "drain_seconds": 0.109800292,
+    "p50_micros": 35903,
+    "p99_micros": 184319,
+    "p999_micros": 320767,
+    "ok_p50_micros": 35903,
+    "ok_p99_micros": 184319,
+    "ok_p999_micros": 320767,
+    "scheduled": 449871,
+    "completed": 449871,
+    "ok": 449871,
+    "success_rate": 1,
+    "lock_conflicts": 0,
+    "rejections_by_reason": {},
+    "cpu_seconds": {
+      "coordinator0": 21.03,
+      "coordinator1": 20.98,
+      "shard0": 10.01,
+      "shard1": 10.01,
+      "shard2": 10.05,
+      "shard3": 9.99
+    }
+  },
+  "checker": {
+    "pass": true,
+    "invariants": [
+      {
+        "id": "I1",
+        "pass": true,
+        "detail": "all 4000 balances \u003e= 0"
+      },
+      {
+        "id": "I2",
+        "pass": true,
+        "detail": "total 39900068180 cents"
+      },
+      {
+        "id": "ACCOUNTS",
+        "pass": true,
+        "detail": "4000 accounts"
+      }
+    ],
+    "expected_total_cents": 39900068180,
+    "actual_total_cents": 39900068180,
+    "accounts": 4000
+  }
+}

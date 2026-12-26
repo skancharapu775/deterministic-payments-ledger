@@ -1,0 +1,123 @@
+{
+  "timestamp": "20261225T220820Z",
+  "label": "phase-c c1 calvin wait-shard escrow-on zipf1.2 cross50 4000",
+  "git": {
+    "commit": "3ac31ada1949b8ff3354fde308f058cafb5c62fa",
+    "dirty": true
+  },
+  "machine": {
+    "os": "darwin",
+    "arch": "arm64",
+    "cpu_model": "Apple M5",
+    "num_cpu": 10,
+    "go_version": "go1.27.3"
+  },
+  "config": {
+    "num_shards": 4,
+    "accounts_per_shard": 1000,
+    "starting_balance_cents": 10000000,
+    "rate_per_sec": 4000,
+    "duration_sec": 15,
+    "seed": 1,
+    "payer_mode": "zipf",
+    "zipf_s": 1.2,
+    "hot_placement": "hashed",
+    "min_amount_cents": 1,
+    "max_amount_cents": 100,
+    "shard_addrs": [
+      "127.0.0.1:50051",
+      "127.0.0.1:50052",
+      "127.0.0.1:50053",
+      "127.0.0.1:50054"
+    ],
+    "mode": "sequencer",
+    "cross_shard_pct": 50,
+    "epoch_ms": 5,
+    "inject_delay": "500µs",
+    "request_timeout": "15m0s",
+    "max_drain": "1m0s",
+    "dedupe_epochs": 4000,
+    "escrow": "on",
+    "hot_accounts": 10,
+    "rebalance_threshold": 0.25,
+    "rebalance_every_epochs": 40,
+    "hot_balances": "acct-000872=783658,acct-001877=341107,acct-002090=209692,acct-000592=148476,acct-000309=113596,acct-002459=91274,acct-003889=75860,acct-003463=64628,acct-001645=56110,acct-000333=49446",
+    "twopc_prepare": "sequential",
+    "twopc_policy": "wait-sorted",
+    "fsync": "on",
+    "twopc_escrow": "off",
+    "wait_mode": "shard",
+    "protocol": "sequencer"
+  },
+  "metrics": {
+    "status": "drained",
+    "in_flight": 0,
+    "throughput_ok_per_sec": 4004.6,
+    "drain_seconds": 0.00740575,
+    "p50_micros": 7443,
+    "p99_micros": 13511,
+    "p999_micros": 16655,
+    "ok_p50_micros": 7443,
+    "ok_p99_micros": 13511,
+    "ok_p999_micros": 16655,
+    "scheduled": 60069,
+    "completed": 60069,
+    "ok": 60069,
+    "success_rate": 1,
+    "lock_conflicts": 0,
+    "rejections_by_reason": {},
+    "cpu_seconds": {
+      "sequencer": 3.82,
+      "shard0": 1.21,
+      "shard1": 1.21,
+      "shard2": 1.21,
+      "shard3": 1.2
+    }
+  },
+  "checker": {
+    "pass": true,
+    "invariants": [
+      {
+        "id": "I1",
+        "pass": true,
+        "detail": "all 4030 balances \u003e= 0"
+      },
+      {
+        "id": "I2",
+        "pass": true,
+        "detail": "total 39901933847 cents"
+      },
+      {
+        "id": "ACCOUNTS",
+        "pass": true,
+        "detail": "4000 accounts"
+      },
+      {
+        "id": "I3",
+        "pass": true,
+        "detail": "replay matches dump: 4000 balances, 30 slices, 60069 idempotency keys"
+      },
+      {
+        "id": "I5",
+        "pass": true,
+        "detail": "0 keys seen again, 0 duplicate occurrences, none applied twice within the 4000-epoch window"
+      }
+    ],
+    "expected_total_cents": 39901933847,
+    "actual_total_cents": 39901933847,
+    "accounts": 4000,
+    "escrow": {
+      "epochs": 2997,
+      "promotes": 10,
+      "rebalances": 1596,
+      "reads": 0,
+      "transfers": 60069,
+      "applied": 60069,
+      "duplicates": 0,
+      "rejected": 0,
+      "slice_insufficient": 0,
+      "false_rejections": 0,
+      "false_rejection_rate": 0
+    }
+  }
+}

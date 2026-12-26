@@ -67,6 +67,14 @@ def main() -> None:
                 str(m.get("unknown_outcomes", 0)),
                 false_rejection_rate(r),
                 rebalances_per_sec(r),
+                c.get("hot_placement", ""),
+                c.get("twopc_prepare", ""),
+                c.get("twopc_policy", ""),
+                c.get("fsync", ""),
+                c.get("twopc_escrow", ""),
+                c.get("wait_mode", ""),
+                (r.get("power") or {}).get("source", ""),
+                c.get("fsync_sim_latency", ""),
             ]
         )
     out = os.path.join(RESULTS, "index.csv")
@@ -99,6 +107,14 @@ def main() -> None:
                 "unknown",
                 "false_rejection_rate",
                 "rebalances_per_sec",
+                "hot_placement",
+                "twopc_prepare",
+                "twopc_policy",
+                "fsync",
+                "twopc_escrow",
+                "wait_mode",
+                "power_source",
+                "fsync_sim_latency",
             ]
         )
         w.writerows(rows)
