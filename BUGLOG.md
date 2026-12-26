@@ -358,9 +358,29 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Date / milestone: 2026-12-26 / raft-failover
 - Symptom: Replicated Calvin wait-account, Zipf 1.2 seed 1, escrow off, sim 1ms fsync, 50% cross-shard, 500µs delay, sustained 26k/s (`bench/results/repl-diag-20261226T191600Z/20261226T192532Z.json`: drain 0.05s, p99 94ms, success ≥ 0.99). 27k/s saturated twice with elections and `not_leader`. 40k/s collapsed to about 2.4k ok/s, success 0.09, drain 20s (`bench/results/repl-cost-20261226T184327Z/20261226T184327Z.json`). At 26k/s each sequencer Raft log recorded about two Persist fsyncs per epoch plus one epoch-log fsync.
 - How it was found: Rate sweep and saturation diagnosis in `bench/results/repl-diag-20261226T191600Z/diagnosis.txt` after the Milestone 4 replication-cost grid.
-- Root cause:
-- Fix:
+- Root cause: `Sequencer.loop` closed one epoch at a time and waited for Raft commit, apply, epoch-log fsync, and all twelve shard sends. `raftseq.Node.loop` handled Tick and Ready on one goroutine, so persist and apply stalled heartbeats. Under overload, followers timed out and elected, and clients saw `not_leader`.
+- Fix: `Store.PersistReady` writes entries and hard state together. `Sequencer.RecordCommitted` writes the checker log without a second fsync. `Sequencer.proposeReplicated` pipelines epochs. `Sequencer.sendEpoch` queues per-peer senders. `Node.tickLoop`, `readyLoop`, and `applyLoop` keep heartbeats off persist and apply. `TestPersistEntriesAndHardStateShareOneFsync`, `TestAppendWrittenSurvivesCloseWithoutPerEpochFsync`, `TestPipelinedEpochsStayInOrder`, `TestSlowPersistDoesNotElectNewLeader`, `TestAsyncSendDoesNotBlockTheNextEpoch`.
 - Invariant protected: none
 - What I learned:
-- Status: open
+- Status: resolved
+
+## BUG-036: each epoch paid two Raft fsyncs and a separate epoch-log fsync
+- Date / milestone: 2026-12-26 / raft-failover
+- Symptom: At 26k/s, sequencer Raft logs recorded about 263 fsyncs/s and each epoch log recorded about 138 fsyncs/s, with `records_per_fsync` 1.00. Diagnosis counted about two Raft Persist fsyncs per epoch (entry Ready, then hard-state Ready) plus one epoch-log fsync.
+- How it was found: Durability stats beside `bench/results/repl-diag-20261226T191600Z/20261226T192532Z`.
+- Root cause: etcd Raft often emits entries and the commit HardState in separate Ready messages, and `handleReady` fsynced both. `RecordCommitted` then fsynced `epochs.log` even though the epoch was already durable in the Raft log.
+- Fix: `Store.PersistReady` combines entries and hard state in one write and fsyncs only when `Ready.MustSync`. `Sequencer.RecordCommitted` uses `epochlog.Writer.AppendWritten` on a Raft-backed node. Close still syncs the checker file. `TestPersistEntriesAndHardStateShareOneFsync`, `TestCommitOnlyHardStateDoesNotForceFsync`, `TestAppendWrittenSurvivesCloseWithoutPerEpochFsync`.
+- Invariant protected: I3
+- What I learned:
+- Status: resolved
+
+## BUG-037: serial epoch release blocked Raft heartbeats under load
+- Date / milestone: 2026-12-26 / raft-failover
+- Symptom: Replicated Calvin 40k/s zipf seed 1 produced about 20 epochs/s and collapsed with elections. The next epoch could not start until `Propose` and `sendEpoch` returned. `Node.loop` could not Tick while `handleReady` persisted or applied.
+- How it was found: `bench/results/repl-diag-20261226T191600Z/diagnosis.txt`.
+- Root cause: Epoch proposal, durable apply, and twelve shard sends were serialized. Tick shared a select with Ready handling, so a slow persist or apply delayed heartbeats past the election timeout.
+- Fix: `Sequencer.proposeReplicated` allows several epochs in Raft at once. Apply and send stay in epoch order. `sendEpoch` hands each epoch to per-peer senders and does not wait for all twelve replicas; shards still gap-fetch. `Node.tickLoop` runs independently of `readyLoop` and `applyLoop`. `TestPipelinedEpochsStayInOrder`, `TestAsyncSendDoesNotBlockTheNextEpoch`, `TestSlowPersistDoesNotElectNewLeader`.
+- Invariant protected: I3
+- What I learned:
+- Status: resolved
 

@@ -51,6 +51,16 @@ func CreateSimulated(path string, sync bool, maxDelay, simLatency time.Duration)
 
 // Append writes one epoch and waits until it is durable.
 func (w *Writer) Append(ep *pb.Epoch) error {
+	return w.append(ep, true)
+}
+
+// AppendWritten writes one epoch and waits until it is in the file.
+// It does not wait for that record's fsync. Close still syncs the file.
+func (w *Writer) AppendWritten(ep *pb.Epoch) error {
+	return w.append(ep, false)
+}
+
+func (w *Writer) append(ep *pb.Epoch, force bool) error {
 	b, err := proto.Marshal(ep)
 	if err != nil {
 		return err
@@ -58,7 +68,10 @@ func (w *Writer) Append(ep *pb.Epoch) error {
 	rec := make([]byte, 4+len(b))
 	binary.BigEndian.PutUint32(rec[:4], uint32(len(b)))
 	copy(rec[4:], b)
-	return w.log.Append(rec)
+	if force {
+		return w.log.Append(rec)
+	}
+	return w.log.AppendWritten(rec)
 }
 
 // Snapshot returns the durability counters collected so far.

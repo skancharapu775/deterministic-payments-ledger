@@ -97,6 +97,14 @@ func replay(path string, mem *raft.MemoryStorage) error {
 // Persist writes entries and hard state and waits until the batch is durable.
 // Raft must not acknowledge a peer until Persist returns.
 func (s *Store) Persist(entries []*pb.Entry, hs *pb.HardState) error {
+	return s.PersistReady(entries, hs, true)
+}
+
+// PersistReady writes entries and hard state in one record batch.
+// mustSync is Ready.MustSync: new entries and vote or term changes are
+// fsynced before Raft messages are sent. A commit-index-only HardState is
+// written without a second fsync; a later forced Persist, or Close, syncs it.
+func (s *Store) PersistReady(entries []*pb.Entry, hs *pb.HardState, mustSync bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var payload []byte
@@ -117,7 +125,13 @@ func (s *Store) Persist(entries []*pb.Entry, hs *pb.HardState) error {
 	if len(payload) == 0 {
 		return nil
 	}
-	if err := s.log.Append(payload); err != nil {
+	var err error
+	if mustSync {
+		err = s.log.Append(payload)
+	} else {
+		err = s.log.AppendWritten(payload)
+	}
+	if err != nil {
 		return err
 	}
 	if len(entries) > 0 {
@@ -129,6 +143,14 @@ func (s *Store) Persist(entries []*pb.Entry, hs *pb.HardState) error {
 		return s.mem.SetHardState(hs)
 	}
 	return nil
+}
+
+// Stats returns durability counters for the Raft log.
+func (s *Store) Stats() groupcommit.Stats {
+	if s == nil || s.log == nil {
+		return groupcommit.Stats{}
+	}
+	return s.log.Snapshot()
 }
 
 func appendRecord(dst []byte, kind byte, payload []byte) []byte {

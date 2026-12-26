@@ -2,6 +2,7 @@ package sequencer
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"path/filepath"
 	"testing"
@@ -118,6 +119,47 @@ func TestSubmitSameAndCrossShard(t *testing.T) {
 			t.Fatalf("epoch number %d, want %d", ep.GetNumber(), n)
 		}
 		n++
+	}
+}
+
+func TestAsyncSendDoesNotBlockTheNextEpoch(t *testing.T) {
+	const shards, per, start = 2, 8, int64(500)
+	shardAddrs, _, stopShards := startShards(t, shards, per, start)
+	defer stopShards()
+
+	logPath := filepath.Join(t.TempDir(), "epochs.log")
+	seq, err := Start(Config{
+		ShardAddrs: shardAddrs,
+		NumShards:  shards,
+		EpochMs:    5,
+		EpochMax:   1,
+		LogPath:    logPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer seq.Close()
+
+	groups, err := shardmap.Accounts(shards, per)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	started := time.Now()
+	for i := 0; i < 8; i++ {
+		res, err := seq.Submit(ctx, &pb.TransferRequest{
+			IdempotencyKey: fmt.Sprintf("async-%d", i),
+			From:           groups[0][0],
+			To:             groups[1][0],
+			AmountCents:    1,
+		})
+		if err != nil || !res.GetOk() {
+			t.Fatalf("submit %d: %v %+v", i, err, res)
+		}
+	}
+	if time.Since(started) > 3*time.Second {
+		t.Fatal("pipelined submits stalled")
 	}
 }
 

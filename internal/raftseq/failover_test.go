@@ -158,6 +158,16 @@ type cluster struct {
 
 func startCluster(t *testing.T) *cluster {
 	t.Helper()
+	return startClusterWith(t, false, 0)
+}
+
+func startClusterSync(t *testing.T, sim time.Duration) *cluster {
+	t.Helper()
+	return startClusterWith(t, true, sim)
+}
+
+func startClusterWith(t *testing.T, sync bool, sim time.Duration) *cluster {
+	t.Helper()
 	const shards, per = 2, 8
 	shardAddrs := make([]string, shards)
 	shardLis := make([]net.Listener, shards)
@@ -201,17 +211,20 @@ func startCluster(t *testing.T) *cluster {
 	nodes := make([]*Node, 3)
 	for i := 0; i < 3; i++ {
 		n, err := Start(Config{
-			ID:       uint64(i + 1),
-			Addr:     seqAddrs[i],
-			Peers:    peers,
-			RaftLog:  filepath.Join(dir, fmt.Sprintf("raft-%d.log", i+1)),
-			EpochLog: filepath.Join(dir, fmt.Sprintf("epochs-%d.log", i+1)),
-			Sync:     false,
+			ID:         uint64(i + 1),
+			Addr:       seqAddrs[i],
+			Peers:      peers,
+			RaftLog:    filepath.Join(dir, fmt.Sprintf("raft-%d.log", i+1)),
+			EpochLog:   filepath.Join(dir, fmt.Sprintf("epochs-%d.log", i+1)),
+			Sync:       sync,
+			SimLatency: sim,
 			Sequencer: sequencer.Config{
-				ShardAddrs: shardAddrs,
-				NumShards:  shards,
-				EpochMs:    5,
-				EpochMax:   64,
+				ShardAddrs:      shardAddrs,
+				NumShards:       shards,
+				EpochMs:         5,
+				EpochMax:        64,
+				NoFsync:         !sync,
+				FsyncSimLatency: sim,
 			},
 		})
 		if err != nil {
@@ -407,4 +420,82 @@ func (c *cluster) assertBalances(t *testing.T, groups [][]string, start int64) {
 	_ = groups
 	_ = start
 	time.Sleep(100 * time.Millisecond)
+}
+
+func TestPipelinedEpochsStayInOrder(t *testing.T) {
+	c := startCluster(t)
+	defer c.stop()
+	leader := c.waitLeader(t)
+	c.waitReady(t, leader)
+	groups, err := shardmap.Accounts(2, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const n = 20
+	errCh := make(chan error, n)
+	for i := 0; i < n; i++ {
+		go func(i int) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			res, err := c.submit(ctx, leader, &pb.TransferRequest{
+				IdempotencyKey: fmt.Sprintf("pipe-%d", i),
+				From:           groups[0][0],
+				To:             groups[0][1],
+				AmountCents:    1,
+			})
+			if err != nil {
+				errCh <- err
+				return
+			}
+			if !res.GetOk() {
+				errCh <- fmt.Errorf("submit %d: %s", i, res.GetReason())
+				return
+			}
+			errCh <- nil
+		}(i)
+	}
+	for i := 0; i < n; i++ {
+		if err := <-errCh; err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.assertEpochs(t, leader)
+	eps := c.nodes[leader].CommittedFrom(1)
+	if len(eps) < 2 {
+		t.Fatalf("expected several committed epochs, got %d", len(eps))
+	}
+}
+
+func TestSlowPersistDoesNotElectNewLeader(t *testing.T) {
+	c := startClusterSync(t, 8*time.Millisecond)
+	defer c.stop()
+	leader := c.waitLeader(t)
+	c.waitReady(t, leader)
+	term := c.nodes[leader].Term()
+	groups, err := shardmap.Accounts(2, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(800 * time.Millisecond)
+	i := 0
+	for time.Now().Before(deadline) {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		res, err := c.submit(ctx, leader, &pb.TransferRequest{
+			IdempotencyKey: fmt.Sprintf("tick-%d", i),
+			From:           groups[0][2],
+			To:             groups[0][3],
+			AmountCents:    1,
+		})
+		cancel()
+		if err != nil || !res.GetOk() {
+			t.Fatalf("submit during slow persist: %v %+v", err, res)
+		}
+		i++
+	}
+	if got := c.nodes[leader].Term(); got != term {
+		t.Fatalf("term changed from %d to %d under slow persist", term, got)
+	}
+	if !c.nodes[leader].IsLeader() {
+		t.Fatal("leader lost leadership while persist was slow")
+	}
 }

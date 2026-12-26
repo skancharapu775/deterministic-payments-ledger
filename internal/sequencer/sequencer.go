@@ -32,11 +32,16 @@ const redirectPrefix = "redirect:"
 // unreplicated sequencer used by earlier milestones.
 type Replica interface {
 	Propose(payments []*pb.Payment) (*pb.Epoch, error)
+	ProposeAsync(payments []*pb.Payment) (uint64, error)
 	LeaderAddr() string
 	Term() uint64
 	IsLeader() bool
 	CommittedFrom(from int64) []*pb.Epoch
 }
+
+// maxInflightEpochs bounds how many unreplicated-to-shards epochs may sit in
+// Raft at once. Apply and send still run strictly in epoch order.
+const maxInflightEpochs = 64
 
 // RedirectError tells the client which address currently leads.
 func RedirectError(addr string) error {
@@ -188,6 +193,14 @@ type Sequencer struct {
 
 	committed []*pb.Epoch
 	leading   bool
+
+	propQueue [][]pending
+	inflight  chan struct{}
+
+	sendMu   sync.Mutex
+	senders  []chan *pb.Epoch
+	sendWG   sync.WaitGroup
+	sendOnce sync.Once
 }
 
 // closeDrainTimeout bounds how long Close waits for shards to acknowledge the
@@ -241,12 +254,15 @@ func Start(cfg Config) (*Sequencer, error) {
 		donorTurn: make(map[string]int),
 		stop:      make(chan struct{}),
 		loopDone:  make(chan struct{}),
+
+		inflight: make(chan struct{}, maxInflightEpochs),
 	}
 	if cfg.Replica == nil {
 		if err := s.openStreams(); err != nil {
 			s.Close()
 			return nil, err
 		}
+		s.startSenders()
 		s.leading = true
 		s.promoteHot()
 		s.wg.Add(1)
@@ -367,6 +383,7 @@ func (s *Sequencer) BecomeLeader() {
 			return
 		}
 	}
+	s.startSenders()
 	s.rebuildEscrowFromLog()
 	s.promoteHot()
 	s.mu.Lock()
@@ -398,10 +415,28 @@ func (s *Sequencer) rebuildEscrowFromLog() {
 func (s *Sequencer) BecomeFollower() {
 	s.mu.Lock()
 	s.leading = false
+	pending := s.propQueue
+	s.propQueue = nil
 	s.mu.Unlock()
+	for _, batch := range pending {
+		for _, item := range batch {
+			if item.reply != nil {
+				item.reply <- outcome{reason: "not_leader"}
+			}
+		}
+	}
+	for {
+		select {
+		case <-s.inflight:
+		default:
+			return
+		}
+	}
 }
 
 // RecordCommitted appends a committed epoch to the checker log.
+// A Raft-backed sequencer writes without a second fsync: the epoch is already
+// durable in the Raft log. Close still syncs the checker file.
 func (s *Sequencer) RecordCommitted(ep *pb.Epoch) error {
 	s.mu.Lock()
 	s.committed = append(s.committed, ep)
@@ -409,7 +444,43 @@ func (s *Sequencer) RecordCommitted(ep *pb.Epoch) error {
 	if s.log == nil {
 		return nil
 	}
+	if s.cfg.Replica != nil {
+		return s.log.AppendWritten(ep)
+	}
 	return s.log.Append(ep)
+}
+
+// ReleaseCommitted registers client waiters for a committed epoch and queues
+// it to the shard senders. Apply and send stay in epoch order.
+func (s *Sequencer) ReleaseCommitted(ep *pb.Epoch) {
+	s.mu.Lock()
+	leading := s.leading
+	var batch []pending
+	ok := false
+	if leading && len(s.propQueue) > 0 {
+		batch = s.propQueue[0]
+		s.propQueue = s.propQueue[1:]
+		ok = true
+	}
+	if ep.GetNumber() >= s.next {
+		s.next = ep.GetNumber() + 1
+	}
+	s.mu.Unlock()
+	if !leading || !ok {
+		if ok {
+			select {
+			case <-s.inflight:
+			default:
+			}
+		}
+		return
+	}
+	s.armEpoch(ep, batch)
+	_ = s.sendEpoch(ep)
+	select {
+	case <-s.inflight:
+	default:
+	}
 }
 
 // Close stops epoching and closes shard connections.
@@ -427,6 +498,8 @@ func (s *Sequencer) Close() {
 	}
 	if s.loopStarted {
 		<-s.loopDone
+		s.waitInflight()
+		s.stopSenders()
 		deadline := time.Now().Add(closeDrainTimeout)
 		for time.Now().Before(deadline) {
 			s.mu.Lock()
@@ -437,6 +510,8 @@ func (s *Sequencer) Close() {
 			}
 			time.Sleep(2 * time.Millisecond)
 		}
+	} else {
+		s.stopSenders()
 	}
 	s.streamMu.Lock()
 	conns := append([]*grpc.ClientConn(nil), s.conns...)
@@ -583,12 +658,18 @@ func (s *Sequencer) loop() {
 		if len(batch) == 0 && len(sys) == 0 {
 			return
 		}
-		s.closeEpoch(append(sys, batch...))
+		ops := append(sys, batch...)
+		if s.cfg.Replica != nil {
+			s.proposeReplicated(ops)
+		} else {
+			s.closeEpoch(ops)
+		}
 		batch = nil
 	}
 	for {
 		select {
 		case <-s.stop:
+			flush()
 			return
 		case item := <-s.inbox:
 			s.mu.Lock()
@@ -648,6 +729,64 @@ func (s *Sequencer) closeEpoch(batch []pending) {
 		}
 	}
 
+	s.armEpoch(ep, batch)
+
+	if err := s.sendEpoch(ep); err != nil {
+		s.failEpoch(ep.GetNumber(), "stream_error")
+	}
+}
+
+func (s *Sequencer) proposeReplicated(batch []pending) {
+	select {
+	case <-s.stop:
+		for _, item := range batch {
+			if item.reply != nil {
+				item.reply <- outcome{reason: "not_leader"}
+			}
+		}
+		return
+	case s.inflight <- struct{}{}:
+	}
+	var payments []*pb.Payment
+	for _, item := range batch {
+		payments = append(payments, item.op)
+	}
+	s.mu.Lock()
+	s.propQueue = append(s.propQueue, batch)
+	s.next++
+	s.mu.Unlock()
+	if _, err := s.cfg.Replica.ProposeAsync(payments); err != nil {
+		s.mu.Lock()
+		if n := len(s.propQueue); n > 0 {
+			s.propQueue = s.propQueue[:n-1]
+		}
+		s.mu.Unlock()
+		select {
+		case <-s.inflight:
+		default:
+		}
+		for _, item := range batch {
+			if item.reply != nil {
+				item.reply <- outcome{reason: "not_leader"}
+			}
+		}
+	}
+}
+
+func (s *Sequencer) waitInflight() {
+	deadline := time.Now().Add(closeDrainTimeout)
+	for time.Now().Before(deadline) {
+		s.mu.Lock()
+		left := len(s.propQueue)
+		s.mu.Unlock()
+		if left == 0 && len(s.inflight) == 0 {
+			return
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+func (s *Sequencer) armEpoch(ep *pb.Epoch, batch []pending) {
 	s.mu.Lock()
 	if ep.GetNumber() >= s.next {
 		s.next = ep.GetNumber() + 1
@@ -666,37 +805,57 @@ func (s *Sequencer) closeEpoch(batch []pending) {
 	}
 	s.waiting[ep.GetNumber()] = wait
 	s.mu.Unlock()
+}
 
-	if err := s.sendEpoch(ep); err != nil {
-		s.failEpoch(ep.GetNumber(), "stream_error")
+func (s *Sequencer) startSenders() {
+	s.sendOnce.Do(func() {
+		s.sendMu.Lock()
+		defer s.sendMu.Unlock()
+		s.senders = make([]chan *pb.Epoch, len(s.cfg.ShardAddrs))
+		for i := range s.cfg.ShardAddrs {
+			ch := make(chan *pb.Epoch, 256)
+			s.senders[i] = ch
+			s.sendWG.Add(1)
+			go s.peerSendLoop(i, ch)
+		}
+	})
+}
+
+func (s *Sequencer) stopSenders() {
+	s.sendMu.Lock()
+	senders := s.senders
+	s.senders = nil
+	s.sendMu.Unlock()
+	for _, ch := range senders {
+		if ch != nil {
+			close(ch)
+		}
+	}
+	s.sendWG.Wait()
+}
+
+func (s *Sequencer) peerSendLoop(i int, ch <-chan *pb.Epoch) {
+	defer s.sendWG.Done()
+	for ep := range ch {
+		_ = s.sendOne(i, ep)
 	}
 }
 
-// sendEpoch delivers ep to every reachable replica. One live replica is
-// enough for a shard: the others apply the same committed epoch, and a
-// restarted replica catches up from the log. Sends run together so a
-// killed replica whose TCP connection has not failed yet cannot stall
-// the rest of the epoch.
+// sendEpoch queues ep on every per-peer sender and returns without waiting
+// for the twelve shard replicas. A replica that misses the epoch fetches the
+// gap from the sequencer. One live replica is enough for a shard.
 func (s *Sequencer) sendEpoch(ep *pb.Epoch) error {
-	delivered := make([]bool, s.cfg.NumShards)
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-	for i := range s.cfg.ShardAddrs {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			if s.sendOne(i, ep) {
-				mu.Lock()
-				delivered[i/s.replicas()] = true
-				mu.Unlock()
-			}
-		}(i)
+	s.sendMu.Lock()
+	senders := append([]chan *pb.Epoch(nil), s.senders...)
+	s.sendMu.Unlock()
+	if len(senders) == 0 {
+		return fmt.Errorf("sequencer: epoch senders are not running")
 	}
-	wg.Wait()
-	for shard, ok := range delivered {
-		if !ok {
-			return fmt.Errorf("sequencer: no replica of shard %d received epoch %d", shard, ep.GetNumber())
+	for _, ch := range senders {
+		if ch == nil {
+			continue
 		}
+		ch <- ep
 	}
 	return nil
 }

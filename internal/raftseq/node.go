@@ -63,8 +63,9 @@ type Node struct {
 	peers  map[uint64]pb.RaftTransportClient
 	conns  []*grpc.ClientConn
 
-	stop chan struct{}
-	wg   sync.WaitGroup
+	stop    chan struct{}
+	applyCh chan []*raftpb.Entry
+	wg      sync.WaitGroup
 }
 
 type proposeResult struct {
@@ -90,6 +91,7 @@ func Start(cfg Config) (*Node, error) {
 		peers:   make(map[uint64]pb.RaftTransportClient),
 		waiters: make(map[uint64]chan proposeResult),
 		stop:    make(chan struct{}),
+		applyCh: make(chan []*raftpb.Entry, 1024),
 	}
 	rc := &raft.Config{
 		ID:              cfg.ID,
@@ -125,8 +127,10 @@ func Start(cfg Config) (*Node, error) {
 	}
 	n.seq = seq
 
-	n.wg.Add(1)
-	go n.loop()
+	n.wg.Add(3)
+	go n.tickLoop()
+	go n.readyLoop()
+	go n.applyLoop()
 	return n, nil
 }
 
@@ -165,23 +169,12 @@ func (n *Node) Stop() {
 
 // Propose replicates one epoch and waits until it is committed.
 func (n *Node) Propose(payments []*pb.Payment) (*pb.Epoch, error) {
-	if !n.leader.Load() {
-		return nil, sequencer.ErrNotLeader
-	}
-	id := n.nextProp.Add(1)
-	payload, err := proto.Marshal(&pb.Epoch{Payments: payments, ProposalId: id})
+	_, ch, err := n.propose(payments, true)
 	if err != nil {
 		return nil, err
 	}
-	ch := make(chan proposeResult, 1)
-	n.mu.Lock()
-	n.waiters[id] = ch
-	n.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := n.rn.Propose(ctx, payload); err != nil {
-		return nil, err
-	}
 	select {
 	case res := <-ch:
 		return res.ep, res.err
@@ -190,6 +183,42 @@ func (n *Node) Propose(payments []*pb.Payment) (*pb.Epoch, error) {
 	case <-n.stop:
 		return nil, fmt.Errorf("raftseq: stopped")
 	}
+}
+
+// ProposeAsync replicates one epoch and returns as soon as Raft accepts the
+// proposal. Apply and shard release happen later, in log order.
+func (n *Node) ProposeAsync(payments []*pb.Payment) (uint64, error) {
+	id, _, err := n.propose(payments, false)
+	return id, err
+}
+
+func (n *Node) propose(payments []*pb.Payment, wait bool) (uint64, chan proposeResult, error) {
+	if !n.leader.Load() {
+		return 0, nil, sequencer.ErrNotLeader
+	}
+	id := n.nextProp.Add(1)
+	payload, err := proto.Marshal(&pb.Epoch{Payments: payments, ProposalId: id})
+	if err != nil {
+		return 0, nil, err
+	}
+	var ch chan proposeResult
+	if wait {
+		ch = make(chan proposeResult, 1)
+		n.mu.Lock()
+		n.waiters[id] = ch
+		n.mu.Unlock()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := n.rn.Propose(ctx, payload); err != nil {
+		if wait {
+			n.mu.Lock()
+			delete(n.waiters, id)
+			n.mu.Unlock()
+		}
+		return 0, nil, err
+	}
+	return id, ch, nil
 }
 
 // LeaderAddr is the current leader's client address, or empty.
@@ -237,7 +266,7 @@ func (n *Node) Deliver(ctx context.Context, env *pb.RaftEnvelope) (*pb.Empty, er
 	return &pb.Empty{}, nil
 }
 
-func (n *Node) loop() {
+func (n *Node) tickLoop() {
 	defer n.wg.Done()
 	ticker := time.NewTicker(tickInterval)
 	defer ticker.Stop()
@@ -249,9 +278,29 @@ func (n *Node) loop() {
 			if !n.paused.Load() {
 				n.rn.Tick()
 			}
+		}
+	}
+}
+
+func (n *Node) readyLoop() {
+	defer n.wg.Done()
+	defer close(n.applyCh)
+	for {
+		select {
+		case <-n.stop:
+			return
 		case rd := <-n.rn.Ready():
 			n.handleReady(rd)
 			n.rn.Advance()
+		}
+	}
+}
+
+func (n *Node) applyLoop() {
+	defer n.wg.Done()
+	for ents := range n.applyCh {
+		for _, ent := range ents {
+			n.apply(ent)
 		}
 	}
 }
@@ -274,7 +323,7 @@ func (n *Node) handleReady(rd raft.Ready) {
 			n.failWaiters(sequencer.ErrNotLeader)
 		}
 	}
-	if err := n.store.Persist(rd.Entries, rd.HardState); err != nil {
+	if err := n.store.PersistReady(rd.Entries, rd.HardState, rd.MustSync); err != nil {
 		n.failWaiters(err)
 		return
 	}
@@ -283,8 +332,16 @@ func (n *Node) handleReady(rd raft.Ready) {
 			n.send(msg)
 		}
 	}
-	for _, ent := range rd.CommittedEntries {
-		n.apply(ent)
+	if len(rd.CommittedEntries) == 0 {
+		return
+	}
+	ents := make([]*raftpb.Entry, len(rd.CommittedEntries))
+	for i, ent := range rd.CommittedEntries {
+		ents[i] = proto.Clone(ent).(*raftpb.Entry)
+	}
+	select {
+	case n.applyCh <- ents:
+	case <-n.stop:
 	}
 }
 
@@ -318,6 +375,7 @@ func (n *Node) apply(ent *raftpb.Entry) {
 		}
 		return
 	}
+	n.seq.ReleaseCommitted(ep)
 	if waiter != nil {
 		waiter <- proposeResult{ep: ep}
 	}

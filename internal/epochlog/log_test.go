@@ -31,3 +31,29 @@ func TestAppendAndRead(t *testing.T) {
 		t.Fatalf("got %+v", got)
 	}
 }
+
+func TestAppendWrittenSurvivesCloseWithoutPerEpochFsync(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "epochs.log")
+	w, err := Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := int64(1); i <= 3; i++ {
+		if err := w.AppendWritten(&pb.Epoch{Number: i}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := w.Snapshot(); got.Fsyncs != 0 {
+		t.Fatalf("fsyncs %d before close, want 0", got.Fsyncs)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadAll(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 || got[2].GetNumber() != 3 {
+		t.Fatalf("got %+v", got)
+	}
+}
