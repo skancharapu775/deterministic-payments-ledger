@@ -851,11 +851,26 @@ func (s *Sequencer) sendEpoch(ep *pb.Epoch) error {
 	if len(senders) == 0 {
 		return fmt.Errorf("sequencer: epoch senders are not running")
 	}
+	closing := false
+	select {
+	case <-s.stop:
+		closing = true
+	default:
+	}
 	for _, ch := range senders {
 		if ch == nil {
 			continue
 		}
-		ch <- ep
+		if closing {
+			ch <- ep
+			continue
+		}
+		select {
+		case ch <- ep:
+		default:
+			// A full sender must not stall apply or Raft Ready. The replica
+			// fetches the gap from the committed log.
+		}
 	}
 	return nil
 }

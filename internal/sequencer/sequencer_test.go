@@ -163,6 +163,25 @@ func TestAsyncSendDoesNotBlockTheNextEpoch(t *testing.T) {
 	}
 }
 
+func TestFullPeerQueueDoesNotBlockSendEpoch(t *testing.T) {
+	s := &Sequencer{
+		cfg:     Config{NumShards: 1, ShardReplicas: 1, ShardAddrs: []string{"127.0.0.1:1"}},
+		stop:    make(chan struct{}),
+		senders: []chan *pb.Epoch{make(chan *pb.Epoch, 1)},
+	}
+	s.senders[0] <- &pb.Epoch{Number: 1}
+	done := make(chan error, 1)
+	go func() { done <- s.sendEpoch(&pb.Epoch{Number: 2}) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("sendEpoch blocked on a full peer queue")
+	}
+}
+
 func TestCanceledBeforeEpochCloseIsNotLoggedOrApplied(t *testing.T) {
 	const shards, per, start = 2, 8, int64(1000)
 	addrs, shardClients, stop := startShards(t, shards, per, start)

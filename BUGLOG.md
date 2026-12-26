@@ -384,3 +384,13 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - What I learned:
 - Status: resolved
 
+## BUG-038: a full shard send queue stalled Raft apply and triggered elections
+- Date / milestone: 2026-12-26 / raft-failover
+- Symptom: After the pipeline and per-peer senders landed, replicated Calvin zipf seed 1 still sustained 26k/s, but 28k/s saturated with `not_leader` and elections through term 7 (`bench/results/repl-sustain-20261226T205937Z/20261226T210102Z.json`). The checker then timed out dumping shard state.
+- How it was found: Sustained-rate sweep after `dd6c7be`. Sequencer logs showed repeated `became leader` during the 10s load window.
+- Root cause: `sendEpoch` blocked when a per-peer channel of 256 epochs was full. That stalled `ReleaseCommitted` on the apply loop, filled `applyCh`, and blocked Ready handling, so heartbeats missed the election timeout.
+- Fix: `sendEpoch` drops a send when the peer queue is full and the sequencer is still running. The replica gap-fetches. Close still waits for queued sends. `TestFullPeerQueueDoesNotBlockSendEpoch`.
+- Invariant protected: I3
+- What I learned:
+- Status: resolved
+
