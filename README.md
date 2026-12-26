@@ -467,6 +467,24 @@ go run ./cmd/check -addrs 127.0.0.1:50051,127.0.0.1:50052,127.0.0.1:50053,127.0.
   -dedupe-epochs 4000 -hot-balances <csv, if the run used one>
 ```
 
+### Milestone 4 (raft-failover): faults, replication asymmetry, and cost
+
+**Topology.** Three Raft sequencer replicas and three Calvin shard replicas per shard (`bench/run.sh` with `SHARD_REPLICAS=3`). 2PC runs still use single-copy shards with durable logs; coordinator failover is separate from Calvin replica replication.
+
+**Why E4 uses 2k/s.** The sim-fsync sustain bar (drained, drain &lt; 1s, p99 &lt; 100ms, success ≥ 0.99) still allows **40k/s** for unreplicated Calvin wait-account Zipf/uniform on this machine (`bench/results/sim-fsync-20261226T013259Z/points.jsonl`). Once both sequencer and shards replicate, the same bar fails well below 40k/s; **2k/s** is the highest shared rate where both Calvin and parallel no-wait 2PC stayed healthy under leader kill in development.
+
+**E4 failure comparison** (`./bench/e4.sh`, summary `bench/results/e4-20261226T183430Z/points.jsonl`, per-run JSON in the same directory). Zipf 1.2, 50% cross-shard, sim 1ms fsync, 500µs delay, hashed hot placement, **2k/s** for 40s, kill the Calvin sequencer leader or 2PC coordinator at 10s, client retries on (10s window, 2s attempt). Twelve runs (Calvin and 2PC × Zipf and uniform × seeds 1–3) all **drained** with **checker pass** and no unknown outcomes. Election typically lands in a few hundred milliseconds; post-kill ok p99 stays under about one second on the sustained runs.
+
+**Calvin-only faults** (`bench/results/e4-20261226T183340Z/`). Kill one shard replica and restart it: **2k/s**, drained, checker pass (`20261226T183340Z.json`). `SIGSTOP` the sequencer leader for 5s: drained at **2k/s**; ok p99 about **2.1s** in the fault window (`20261226T183404Z.json`). These exercises need replicated Calvin shards; they are not comparable to killing a sole 2PC shard process.
+
+**Replication cost vs unreplicated** (`./bench/repl_cost.sh`, `bench/results/repl-cost-20261226T184327Z/points.jsonl`). At the historical unreplicated knee (**40k/s** offered, Zipf seed 1, escrow off), sim-fsync records about **40k** wall ok/s and roughly **33s** total CPU across one sequencer and four shards (`sim-fsync-20261226T013259Z`). The replicated layout at the same **40k/s** offered load **does not drain**: wall ok/s about **1.1k–3.9k** on the recorded points (Zipf/uniform seeds), success **3–18%**, dominated by `not_leader`, `rpc_error`, and `stream_error`. That is overload, not a matched knee. For a like-for-like steady point, the E4 grid at **2k/s** uses about **108s** CPU across three sequencers and twelve shard replicas on Calvin zipf seed 1 (`bench/results/e4-20261226T183430Z/20261226T183430Z.json`) while still meeting the sustain bar under kill. Replication multiplies processes and Raft work; unreplicated 40k/s remains far above replicated sustainable throughput on one load generator.
+
+```bash
+./bench/e4.sh    # Calvin + 2PC leader/coordinator kill at 2k/s; OUT under bench/results/e4-*
+./bench/repl_cost.sh   # replicated Calvin 40k/s grid vs sim-fsync knees; requires AC and open lid
+PHASE=calvin-faults ./bench/e4.sh   # replica kill and SIGSTOP leader (see e4-20261226T183340Z)
+```
+
 ## Manual smoke test
 
 Direct, one shard:

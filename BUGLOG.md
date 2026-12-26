@@ -349,7 +349,7 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Symptom: After a replicated Calvin run, `bench/repl_cost.sh` could select `*.stats.json` as the newest result. That file has fsync counters and no `metrics` object, so the summary step failed even when the run itself wrote a result JSON.
 - How it was found: Replication-cost harness review while collecting `bench/results/repl-cost-20261226T184327Z/`. `newest_result` skipped only `.checker.json`. Group-commit writes `epochs.log.N.stats.json` beside each replica log, and those files are newer than the result JSON.
 - Root cause: The helper treated every `*.json` except checker output as a run record.
-- Fix: `newest_result` also skips `.stats.json`.
+- Fix: 6f9e4b9. `newest_result` also skips `.stats.json`.
 - Invariant protected: none (benchmark recording)
 - What I learned:
 - Status: resolved
