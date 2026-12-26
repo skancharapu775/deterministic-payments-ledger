@@ -309,6 +309,7 @@ func (s *Sequencer) BecomeLeader() {
 			return
 		}
 	}
+	s.rebuildEscrowFromLog()
 	s.promoteHot()
 	s.mu.Lock()
 	if !s.loopStarted {
@@ -317,6 +318,22 @@ func (s *Sequencer) BecomeLeader() {
 		go s.loop()
 	}
 	s.mu.Unlock()
+}
+
+// rebuildEscrowFromLog restores the escrow table from committed PROMOTE
+// operations. A follower that becomes leader never ran the original promote
+// epoch, so its table would otherwise route hot accounts as plain balances.
+func (s *Sequencer) rebuildEscrowFromLog() {
+	s.mu.Lock()
+	eps := append([]*pb.Epoch(nil), s.committed...)
+	s.mu.Unlock()
+	for _, ep := range eps {
+		for _, p := range ep.GetPayments() {
+			if p.GetKind() == pb.OpKind_OP_PROMOTE {
+				s.table.Promote(p.GetAccount(), int(p.GetSlices()))
+			}
+		}
+	}
 }
 
 // BecomeFollower stops accepting new epochs on this node.

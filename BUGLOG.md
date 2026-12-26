@@ -289,7 +289,7 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Symptom: After a sequencer leader kill, replicated Calvin at 2k/s drained slowly or not at the offered rate. `bench/results/e4-20261226T173814Z/` completed with checker PASS but only 1629 ok/s and 9.3s drain on zipf seed 1. A later escrow-off kill `bench/results/e4-diag-escrowoff-20261226T174339Z/` drained in 5.5s with p99 5.9s. SIGSTOP of the leader left FetchEpochs hung on that process.
 - How it was found: E4 Calvin leader-kill runs after BUG-027. Shard traces fetched whenever `epoch.Number > lastApplied+1`, including when later epochs were already queued and apply was behind. `fetchFrom` used one 3s deadline across every sequencer address, so a SIGSTOP leader that still held TCP consumed the deadline before the new leader was asked. A 40s epoch log also exceeded the default 4 MiB gRPC message size.
 - Root cause: Gap detection used apply progress instead of the next queued epoch number. Fetch opened a new connection per attempt and did not bound each sequencer separately. The sequencer process still used the default gRPC message size, so catch-up FetchEpochs of a long log failed.
-- Fix: HASH. `Server.nextQueuedSeq` / `noteQueued` track the stream queue. `EpochStream` fetches only when the stream skipped a number and does not apply past an open gap. `fetchEpochs` reuses connections, gives each sequencer 400 ms, and skips a frozen peer. `cmd/sequencer` raises send/recv limits to 256 MiB. `TestInOrderEpochsDoNotFetchWhenApplyLags`, `TestFetchEpochsSkipsAFrozenSequencer`.
+- Fix: 16d4ea0. `Server.nextQueuedSeq` / `noteQueued` track the stream queue. `EpochStream` fetches only when the stream skipped a number and does not apply past an open gap. `fetchEpochs` reuses connections, gives each sequencer 400 ms, and skips a frozen peer. `cmd/sequencer` raises send/recv limits to 256 MiB. `TestInOrderEpochsDoNotFetchWhenApplyLags`, `TestFetchEpochsSkipsAFrozenSequencer`.
 - Invariant protected: I3
 - What I learned:
 - Status: resolved
@@ -299,8 +299,28 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Symptom: Calvin shard-replica kill `bench/results/e4-20261226T182052Z/` completed 788 ok/s at 39% success. The checker then failed I1/I2: `shard 0 (127.0.0.1:50051): rpc error: code = DeadlineExceeded`. Later replica-kill diagnostics through `bench/results/e4-diag-replicakill6-20261226T183116Z/` still timed out dumping shard 0 even when loadgen itself drained.
 - How it was found: `PHASE=calvin-faults` replica kill after the fetch fix. Restarted shard 0 logged a second listen, then DumpState never returned. Cross-shard payments on the restarted replica waited forever for ExchangeChecks sent while it was down.
 - Root cause: Catch-up fetched peer decisions once, before live peers had applied the last fetched epoch, and never fetched again. The restarted replica applied the committed prefix while no sequencer stream was reading results; the 64-slot result buffer filled and the executor stopped, so DumpState queued behind apply. Catch-up also replayed epochs the stream had already queued. The checker treated DeadlineExceeded as a permanent failure and stopped retrying.
-- Fix: HASH. `catchUp` waits until a live peer's `digest_epoch` covers the fetched prefix, then fetches decisions again after replay. `Engine.waitDecision` calls `FetchMissing` while a decision wait is outstanding. `runEpochs` starts the gate after `lastEpoch` and drops a result rather than blocking when no stream is reading. `bench/run.sh` retries the checker on DeadlineExceeded. `TestReplicasMatchDigestsAndCatchUp`.
+- Fix: 16d4ea0. `catchUp` waits until a live peer's `digest_epoch` covers the fetched prefix, then fetches decisions again after replay. `Engine.waitDecision` calls `FetchMissing` while a decision wait is outstanding. `runEpochs` starts the gate after `lastEpoch` and drops a result rather than blocking when no stream is reading. `bench/run.sh` retries the checker on DeadlineExceeded. `TestReplicasMatchDigestsAndCatchUp`.
 - Invariant protected: I3, I4
+- What I learned:
+- Status: resolved
+
+## BUG-030: a new Raft leader routed escrowed accounts as plain balances
+- Date / milestone: 2026-12-26 / raft-failover
+- Symptom: E4 Calvin leader-kill with escrow on left extra `slice_insufficient` rejections after failover. `bench/results/e4-20261226T173814Z/` zipf seed 1 recorded 208 false rejections. The new leader had applied the original PROMOTE epochs as a follower, but its in-memory escrow table was empty.
+- How it was found: E4 Calvin runs after the sequencer began replicating. `Sequencer.BecomeLeader` called `promoteHot`, which skipped accounts already present in `s.table`. A follower that never ran the first promote epoch had an empty table, so later transfers used the plain-balance path while shards still held slices.
+- Root cause: Escrow membership lived only in the leader that first promoted. Followers recorded committed PROMOTE operations in the epoch log and did not rebuild `escrow.Table` on election.
+- Fix: HASH. `Sequencer.BecomeLeader` calls `rebuildEscrowFromLog`, which replays committed `OP_PROMOTE` payments into the table before `promoteHot`. `TestRebuildEscrowFromLogRestoresPromote`.
+- Invariant protected: I3
+- What I learned:
+- Status: resolved
+
+## BUG-031: replica digest sorted the whole applied-key table every epoch
+- Date / milestone: 2026-12-26 / raft-failover
+- Symptom: Replicated Calvin at 2k/s with no fault, `bench/results/e4-diag-nofault-20261226T175350Z/`, drained in 2.23s with p99 2.19s even though the load window itself stayed near 2k ok/s. After the digest change, `bench/results/e4-diag-digest-20261226T175511Z/` drained in 16ms with p99 20ms.
+- How it was found: No-fault diagnostic after I4 required matching replica digests. `stateDigest` snapshotted `AppliedTable`, sorted every live idempotency key, and hashed each record on every epoch.
+- Root cause: The applied-key set grows with the run. Sorting and formatting that set on the executor made digest publication slower than the epoch interval, so apply fell behind even without a fault.
+- Fix: HASH. `AppliedTable` keeps a commutative XOR digest updated by `Record` and `Expire`. `stateDigest` writes that digest and the live length. `TestAppliedDigestTracksLiveEntries`.
+- Invariant protected: I4
 - What I learned:
 - Status: resolved
 

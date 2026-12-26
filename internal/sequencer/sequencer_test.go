@@ -11,6 +11,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/epochlog"
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/escrow"
 	pb "github.com/skancharapu775/deterministic-payments-ledger/internal/proto"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/shard"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/shardmap"
@@ -224,4 +225,25 @@ func startShardsWith(t *testing.T, shards, per int, bal int64, opts shard.Option
 		}
 	}
 	return addrs, clients, stop
+}
+
+func TestRebuildEscrowFromLogRestoresPromote(t *testing.T) {
+	s := &Sequencer{
+		table: escrow.NewTable(4),
+		committed: []*pb.Epoch{{
+			Number: 1,
+			Payments: []*pb.Payment{{
+				Kind:    pb.OpKind_OP_PROMOTE,
+				Account: "acct-000001",
+				Slices:  4,
+			}},
+		}},
+	}
+	if _, ok := s.table.Escrowed("acct-000001"); ok {
+		t.Fatal("table started escrowed")
+	}
+	s.rebuildEscrowFromLog()
+	if _, ok := s.table.Escrowed("acct-000001"); !ok {
+		t.Fatal("rebuild did not restore the promote")
+	}
 }

@@ -70,16 +70,8 @@ func stateDigest(eng *Engine) string {
 		fmt.Fprintf(h, "s %s %d\n", k, st.Slices[k])
 	}
 	if st.Applied != nil {
-		snap := st.Applied.Snapshot()
-		keys = keys[:0]
-		for k := range snap {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
-			rec := snap[k]
-			fmt.Fprintf(h, "a %s %v %s %d\n", k, rec.OK, rec.Reason, rec.Epoch)
-		}
+		a, b := st.Applied.Digest()
+		fmt.Fprintf(h, "a %d %d %d\n", a, b, st.Applied.Len())
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
