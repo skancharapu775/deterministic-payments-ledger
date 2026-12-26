@@ -354,3 +354,13 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - What I learned:
 - Status: resolved
 
+## BUG-035: replicated Calvin collapses under overload with elections
+- Date / milestone: 2026-12-26 / raft-failover
+- Symptom: Replicated Calvin wait-account, Zipf 1.2 seed 1, escrow off, sim 1ms fsync, 50% cross-shard, 500µs delay, sustained 26k/s (`bench/results/repl-diag-20261226T191600Z/20261226T192532Z.json`: drain 0.05s, p99 94ms, success ≥ 0.99). 27k/s saturated twice with elections and `not_leader`. 40k/s collapsed to about 2.4k ok/s, success 0.09, drain 20s (`bench/results/repl-cost-20261226T184327Z/20261226T184327Z.json`). At 26k/s each sequencer Raft log recorded about two Persist fsyncs per epoch plus one epoch-log fsync.
+- How it was found: Rate sweep and saturation diagnosis in `bench/results/repl-diag-20261226T191600Z/diagnosis.txt` after the Milestone 4 replication-cost grid.
+- Root cause:
+- Fix:
+- Invariant protected: none
+- What I learned:
+- Status: open
+
