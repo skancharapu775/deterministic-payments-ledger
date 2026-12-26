@@ -21,6 +21,10 @@ func checkI4(dumps []Dump, p Params) Invariant {
 		inv.Detail = "single replica"
 		return inv
 	}
+	if p.NumShards <= 0 || len(dumps) != p.NumShards*p.Replicas {
+		inv.Detail = fmt.Sprintf("need %d dumps for %d shards x %d replicas, got %d", p.NumShards*p.Replicas, p.NumShards, p.Replicas, len(dumps))
+		return inv
+	}
 	var problems []string
 	for shard := 0; shard < p.NumShards; shard++ {
 		base := dumps[shard*p.Replicas]

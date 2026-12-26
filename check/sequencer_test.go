@@ -302,3 +302,10 @@ func TestReplayPlainTransfersWithoutEscrow(t *testing.T) {
 		t.Fatal("expected I3 failure")
 	}
 }
+
+func TestI4RejectsShortDumpList(t *testing.T) {
+	inv := CheckI4([]Dump{{}, {}, {}, {}}, Params{NumShards: 4, Replicas: 3})
+	if inv.Pass {
+		t.Fatal("I4 passed a dump list that is not shards x replicas")
+	}
+}

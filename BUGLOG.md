@@ -229,8 +229,18 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Symptom: Replicated Calvin smoke `bench/results/e4-20261226T171002Z/` scheduled 2501 payments and recorded 2501 `rpc_error`s, 0 ok. Sequencer logs for ids 1 and 2: `listen tcp 127.0.0.1:50061: bind: address already in use` and the same for 50062. Only sequencer 3 listened, so the Raft group never elected a leader. The checker then failed I3 because no epoch log was collected.
 - How it was found: `PHASE=smoke ./bench/e4.sh` after BUG-021. Shard logs showed replicas listening on 50051–50062.
 - Root cause: Four shards with three replicas bind `BASE_PORT` 50051 through 50062. Sequencer replicas still defaulted to 50061–50063, so two of the three Raft processes could not bind. `bench_wait_tcp` succeeded against the shard already on those ports.
-- Fix: Default `SEQUENCER_PORT` is 50081, above the 12 replica shard ports and the coordinator range. Sequencer health also requires the process that was just started to still be alive.
+- Fix: 0f5157b. Default `SEQUENCER_PORT` is 50081, above the 12 replica shard ports and the coordinator range. Sequencer health also requires the process that was just started to still be alive.
 - Invariant protected: none (benchmark startup)
+- What I learned:
+- Status: resolved
+
+## BUG-023: checker I4 indexed replica dumps as if they were shards
+- Date / milestone: 2026-12-26 / raft-failover
+- Symptom: Replicated Calvin smoke `bench/results/e4-20261226T171144Z/` completed 2501/2501 payments, then `cmd/check` panicked: `index out of range [4] with length 4` in `check.checkI4`. The checker retried until the settle bound and the run failed.
+- How it was found: `PHASE=smoke ./bench/e4.sh` after BUG-022. Stack: `EvaluateSequencer` → `checkI4` with a 4-dump replica slice and `Replicas=3`.
+- Root cause: `withLogReplicas` checked each replica's four shard dumps through `EvaluateSequencer`, which ran I4 whenever `Params.Replicas > 1`. I4 expects `NumShards * Replicas` dumps in shard-major order.
+- Fix: `withLogReplicas` evaluates each replica with `Replicas=1`, then runs `CheckI4` once on the full dump list. `checkI4` fails instead of panicking when the dump count is wrong. `TestI4RejectsShortDumpList`.
+- Invariant protected: I4
 - What I learned:
 - Status: resolved
 

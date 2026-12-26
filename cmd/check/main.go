@@ -183,8 +183,10 @@ func withLogReplicas(dumps []check.Dump, logPath string, p check.Params) check.R
 	}
 	var merged check.Report
 	merged.Pass = true
+	one := p
+	one.Replicas = 1
 	for r := 0; r < p.Replicas; r++ {
-		rep := withLog(replicaSlice(dumps, p, r), logPath, p)
+		rep := withLog(replicaSlice(dumps, p, r), logPath, one)
 		if r == 0 {
 			merged = rep
 		} else {
