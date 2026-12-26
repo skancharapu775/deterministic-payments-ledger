@@ -6,6 +6,8 @@ package shard
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"sync"
 	"time"
 
@@ -48,10 +50,14 @@ type Server struct {
 	digest    string
 	digestEp  int64
 
-	coordAddrs []string
-	maxHold    int64
-	totalHold  int64
+	coordAddrs    []string
+	maxHold       int64
+	totalHold     int64
+	holdStatsPath string
 }
+
+// SetHoldStatsPath writes prepared-lock hold times on each DumpState.
+func (s *Server) SetHoldStatsPath(path string) { s.holdStatsPath = path }
 
 // New wraps an executor command stream. The caller starts exec.Run.
 func New(ingress chan exec.Command) *Server {
@@ -150,5 +156,9 @@ func (s *Server) DumpState(ctx context.Context, _ *pb.Empty) (*pb.State, error) 
 	st.Digest = s.digest
 	st.DigestEpoch = s.digestEp
 	s.termMu.Unlock()
+	if s.mode == "2pc" && s.holdStatsPath != "" {
+		maxHold, total := s.HoldStats()
+		_ = os.WriteFile(s.holdStatsPath, []byte(fmt.Sprintf("{\"max_hold_us\":%d,\"total_hold_us\":%d}\n", maxHold, total)), 0o644)
+	}
 	return st, nil
 }

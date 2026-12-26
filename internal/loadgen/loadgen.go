@@ -125,6 +125,18 @@ type Stats struct {
 	// and aborts are client-visible failures and are not successes.
 	SuccessRate   float64
 	LockConflicts int64
+	// StartedUnixNano is the wall time of the first scheduled instant.
+	StartedUnixNano int64
+	// Timeline is completions per 100 ms from StartedUnixNano.
+	Timeline []TimelineBucket
+}
+
+// TimelineBucket is one 100 ms slice of a run.
+type TimelineBucket struct {
+	OffsetMs  int64 `json:"offset_ms"`
+	OK        int64 `json:"ok"`
+	Completed int64 `json:"completed"`
+	P99Micros int64 `json:"p99_micros"`
 }
 
 // Run executes an open-loop load test. Requests are scheduled on a Poisson
@@ -155,10 +167,11 @@ func Run(ctx context.Context, cfg Config) (Stats, error) {
 
 	histAll := hdr.New(1, 60_000_000, 3)
 	histOK := hdr.New(1, 60_000_000, 3)
-	// histMu guards both histograms, the in-flight set, and cutoff.
+	// histMu guards both histograms, the in-flight set, cutoff, and timeline.
 	var histMu sync.Mutex
 	inflight := make(map[uint64]time.Time)
 	cutoff := false
+	var timeline []timelineAcc
 	var scheduled, completed, okCount atomic.Int64
 	var retries, duplicates, unknown atomic.Int64
 	retrying := (cfg.Mode == ModeSequencer || cfg.Mode == Mode2PC) && cfg.RetryWindow > 0
@@ -178,6 +191,7 @@ func Run(ctx context.Context, cfg Config) (Stats, error) {
 	// Open-loop scheduler: exponential inter-arrivals, no back-pressure.
 	rng := rand.New(rand.NewPCG(cfg.Seed, cfg.Seed^0xdeadbeefcafebabe))
 	scheduleAt := time.Now()
+	started := scheduleAt
 	for {
 		if cfg.Rate <= 0 {
 			break
@@ -244,9 +258,11 @@ func Run(ctx context.Context, cfg Config) (Stats, error) {
 			delete(inflight, id)
 			completed.Add(1)
 			recordLatency(histAll, latMicros)
-			if err == nil && res.Ok {
+			ok := err == nil && res.Ok
+			if ok {
 				recordLatency(histOK, latMicros)
 			}
+			timeline = recordTimeline(timeline, started, latMicros, ok)
 			histMu.Unlock()
 			if err != nil {
 				reason := "rpc_error"
@@ -338,6 +354,8 @@ waitInflight:
 		DuplicatesDetected: duplicates.Load(),
 		UnknownOutcomes:    unknown.Load(),
 		LockConflicts:      rejCopy["lock_conflict"],
+		StartedUnixNano:    started.UnixNano(),
+		Timeline:           freezeTimeline(timeline),
 	}
 	if st.Scheduled > 0 {
 		st.SuccessRate = float64(st.OK+rejCopy["insufficient_funds"]) / float64(st.Scheduled)
@@ -352,6 +370,44 @@ func percentile(hist *hdr.Histogram, mu *sync.Mutex, p float64) int64 {
 		return 0
 	}
 	return hist.ValueAtPercentile(p)
+}
+
+type timelineAcc struct {
+	ok, completed int64
+	hist          *hdr.Histogram
+}
+
+func recordTimeline(buckets []timelineAcc, started time.Time, latMicros int64, ok bool) []timelineAcc {
+	idx := int(time.Since(started) / (100 * time.Millisecond))
+	if idx < 0 {
+		idx = 0
+	}
+	for len(buckets) <= idx {
+		buckets = append(buckets, timelineAcc{hist: hdr.New(1, 60_000_000, 3)})
+	}
+	buckets[idx].completed++
+	if ok {
+		buckets[idx].ok++
+	}
+	recordLatency(buckets[idx].hist, latMicros)
+	return buckets
+}
+
+func freezeTimeline(buckets []timelineAcc) []TimelineBucket {
+	out := make([]TimelineBucket, len(buckets))
+	for i, b := range buckets {
+		p99 := int64(0)
+		if b.hist != nil && b.hist.TotalCount() > 0 {
+			p99 = b.hist.ValueAtPercentile(99)
+		}
+		out[i] = TimelineBucket{
+			OffsetMs:  int64(i) * 100,
+			OK:        b.ok,
+			Completed: b.completed,
+			P99Micros: p99,
+		}
+	}
+	return out
 }
 
 func recordLatency(hist *hdr.Histogram, micros int64) {

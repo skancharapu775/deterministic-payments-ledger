@@ -88,7 +88,19 @@ func stateDigest(eng *Engine) string {
 // catchUp replays the committed log from epoch 1 and pulls recorded decisions
 // from a live peer replica of this shard.
 func (s *Server) catchUp(eng *Engine) {
-	epochs := s.fetchAllEpochs()
+	var epochs []Epoch
+	for {
+		var ok bool
+		epochs, ok = s.fetchAllEpochs()
+		if ok {
+			break
+		}
+		select {
+		case <-s.stop:
+			return
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
 	decisions := s.fetchPeerDecisions()
 	for _, d := range decisions {
 		s.recordDecision(d)
@@ -101,8 +113,8 @@ func (s *Server) catchUp(eng *Engine) {
 	}
 }
 
-func (s *Server) fetchAllEpochs() []Epoch {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func (s *Server) fetchAllEpochs() ([]Epoch, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	for _, addr := range s.sequencerAddrs {
 		opts := []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
@@ -131,9 +143,9 @@ func (s *Server) fetchAllEpochs() []Epoch {
 		for _, ep := range resp.GetEpochs() {
 			out = append(out, EpochFromProto(ep))
 		}
-		return out
+		return out, true
 	}
-	return nil
+	return nil, false
 }
 
 func (s *Server) fetchPeerDecisions() []Decision {

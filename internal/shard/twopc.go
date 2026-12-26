@@ -39,6 +39,7 @@ const (
 	twopcAbort
 	twopcTransfer
 	twopcRead
+	twopcHolds
 )
 
 type twopcOp struct {
@@ -57,6 +58,11 @@ type twopcOp struct {
 	key       string
 	read      exec.Command
 	reply     chan exec.Result
+	holds     chan holdStats
+}
+
+type holdStats struct {
+	maxUS, totalUS int64
 }
 
 type prepared struct {
@@ -218,6 +224,19 @@ func run2PC(stop <-chan struct{}, state *exec.State, ops <-chan twopcOp, reads <
 		case d := <-ex.durable:
 			ex.finishDurable(d)
 		case op := <-ops:
+			if op.kind == twopcHolds {
+				var maxUS, totalUS int64
+				for _, us := range ex.holds {
+					totalUS += us
+					if us > maxUS {
+						maxUS = us
+					}
+				}
+				if op.holds != nil {
+					op.holds <- holdStats{maxUS: maxUS, totalUS: totalUS}
+				}
+				continue
+			}
 			ex.handle(op)
 		case cmd := <-reads:
 			// Balance and DumpState only read. They do not take locks.
@@ -787,13 +806,26 @@ func (ex *twopcState) noteHold(prep prepared) {
 	if prep.since.IsZero() {
 		return
 	}
-	ms := time.Since(prep.since).Milliseconds()
-	ex.holds = append(ex.holds, ms)
+	us := time.Since(prep.since).Microseconds()
+	ex.holds = append(ex.holds, us)
 }
 
-// HoldStats returns the longest and total prepared-lock hold times in ms.
+// HoldStats returns the longest and total prepared-lock hold times in microseconds.
 func (s *Server) HoldStats() (maxHold, total int64) {
-	// Holds are recorded on the executor; Dump is not required for the
-	// experiment scripts, which read the sidecar written at Close.
-	return s.maxHold, s.totalHold
+	if s.mode != "2pc" || s.ops == nil {
+		return s.maxHold, s.totalHold
+	}
+	ch := make(chan holdStats, 1)
+	select {
+	case s.ops <- twopcOp{kind: twopcHolds, holds: ch}:
+	case <-s.stop:
+		return s.maxHold, s.totalHold
+	}
+	select {
+	case st := <-ch:
+		s.maxHold, s.totalHold = st.maxUS, st.totalUS
+		return st.maxUS, st.totalUS
+	case <-s.stop:
+		return s.maxHold, s.totalHold
+	}
 }

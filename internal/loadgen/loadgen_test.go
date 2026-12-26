@@ -100,6 +100,16 @@ func TestRejectedResponsesAreInAllLatencyHistogram(t *testing.T) {
 	if st.OKP50Micros != 0 {
 		t.Fatalf("ok-only p50=%d, want 0 when nothing succeeded", st.OKP50Micros)
 	}
+	if st.StartedUnixNano == 0 {
+		t.Fatal("timeline start was not recorded")
+	}
+	var completed int64
+	for _, b := range st.Timeline {
+		completed += b.Completed
+	}
+	if completed != st.Completed {
+		t.Fatalf("timeline completed=%d, stats completed=%d", completed, st.Completed)
+	}
 }
 
 func TestPickCrossShardPayee(t *testing.T) {

@@ -152,7 +152,7 @@ bench_start_shards() {
         if [[ -n "$coord_csv" ]]; then coord_csv+=","; fi
         coord_csv+="127.0.0.1:$(( ${COORD_BASE_PORT:-50071} + ci ))"
       done
-      mode_args+=(-twopc-log "${log_dir}/shard-${i}.2pc.log" -twopc-escrow "${TWOPC_ESCROW:-off}" -coordinator-addrs "$coord_csv")
+      mode_args+=(-twopc-log "${log_dir}/shard-${i}.2pc.log" -twopc-escrow "${TWOPC_ESCROW:-off}" -coordinator-addrs "$coord_csv" -hold-stats "${log_dir}/shard-${i}.holds.json")
     fi
     if [[ "$mode" == "sequencer" ]]; then
       local seq_base="${SEQUENCER_PORT:-50061}"
@@ -286,8 +286,10 @@ bench_cpu_csv() {
     [[ -n "$v" ]] && out+="shard${i}=${v},"
   done
   if [[ "${MODE:-direct}" == "sequencer" && ${#BENCH_EXTRA_PIDS[@]} -gt 0 ]]; then
-    v="$(bench_cpu_seconds "${BENCH_EXTRA_PIDS[0]}")"
-    [[ -n "$v" ]] && out+="sequencer=${v},"
+    for ((i = 0; i < ${#BENCH_EXTRA_PIDS[@]}; i++)); do
+      v="$(bench_cpu_seconds "${BENCH_EXTRA_PIDS[$i]}")"
+      [[ -n "$v" ]] && out+="sequencer$((i + 1))=${v},"
+    done
   elif [[ "${MODE:-direct}" == "2pc" ]]; then
     for ((i = 0; i < ${#BENCH_EXTRA_PIDS[@]}; i++)); do
       v="$(bench_cpu_seconds "${BENCH_EXTRA_PIDS[$i]}")"
@@ -295,6 +297,94 @@ bench_cpu_csv() {
     done
   fi
   echo "${out%,}"
+}
+
+# Restarts one coordinator on the same address and decision log.
+bench_restart_coordinator() {
+  local log_dir="$1" i="$2"
+  local base="${COORD_BASE_PORT:-50071}"
+  local addr="127.0.0.1:$((base + i))"
+  "$ROOT/bin/coordinator" \
+    -addr "$addr" \
+    -id "c${i}" \
+    -shard-addrs "$BENCH_ADDRS_CSV" \
+    -inject-delay "${INJECT_DELAY:-0}" \
+    -twopc-prepare "${TWOPC_PREPARE:-sequential}" \
+    -twopc-policy "${TWOPC_POLICY:-wait-sorted}" \
+    -decision-log "${log_dir}/coordinator-${i}.decision.log" \
+    -fsync "${FSYNC:-on}" \
+    -fsync-sim-latency "${FSYNC_SIM_LATENCY:-1ms}" \
+    -group-commit-max-delay "${GROUP_COMMIT_MAX_DELAY:-0}" \
+    >>"${log_dir}/coordinator-${i}.log" 2>&1 &
+  BENCH_EXTRA_PIDS[$i]="$!"
+  bench_wait_tcp "$addr"
+}
+
+# Restarts one sequencer replica on the same Raft log.
+bench_restart_sequencer() {
+  local log_dir="$1" log_path="$2" i="$3"
+  local base="${SEQUENCER_PORT:-50061}"
+  local peers="1=127.0.0.1:${base},2=127.0.0.1:$((base + 1)),3=127.0.0.1:$((base + 2))"
+  local id=$((i + 1))
+  local addr="127.0.0.1:$((base + i))"
+  "$ROOT/bin/sequencer" \
+    -addr "$addr" \
+    -id "$id" \
+    -peers "$peers" \
+    -raft-log "${log_dir}/sequencer-${id}.raft.log" \
+    -shard-addrs "$BENCH_ADDRS_CSV" \
+    -num-shards "$SHARDS" \
+    -shard-replicas "${SHARD_REPLICAS:-3}" \
+    -epoch-ms "${EPOCH_MS:-5}" \
+    -epoch-max "${EPOCH_MAX:-4096}" \
+    -log "${log_path}.${id}" \
+    -inject-delay "${INJECT_DELAY:-0}" \
+    -escrow "${ESCROW:-off}" \
+    -hot-accounts "${HOT_ACCOUNTS:-0}" \
+    -accounts-per-shard "${ACCOUNTS_PER_SHARD:-1000}" \
+    -hot-placement "${HOT_PLACEMENT:-hashed}" \
+    -seed "${SEED:-1}" \
+    -escrow-slices "${ESCROW_SLICES:-0}" \
+    -rebalance-every-epochs "${REBALANCE_EVERY_EPOCHS:-40}" \
+    -drop-reply-pct "${DROP_REPLY_PCT:-0}" \
+    -fsync "${FSYNC:-on}" \
+    -fsync-sim-latency "${FSYNC_SIM_LATENCY:-1ms}" \
+    -group-commit-max-delay "${GROUP_COMMIT_MAX_DELAY:-0}" \
+    >>"${log_dir}/sequencer-${id}.log" 2>&1 &
+  BENCH_EXTRA_PIDS[$i]="$!"
+  bench_wait_tcp "$addr"
+}
+
+# Restarts one shard replica with --catch-up.
+bench_restart_shard_replica() {
+  local log_dir="$1" idx="$2"
+  local replicas="${SHARD_REPLICAS:-3}"
+  local addr="${BENCH_ADDRS[$idx]}"
+  local shard=$((idx / replicas))
+  local replica=$((idx % replicas))
+  local seq_base="${SEQUENCER_PORT:-50061}"
+  local -a mode_args=(-mode sequencer -inject-delay "${INJECT_DELAY:-0}" -fsync "${FSYNC:-on}" -fsync-sim-latency "${FSYNC_SIM_LATENCY:-1ms}" -group-commit-max-delay "${GROUP_COMMIT_MAX_DELAY:-0}")
+  mode_args+=(-shard-addrs "$BENCH_ADDRS_CSV" -dedupe-epochs "${DEDUPE_EPOCHS:-4000}" -wait-mode "${WAIT_MODE:-account}" -shard-replicas "$replicas" -replica-id "$replica" -sequencer-addrs "127.0.0.1:${seq_base},127.0.0.1:$((seq_base + 1)),127.0.0.1:$((seq_base + 2))" -catch-up)
+  if [[ -n "${HOT_BALANCES:-}" ]]; then
+    mode_args+=(-hot-balances "$HOT_BALANCES" -hot-placement "${HOT_PLACEMENT:-hashed}" -seed "${SEED:-1}")
+  fi
+  if [[ "${ESCROW:-off}" == "on" ]]; then
+    mode_args+=(-rebalance-threshold "${REBALANCE_THRESHOLD:-0.25}")
+  fi
+  "$ROOT/bin/shard" \
+    -shard-id "$shard" \
+    -num-shards "$SHARDS" \
+    -accounts-per-shard "${ACCOUNTS_PER_SHARD:-1000}" \
+    -starting-balance "${STARTING_BALANCE:-10000000}" \
+    -addr "$addr" \
+    "${mode_args[@]}" \
+    >>"${log_dir}/shard-${idx}.log" 2>&1 &
+  BENCH_SHARD_PIDS[$idx]="$!"
+  bench_wait_tcp "$addr"
+}
+
+bench_pid_on_port() {
+  lsof -ti :"${1##*:}" 2>/dev/null | head -n 1
 }
 
 bench_start_coordinators() {

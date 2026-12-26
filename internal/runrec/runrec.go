@@ -120,6 +120,18 @@ type Metrics struct {
 	// CPUSeconds is each process's total CPU time over the run, by name
 	// (shard0.., sequencer). It includes startup and the checker's dumps.
 	CPUSeconds map[string]float64 `json:"cpu_seconds,omitempty"`
+	// StartedUnixNano is the load generator's first scheduled instant.
+	StartedUnixNano int64 `json:"started_unix_nano,omitempty"`
+	// Timeline is completions per 100 ms from StartedUnixNano.
+	Timeline []TimelineBucket `json:"timeline,omitempty"`
+}
+
+// TimelineBucket is one 100 ms slice of a run.
+type TimelineBucket struct {
+	OffsetMs  int64 `json:"offset_ms"`
+	OK        int64 `json:"ok"`
+	Completed int64 `json:"completed"`
+	P99Micros int64 `json:"p99_micros"`
 }
 
 // Result is stored as bench/results/<timestamp>.json.

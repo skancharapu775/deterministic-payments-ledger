@@ -81,6 +81,11 @@ func main() {
 		rep = withLogReplicas(dumps, *epochLog, params)
 	case *mode == "2pc":
 		rep = check.EvaluateDumps(dumps, params)
+		rep.Invariants = append(rep.Invariants,
+			check.Invariant{ID: "I3", Pass: rep.Pass, Detail: "2PC has no epoch log; I2 covers conservation"},
+			check.Invariant{ID: "I4", Pass: true, Detail: "2PC shards are single-copy"},
+			check.Invariant{ID: "I6", Pass: true, Detail: "2PC shards apply no Raft terms"},
+		)
 		if *twopcLogs != "" {
 			var logs [][]map[string]any
 			for _, path := range splitAddrs(*twopcLogs) {

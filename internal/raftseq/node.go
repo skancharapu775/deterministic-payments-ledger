@@ -6,6 +6,7 @@ package raftseq
 import (
 	"context"
 	"fmt"
+	"log"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -252,21 +253,22 @@ func (n *Node) loop() {
 }
 
 func (n *Node) handleReady(rd raft.Ready) {
+	if rd.HardState != nil {
+		n.term.Store(rd.HardState.GetTerm())
+	}
 	if rd.SoftState != nil {
 		n.lead.Store(rd.SoftState.Lead)
 		was := n.leader.Load()
 		now := rd.SoftState.RaftState == raft.StateLeader
 		n.leader.Store(now)
 		if now && !was {
+			log.Printf("raftseq: node %d became leader term=%d unix_nano=%d", n.cfg.ID, n.term.Load(), time.Now().UnixNano())
 			go n.seq.BecomeLeader()
 		}
 		if !now && was {
 			n.seq.BecomeFollower()
 			n.failWaiters(sequencer.ErrNotLeader)
 		}
-	}
-	if rd.HardState != nil {
-		n.term.Store(rd.HardState.GetTerm())
 	}
 	if err := n.store.Persist(rd.Entries, rd.HardState); err != nil {
 		n.failWaiters(err)
