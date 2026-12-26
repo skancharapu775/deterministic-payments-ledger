@@ -244,6 +244,49 @@ func startCluster(t *testing.T) *cluster {
 
 func (c *cluster) stop() { c.stopOnce() }
 
+func TestStopDeliversTheLastCommittedEpoch(t *testing.T) {
+	c := startCluster(t)
+	defer c.stop()
+	leader := c.waitLeader(t)
+	c.waitReady(t, leader)
+	groups, err := shardmap.Accounts(2, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	res, err := c.submit(ctx, leader, &pb.TransferRequest{
+		IdempotencyKey: "before-stop",
+		From:           groups[0][0],
+		To:             groups[0][1],
+		AmountCents:    4,
+	})
+	if err != nil || !res.GetOk() {
+		t.Fatalf("submit: %v %+v", err, res)
+	}
+	want := c.nodes[leader].CommittedFrom(1)
+	if len(want) == 0 {
+		t.Fatal("no committed epochs")
+	}
+	last := want[len(want)-1].GetNumber()
+	c.nodes[leader].Stop()
+	c.nodes[leader] = nil
+	for _, addr := range c.addrs {
+		conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		st, err := pb.NewLedgerClient(conn).DumpState(context.Background(), &pb.Empty{})
+		conn.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.GetDigestEpoch() != last {
+			t.Fatalf("shard %s digest_epoch %d, want %d", addr, st.GetDigestEpoch(), last)
+		}
+	}
+}
+
 func (c *cluster) waitLeader(t *testing.T) int {
 	t.Helper()
 	return c.waitLeaderExcept(t, -1)

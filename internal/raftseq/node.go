@@ -140,7 +140,12 @@ func (n *Node) Pause() { n.paused.Store(true) }
 func (n *Node) Resume() { n.paused.Store(false) }
 
 // Stop shuts the replica down.
+// The Raft loop stays up until the sequencer has finished the epoch in
+// progress and the shards have acknowledged every epoch already logged.
+// Stopping Raft first leaves a committed epoch on followers that the leader
+// never delivered.
 func (n *Node) Stop() {
+	n.seq.Close()
 	select {
 	case <-n.stop:
 	default:
@@ -150,7 +155,6 @@ func (n *Node) Stop() {
 	if n.rn != nil {
 		n.rn.Stop()
 	}
-	n.seq.Close()
 	n.peerMu.Lock()
 	for _, c := range n.conns {
 		_ = c.Close()

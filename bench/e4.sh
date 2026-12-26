@@ -66,8 +66,9 @@ print(rec["label"], rec["metrics"].get("status"), "checker", (rec.get("checker")
 PY
 }
 
-# Strongest 2PC sim-1ms rates: Zipf wait-die escrow-on 16k/s, uniform wait-die
-# escrow-on 20k/s. E4 offers 50% of those rates.
+# Replicated Calvin and 2PC both keep p99 under 100 ms at 2k/s on Zipf and
+# uniform. 4k/s already misses that bar on replicated Calvin, and 8k/s 2PC
+# Zipf drains in 7.5s. E4 uses 2k/s.
 PHASE="${PHASE:-all}"
 
 if [[ "$PHASE" == "smoke" || "$PHASE" == "all" ]]; then
@@ -78,27 +79,27 @@ fi
 
 if [[ "$PHASE" == "e4" || "$PHASE" == "all" ]]; then
   for seed in 1 2 3; do
-    run_one "e4 calvin zipf 8k s${seed}" \
-      MODE=sequencer PAYER=zipf ZIPF_S=1.2 RATE=8000 SEED="$seed" DURATION=40s \
+    run_one "e4 calvin zipf 2k s${seed}" \
+      MODE=sequencer PAYER=zipf ZIPF_S=1.2 RATE=2000 SEED="$seed" DURATION=40s \
       CROSS_SHARD_PCT=50 INJECT_DELAY=500us FSYNC=sim FSYNC_SIM_LATENCY=1ms \
       WAIT_MODE=account ESCROW=on TWOPC_ESCROW=on HOT_ACCOUNTS=10 HOT_PLACEMENT=hashed \
       RETRY_WINDOW=10s ATTEMPT_TIMEOUT=2s MAX_DRAIN=30s \
       FAULT=kill-seq-leader KILL_AT=10
-    run_one "e4 2pc zipf 8k s${seed}" \
-      MODE=2pc PAYER=zipf ZIPF_S=1.2 RATE=8000 SEED="$seed" DURATION=40s \
+    run_one "e4 2pc zipf 2k s${seed}" \
+      MODE=2pc PAYER=zipf ZIPF_S=1.2 RATE=2000 SEED="$seed" DURATION=40s \
       CROSS_SHARD_PCT=50 INJECT_DELAY=500us FSYNC=sim FSYNC_SIM_LATENCY=1ms \
       TWOPC_PREPARE=parallel TWOPC_POLICY=wait-die TWOPC_ESCROW=on ESCROW=off \
       HOT_ACCOUNTS=10 HOT_PLACEMENT=hashed \
       RETRY_WINDOW=10s ATTEMPT_TIMEOUT=2s MAX_DRAIN=30s \
       FAULT=kill-coord KILL_AT=10 RESTART_AFTER=5
-    run_one "e4 calvin uniform 10k s${seed}" \
-      MODE=sequencer PAYER=uniform RATE=10000 SEED="$seed" DURATION=40s \
+    run_one "e4 calvin uniform 2k s${seed}" \
+      MODE=sequencer PAYER=uniform RATE=2000 SEED="$seed" DURATION=40s \
       CROSS_SHARD_PCT=50 INJECT_DELAY=500us FSYNC=sim FSYNC_SIM_LATENCY=1ms \
       WAIT_MODE=account ESCROW=on TWOPC_ESCROW=on HOT_ACCOUNTS=10 HOT_PLACEMENT=hashed \
       RETRY_WINDOW=10s ATTEMPT_TIMEOUT=2s MAX_DRAIN=30s \
       FAULT=kill-seq-leader KILL_AT=10
-    run_one "e4 2pc uniform 10k s${seed}" \
-      MODE=2pc PAYER=uniform RATE=10000 SEED="$seed" DURATION=40s \
+    run_one "e4 2pc uniform 2k s${seed}" \
+      MODE=2pc PAYER=uniform RATE=2000 SEED="$seed" DURATION=40s \
       CROSS_SHARD_PCT=50 INJECT_DELAY=500us FSYNC=sim FSYNC_SIM_LATENCY=1ms \
       TWOPC_PREPARE=parallel TWOPC_POLICY=wait-die TWOPC_ESCROW=on ESCROW=off \
       HOT_ACCOUNTS=10 HOT_PLACEMENT=hashed \

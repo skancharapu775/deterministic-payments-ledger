@@ -269,8 +269,18 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Symptom: Preflight `bench/results/e4-preflight3-20261226T172328Z/` completed 3308 of 29980 payments. The timeline shows about 2000 ok/s for the first 2s, then zero completions until the 10s retry window expired. Coordinator kill was at t=5s, so the stall started before failover. Recover then failed to reach shards (`can't assign requested address`), and the checker could not dump shard 0.
 - How it was found: 15s 2PC coordinator-kill preflight after BUG-025. Timeline buckets at 0–2s are healthy; buckets from 2s to 10s have `ok=0` and `completed=0`. Coordinator 0's restart log is the first place the port exhaustion appears.
 - Root cause: `watchPrepared` runs for every successful prepare. After 200 ms, `askCoordinator` dialed each coordinator with `grpc.NewClient` and closed the connection. Under 2000 payments/s those short-lived connections filled the ephemeral port range, so later RPCs, Recover, and the checker all failed to dial.
-- Fix: HASH. Shards keep one gRPC connection per coordinator and reuse it for QueryTxn. A restarted coordinator loads the decision log, listens, then resends unacked commits, so inquiry can proceed while recovery is still running. `TestPreparedLockAsksCoordinatorOnSharedConnection`.
+- Fix: f569f65. Shards keep one gRPC connection per coordinator and reuse it for QueryTxn. A restarted coordinator loads the decision log, listens, then resends unacked commits, so inquiry can proceed while recovery is still running. `TestPreparedLockAsksCoordinatorOnSharedConnection`.
 - Invariant protected: I2
+- What I learned:
+- Status: resolved
+
+## BUG-027: Raft shutdown stopped applying before the last committed epoch reached the shards
+- Date / milestone: 2026-12-26 / raft-failover
+- Symptom: Replicated Calvin at 8k/s with escrow on and no fault, `bench/results/e4-calvin8k-nofault-20261226T172751Z/`, failed I3: `shard 0 slice acct-000333 dump 665 replay 333; shard 1 slice acct-000333 dump 4735 replay 5067`. A later 8s run left every shard at `digest_epoch` 953 while the collected epoch log held 954 records. Follower 2's epoch log had 954 records; the leader's had 953.
+- How it was found: I3 after an otherwise drained 8k/s run. The last logged operation was `REBALANCE` of `acct-000333` from shard 0 to shard 1. Replay applied it; the dumps did not.
+- Root cause: `raftseq.Node.Stop` stopped the Raft loop before `Sequencer.Close`. A commit that followers had already applied could still be waiting on the leader. The leader then timed out the propose, never sent that epoch, and the checker collected the longer follower log.
+- Fix: HASH. `Node.Stop` closes the sequencer first, while Raft is still applying, then stops the Raft loop. I3 also fails when a shard `digest_epoch` does not match the end of the log. `TestStopDeliversTheLastCommittedEpoch`.
+- Invariant protected: I3
 - What I learned:
 - Status: resolved
 

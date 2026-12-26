@@ -129,7 +129,18 @@ func EvaluateSequencer(dumps []Dump, epochs []*pb.Epoch, p Params) Report {
 		add(Invariant{ID: "I3", Detail: err.Error()})
 		return rep
 	}
-	add(CompareState(replayed, dumps))
+	i3 := CompareState(replayed, dumps)
+	if i3.Pass && len(epochs) > 0 {
+		last := epochs[len(epochs)-1].GetNumber()
+		for i, d := range dumps {
+			if d.DigestEpoch != 0 && d.DigestEpoch != last {
+				i3.Pass = false
+				i3.Detail = fmt.Sprintf("shard %d digest_epoch %d, log ends at %d", i, d.DigestEpoch, last)
+				break
+			}
+		}
+	}
+	add(i3)
 	inv5, dups := checkI5(epochs, replayed, p.DedupeEpochs)
 	add(inv5)
 	add(checkI6(dumps))

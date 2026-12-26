@@ -45,7 +45,7 @@ def election_seconds(log_dir, kill_ns):
     if not os.path.isdir(log_dir):
         return None
     for name in os.listdir(log_dir):
-        if not name.startswith("sequencer-") or not name.endswith(".log"):
+        if not name.startswith("sequencer-") or not name.endswith(".log") or name.endswith(".raft.log"):
             continue
         with open(os.path.join(log_dir, name)) as f:
             for line in f:
