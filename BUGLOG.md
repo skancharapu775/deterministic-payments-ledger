@@ -259,8 +259,18 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Symptom: Preflight `bench/results/e4-preflight2-20261226T171851Z/` Calvin leader kill passed I1–I6 with 29978/29980 ok. The 2PC half completed 1021 of 29980 payments, 28959 unknown outcomes, and 211188 retries. Coordinator 1's decision log held 126 txns against coordinator 0's 1297. Restart of coordinator 0 timed out waiting for `127.0.0.1:50071`. The restarted process later logged `listening` only after Recover, and Recover kept retrying commits while local ports were exhausted (`can't assign requested address`).
 - How it was found: 15s 2PC coordinator-kill preflight after BUG-024. `internal/loadgen.dialTargets` kept one global coordinator index starting at 0, so every payment used coordinator 0 until an error, and concurrent errors ping-ponged the index back onto the dead process. `commitUntilDone` ignored context cancellation, so Recover's 30s deadline never returned and `cmd/coordinator` listened only after Recover.
 - Root cause: The BUG-024 rotation used a shared index instead of the original per-payment round robin, and it advanced that index on every error, including errors from a coordinator the generator had already left. Recover reused the live commit retry loop, which is intentionally unbounded.
-- Fix: HASH. Each 2PC payment round-robins to a coordinator and, on RPC error, that payment alone moves to the next coordinator. `commitUntilDone` stops when Recover's context ends. Recover returns that error, and the coordinator still listens so shards holding PREPARED can inquire. The bench fails the run if the restarted coordinator does not listen.
+- Fix: eaa0b61. Each 2PC payment round-robins to a coordinator and, on RPC error, that payment alone moves to the next coordinator. `commitUntilDone` stops when Recover's context ends. Recover returns that error, and the coordinator still listens so shards holding PREPARED can inquire. The bench fails the run if the restarted coordinator does not listen.
 - Invariant protected: I5
+- What I learned:
+- Status: resolved
+
+## BUG-026: 2PC prepared-lock inquiry opened a new connection per query and stalled the run
+- Date / milestone: 2026-12-26 / raft-failover
+- Symptom: Preflight `bench/results/e4-preflight3-20261226T172328Z/` completed 3308 of 29980 payments. The timeline shows about 2000 ok/s for the first 2s, then zero completions until the 10s retry window expired. Coordinator kill was at t=5s, so the stall started before failover. Recover then failed to reach shards (`can't assign requested address`), and the checker could not dump shard 0.
+- How it was found: 15s 2PC coordinator-kill preflight after BUG-025. Timeline buckets at 0–2s are healthy; buckets from 2s to 10s have `ok=0` and `completed=0`. Coordinator 0's restart log is the first place the port exhaustion appears.
+- Root cause: `watchPrepared` runs for every successful prepare. After 200 ms, `askCoordinator` dialed each coordinator with `grpc.NewClient` and closed the connection. Under 2000 payments/s those short-lived connections filled the ephemeral port range, so later RPCs, Recover, and the checker all failed to dial.
+- Fix: HASH. Shards keep one gRPC connection per coordinator and reuse it for QueryTxn. A restarted coordinator loads the decision log, listens, then resends unacked commits, so inquiry can proceed while recovery is still running. `TestPreparedLockAsksCoordinatorOnSharedConnection`.
+- Invariant protected: I2
 - What I learned:
 - Status: resolved
 

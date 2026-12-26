@@ -49,12 +49,13 @@ func main() {
 		log.Fatal(err)
 	}
 	defer co.Close()
+	recovering := false
 	if *decisionLog != "" {
 		if _, err := os.Stat(*decisionLog); err == nil {
-			if err := co.Recover(*decisionLog, fsyncOn, *groupDelay, simLatency); err != nil {
-				// Listen anyway so shards holding PREPARED can inquire.
-				log.Printf("coordinator recover: %v", err)
+			if err := co.LoadDecisions(*decisionLog, fsyncOn, *groupDelay, simLatency); err != nil {
+				log.Fatal(err)
 			}
+			recovering = true
 		} else if err := co.OpenDecisionLogSimulated(*decisionLog, fsyncOn, *groupDelay, simLatency); err != nil {
 			log.Fatal(err)
 		}
@@ -90,7 +91,16 @@ func main() {
 		gs.GracefulStop()
 	}()
 	log.Printf("coordinator %s listening on %s", *id, lis.Addr())
-	if err := gs.Serve(lis); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
+	serveErr := make(chan error, 1)
+	go func() {
+		serveErr <- gs.Serve(lis)
+	}()
+	if recovering {
+		if err := co.FinishRecovery(); err != nil {
+			log.Printf("coordinator recover: %v", err)
+		}
+	}
+	if err := <-serveErr; err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 		log.Fatal(err)
 	}
 }

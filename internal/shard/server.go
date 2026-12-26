@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -50,7 +51,10 @@ type Server struct {
 	digest    string
 	digestEp  int64
 
+	coordMu       sync.Mutex
 	coordAddrs    []string
+	coordConns    []*grpc.ClientConn
+	coordClients  []pb.CoordinatorClient
 	maxHold       int64
 	totalHold     int64
 	holdStatsPath string

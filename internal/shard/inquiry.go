@@ -13,8 +13,31 @@ import (
 const prepareInquiryAfter = 200 * time.Millisecond
 
 // SetCoordinators tells a 2PC shard where to ask about a prepared lock.
+// Connections are opened once and reused. A new connection per inquiry
+// exhausts local ports under load.
 func (s *Server) SetCoordinators(addrs []string) {
+	s.coordMu.Lock()
+	defer s.coordMu.Unlock()
+	s.closeCoordinatorsLocked()
 	s.coordAddrs = append([]string(nil), addrs...)
+	s.coordClients = make([]pb.CoordinatorClient, 0, len(addrs))
+	s.coordConns = make([]*grpc.ClientConn, 0, len(addrs))
+	for _, addr := range addrs {
+		conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		if err != nil {
+			continue
+		}
+		s.coordConns = append(s.coordConns, conn)
+		s.coordClients = append(s.coordClients, pb.NewCoordinatorClient(conn))
+	}
+}
+
+func (s *Server) closeCoordinatorsLocked() {
+	for _, conn := range s.coordConns {
+		_ = conn.Close()
+	}
+	s.coordConns = nil
+	s.coordClients = nil
 }
 
 // watchPrepared asks the coordinator after a timeout if this prepare still
@@ -59,15 +82,13 @@ func (s *Server) watchPrepared(txn, account string) {
 }
 
 func (s *Server) askCoordinator(txn, account string) (string, bool) {
-	for _, addr := range s.coordAddrs {
-		conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
-		if err != nil {
-			continue
-		}
+	s.coordMu.Lock()
+	clients := append([]pb.CoordinatorClient(nil), s.coordClients...)
+	s.coordMu.Unlock()
+	for _, client := range clients {
 		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-		ack, err := pb.NewCoordinatorClient(conn).QueryTxn(ctx, &pb.TxnAccount{TxnId: txn, Account: account})
+		ack, err := client.QueryTxn(ctx, &pb.TxnAccount{TxnId: txn, Account: account})
 		cancel()
-		_ = conn.Close()
 		if err != nil || ack == nil {
 			continue
 		}

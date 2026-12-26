@@ -37,20 +37,22 @@ const (
 // Coordinator implements the Coordinator gRPC service.
 type Coordinator struct {
 	pb.UnimplementedCoordinatorServer
-	id        string
-	numShards int
-	shards    []pb.LedgerClient
-	conns     []*grpc.ClientConn
-	seq       atomic.Uint64
-	clock     atomic.Uint64
-	prepare   string
-	policy    string
-	stampBase int64
-	decision  *durablelog.Writer
-	restarts  atomic.Uint64
-	attempts  atomic.Uint64
-	mu        sync.Mutex
-	decided   map[string]string
+	id           string
+	numShards    int
+	shards       []pb.LedgerClient
+	conns        []*grpc.ClientConn
+	seq          atomic.Uint64
+	clock        atomic.Uint64
+	prepare      string
+	policy       string
+	stampBase    int64
+	decision     *durablelog.Writer
+	restarts     atomic.Uint64
+	attempts     atomic.Uint64
+	mu           sync.Mutex
+	decided      map[string]string
+	recoverOrder []string
+	recoverByTxn map[string]*decisionRec
 }
 
 // OpenDecisionLog records each commit decision before commits are sent.

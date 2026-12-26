@@ -30,6 +30,15 @@ type decisionRec struct {
 // Recover reads the decision log, resends unacked commits, and aborts any
 // prepare that never received a decision.
 func (c *Coordinator) Recover(path string, sync bool, maxDelay, simLatency time.Duration) error {
+	if err := c.LoadDecisions(path, sync, maxDelay, simLatency); err != nil {
+		return err
+	}
+	return c.FinishRecovery()
+}
+
+// LoadDecisions restores the decided map, the txn sequence, and the decision
+// log writer. Call it before listening so QueryTxn can answer during recovery.
+func (c *Coordinator) LoadDecisions(path string, sync bool, maxDelay, simLatency time.Duration) error {
 	recs, err := durablelog.ReadAll(path)
 	if err != nil {
 		return err
@@ -79,12 +88,19 @@ func (c *Coordinator) Recover(path string, sync bool, maxDelay, simLatency time.
 		return err
 	}
 	c.decision = w
+	c.recoverOrder = order
+	c.recoverByTxn = byTxn
+	return nil
+}
+
+// FinishRecovery resends unacked commits and presumed-aborts undecided prepares.
+func (c *Coordinator) FinishRecovery() error {
 	ctx, cancel := context.WithTimeout(context.Background(), recoverTimeout)
 	defer cancel()
 	var wg stdsync.WaitGroup
 	sem := make(chan struct{}, 32)
-	for _, txn := range order {
-		d := byTxn[txn]
+	for _, txn := range c.recoverOrder {
+		d := c.recoverByTxn[txn]
 		switch d.kind {
 		case "commit":
 			if d.ack {
