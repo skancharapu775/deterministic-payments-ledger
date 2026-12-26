@@ -29,6 +29,8 @@ bench_kill_stale() {
   done
   if command -v lsof >/dev/null 2>&1; then
     lsof -ti :"$seq_port" 2>/dev/null | xargs kill -9 2>/dev/null || true
+    lsof -ti :"$((seq_port + 1))" 2>/dev/null | xargs kill -9 2>/dev/null || true
+    lsof -ti :"$((seq_port + 2))" 2>/dev/null | xargs kill -9 2>/dev/null || true
     for ((port = coord_port; port < coord_port + max_coords; port++)); do
       lsof -ti :"$port" 2>/dev/null | xargs kill -9 2>/dev/null || true
     done
@@ -137,7 +139,8 @@ bench_start_shards() {
       mode_args+=(-twopc-log "${log_dir}/shard-${i}.2pc.log" -twopc-escrow "${TWOPC_ESCROW:-off}")
     fi
     if [[ "$mode" == "sequencer" ]]; then
-      mode_args+=(-shard-addrs "$BENCH_ADDRS_CSV" -dedupe-epochs "${DEDUPE_EPOCHS:-4000}" -wait-mode "${WAIT_MODE:-shard}")
+      local seq_base="${SEQUENCER_PORT:-50061}"
+      mode_args+=(-shard-addrs "$BENCH_ADDRS_CSV" -dedupe-epochs "${DEDUPE_EPOCHS:-4000}" -wait-mode "${WAIT_MODE:-shard}" -sequencer-addrs "127.0.0.1:${seq_base},127.0.0.1:$((seq_base + 1)),127.0.0.1:$((seq_base + 2))")
       if [[ "${WAIT_STATS:-off}" == "on" ]]; then
         mode_args+=(-wait-stats)
       fi
@@ -191,34 +194,65 @@ bench_start_shards() {
 bench_start_sequencer() {
   local log_dir="$1"
   local log_path="$2"
-  local addr="127.0.0.1:${SEQUENCER_PORT:-50061}"
-  "$ROOT/bin/sequencer" \
-    -addr "$addr" \
-    -shard-addrs "$BENCH_ADDRS_CSV" \
-    -num-shards "$SHARDS" \
-    -epoch-ms "${EPOCH_MS:-5}" \
-    -epoch-max "${EPOCH_MAX:-4096}" \
-    -log "$log_path" \
-    -inject-delay "${INJECT_DELAY:-0}" \
-    -escrow "${ESCROW:-off}" \
-    -hot-accounts "${HOT_ACCOUNTS:-0}" \
-    -accounts-per-shard "${ACCOUNTS_PER_SHARD:-1000}" \
-    -hot-placement "${HOT_PLACEMENT:-hashed}" \
-    -seed "${SEED:-1}" \
-    -escrow-slices "${ESCROW_SLICES:-0}" \
-    -rebalance-every-epochs "${REBALANCE_EVERY_EPOCHS:-40}" \
-    -drop-reply-pct "${DROP_REPLY_PCT:-0}" \
-    -fsync "${FSYNC:-on}" \
-    -fsync-sim-latency "${FSYNC_SIM_LATENCY:-1ms}" \
-    -group-commit-max-delay "${GROUP_COMMIT_MAX_DELAY:-0}" \
-    >"${log_dir}/sequencer.log" 2>&1 &
-  BENCH_EXTRA_PIDS+=("$!")
-  if ! bench_wait_tcp "$addr"; then
-    echo "bench: sequencer health check failed" >&2
-    cat "${log_dir}/sequencer.log" >&2 || true
-    exit 1
+  local base="${SEQUENCER_PORT:-50061}"
+  local peers="1=127.0.0.1:${base},2=127.0.0.1:$((base + 1)),3=127.0.0.1:$((base + 2))"
+  local i id addr
+  BENCH_SEQUENCER_ADDR=""
+  for ((i = 0; i < 3; i++)); do
+    id=$((i + 1))
+    addr="127.0.0.1:$((base + i))"
+    "$ROOT/bin/sequencer" \
+      -addr "$addr" \
+      -id "$id" \
+      -peers "$peers" \
+      -raft-log "${log_dir}/sequencer-${id}.raft.log" \
+      -shard-addrs "$BENCH_ADDRS_CSV" \
+      -num-shards "$SHARDS" \
+      -epoch-ms "${EPOCH_MS:-5}" \
+      -epoch-max "${EPOCH_MAX:-4096}" \
+      -log "${log_path}.${id}" \
+      -inject-delay "${INJECT_DELAY:-0}" \
+      -escrow "${ESCROW:-off}" \
+      -hot-accounts "${HOT_ACCOUNTS:-0}" \
+      -accounts-per-shard "${ACCOUNTS_PER_SHARD:-1000}" \
+      -hot-placement "${HOT_PLACEMENT:-hashed}" \
+      -seed "${SEED:-1}" \
+      -escrow-slices "${ESCROW_SLICES:-0}" \
+      -rebalance-every-epochs "${REBALANCE_EVERY_EPOCHS:-40}" \
+      -drop-reply-pct "${DROP_REPLY_PCT:-0}" \
+      -fsync "${FSYNC:-on}" \
+      -fsync-sim-latency "${FSYNC_SIM_LATENCY:-1ms}" \
+      -group-commit-max-delay "${GROUP_COMMIT_MAX_DELAY:-0}" \
+      >"${log_dir}/sequencer-${id}.log" 2>&1 &
+    BENCH_EXTRA_PIDS+=("$!")
+    if ! bench_wait_tcp "$addr"; then
+      echo "bench: sequencer $id health check failed" >&2
+      cat "${log_dir}/sequencer-${id}.log" >&2 || true
+      exit 1
+    fi
+    if [[ -n "$BENCH_SEQUENCER_ADDR" ]]; then
+      BENCH_SEQUENCER_ADDR+=","
+    fi
+    BENCH_SEQUENCER_ADDR+="$addr"
+  done
+}
+
+# bench_collect_epoch_log copies the longest replica epoch log to the checker path.
+bench_collect_epoch_log() {
+  local log_path="$1"
+  local best="" bestn=0 n i
+  for ((i = 1; i <= 3; i++)); do
+    if [[ -f "${log_path}.${i}" ]]; then
+      n=$(wc -c < "${log_path}.${i}" | tr -d ' ')
+      if (( n > bestn )); then
+        bestn=$n
+        best="${log_path}.${i}"
+      fi
+    fi
+  done
+  if [[ -n "$best" ]]; then
+    cp "$best" "$log_path"
   fi
-  BENCH_SEQUENCER_ADDR="$addr"
 }
 
 # Prints a process's total CPU time in seconds. ps reports [[d-]hh:]mm:ss(.ss).

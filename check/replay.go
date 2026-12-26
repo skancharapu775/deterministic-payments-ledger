@@ -29,6 +29,8 @@ type Dump struct {
 	Slices map[string]int64
 	// Applied is the shard's idempotency table.
 	Applied map[string]exec.AppliedEntry
+	// TermLog is the term recorded with each applied epoch (I6).
+	TermLog []*pb.TermApply
 }
 
 // DumpFromProto converts a DumpState response.
@@ -44,6 +46,7 @@ func DumpFromProto(st *pb.State) Dump {
 	for k, v := range st.GetApplied() {
 		d.Applied[k] = exec.AppliedEntry{OK: v.GetOk(), Reason: v.GetReason(), Epoch: v.GetEpoch()}
 	}
+	d.TermLog = append([]*pb.TermApply(nil), st.GetTermLog()...)
 	return d
 }
 

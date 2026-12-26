@@ -32,6 +32,7 @@ type Payment struct {
 // Epoch is a numbered batch. Numbers increase by one with no gaps.
 type Epoch struct {
 	Number   int64
+	Term     uint64
 	Payments []Payment
 }
 
@@ -205,6 +206,9 @@ type Options struct {
 	WaitMode string
 	// WaitStats records per-epoch wait counters when true.
 	WaitStats bool
+	// SequencerAddrs are the Raft sequencer replicas. A shard that misses
+	// epochs fetches them from the current leader.
+	SequencerAddrs []string
 }
 
 // DefaultRebalanceCooldown is 50ms at 5ms epochs.

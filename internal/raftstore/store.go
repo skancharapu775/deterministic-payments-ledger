@@ -1,0 +1,169 @@
+// Package raftstore persists etcd raft entries and hard state through
+// groupcommit, so --fsync on/off/sim applies to every Raft acknowledgement.
+package raftstore
+
+import (
+	"encoding/binary"
+	"fmt"
+	"io"
+	"os"
+	"sync"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/groupcommit"
+	"go.etcd.io/raft/v3"
+	pb "go.etcd.io/raft/v3/raftpb"
+)
+
+const (
+	kindEntry     = 1
+	kindHardState = 2
+)
+
+// Store is a raft.Storage whose durable image is a groupcommit log.
+type Store struct {
+	mu  sync.Mutex
+	mem *raft.MemoryStorage
+	log *groupcommit.Log
+}
+
+// Open loads path if it exists and opens it for further durable appends.
+func Open(path string, sync bool, maxDelay, simLatency time.Duration) (*Store, error) {
+	mem := raft.NewMemoryStorage()
+	if err := replay(path, mem); err != nil {
+		return nil, err
+	}
+	log, err := groupcommit.Open(path, groupcommit.Options{Sync: sync, MaxDelay: maxDelay, SimLatency: simLatency})
+	if err != nil {
+		return nil, err
+	}
+	return &Store{mem: mem, log: log}, nil
+}
+
+func replay(path string, mem *raft.MemoryStorage) error {
+	f, err := os.Open(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	defer f.Close()
+	var ents []*pb.Entry
+	for {
+		var hdr [5]byte
+		_, err := io.ReadFull(f, hdr[:])
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		n := binary.BigEndian.Uint32(hdr[1:])
+		if n > 64<<20 {
+			return fmt.Errorf("raftstore: bad record length %d", n)
+		}
+		buf := make([]byte, n)
+		if _, err := io.ReadFull(f, buf); err != nil {
+			return err
+		}
+		switch hdr[0] {
+		case kindEntry:
+			e := &pb.Entry{}
+			if err := proto.Unmarshal(buf, e); err != nil {
+				return err
+			}
+			ents = append(ents, e)
+		case kindHardState:
+			hs := &pb.HardState{}
+			if err := proto.Unmarshal(buf, hs); err != nil {
+				return err
+			}
+			if err := mem.SetHardState(hs); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("raftstore: unknown record kind %d", hdr[0])
+		}
+	}
+	if len(ents) > 0 {
+		return mem.Append(ents)
+	}
+	return nil
+}
+
+// Persist writes entries and hard state and waits until the batch is durable.
+// Raft must not acknowledge a peer until Persist returns.
+func (s *Store) Persist(entries []*pb.Entry, hs *pb.HardState) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var payload []byte
+	for _, e := range entries {
+		b, err := proto.Marshal(e)
+		if err != nil {
+			return err
+		}
+		payload = appendRecord(payload, kindEntry, b)
+	}
+	if hs != nil && !raft.IsEmptyHardState(hs) {
+		b, err := proto.Marshal(hs)
+		if err != nil {
+			return err
+		}
+		payload = appendRecord(payload, kindHardState, b)
+	}
+	if len(payload) == 0 {
+		return nil
+	}
+	if err := s.log.Append(payload); err != nil {
+		return err
+	}
+	if len(entries) > 0 {
+		if err := s.mem.Append(entries); err != nil {
+			return err
+		}
+	}
+	if hs != nil && !raft.IsEmptyHardState(hs) {
+		return s.mem.SetHardState(hs)
+	}
+	return nil
+}
+
+func appendRecord(dst []byte, kind byte, payload []byte) []byte {
+	var hdr [5]byte
+	hdr[0] = kind
+	binary.BigEndian.PutUint32(hdr[1:], uint32(len(payload)))
+	dst = append(dst, hdr[:]...)
+	return append(dst, payload...)
+}
+
+func (s *Store) InitialState() (*pb.HardState, *pb.ConfState, error) {
+	return s.mem.InitialState()
+}
+func (s *Store) Entries(lo, hi, maxSize uint64) ([]*pb.Entry, error) {
+	return s.mem.Entries(lo, hi, maxSize)
+}
+func (s *Store) Term(i uint64) (uint64, error) { return s.mem.Term(i) }
+func (s *Store) LastIndex() (uint64, error)    { return s.mem.LastIndex() }
+func (s *Store) FirstIndex() (uint64, error)   { return s.mem.FirstIndex() }
+func (s *Store) Snapshot() (*pb.Snapshot, error) {
+	return s.mem.Snapshot()
+}
+
+// Close flushes and closes the durable log.
+func (s *Store) Close() error {
+	if s == nil || s.log == nil {
+		return nil
+	}
+	err := s.log.Close()
+	s.log = nil
+	return err
+}
+
+// Empty reports whether nothing has been persisted yet.
+func (s *Store) Empty() bool {
+	last, err := s.LastIndex()
+	return err != nil || last == 0
+}

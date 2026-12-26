@@ -9,6 +9,30 @@ import (
 	pb "github.com/skancharapu775/deterministic-payments-ledger/internal/proto"
 )
 
+// checkI6 requires that each shard's logged apply terms never decrease.
+func checkI6(dumps []Dump) Invariant {
+	inv := Invariant{ID: "I6"}
+	var problems []string
+	logged := 0
+	for i, d := range dumps {
+		var prev uint64
+		for _, rec := range d.TermLog {
+			logged++
+			if rec.GetTerm() < prev {
+				problems = append(problems, fmt.Sprintf("shard %d epoch %d term %d after %d", i, rec.GetEpoch(), rec.GetTerm(), prev))
+			}
+			prev = rec.GetTerm()
+		}
+	}
+	if len(problems) == 0 {
+		inv.Pass = true
+		inv.Detail = fmt.Sprintf("%d applied terms, none decreased", logged)
+		return inv
+	}
+	inv.Detail = strings.Join(problems, "; ")
+	return inv
+}
+
 // EscrowStats summarise what the epoch log did with escrow and retries.
 type EscrowStats struct {
 	Epochs     int `json:"epochs"`
@@ -73,6 +97,7 @@ func EvaluateSequencer(dumps []Dump, epochs []*pb.Epoch, p Params) Report {
 	add(CompareState(replayed, dumps))
 	inv5, dups := checkI5(epochs, replayed, p.DedupeEpochs)
 	add(inv5)
+	add(checkI6(dumps))
 
 	stats := EscrowStats{
 		Epochs:     replayed.Counts.Epochs,

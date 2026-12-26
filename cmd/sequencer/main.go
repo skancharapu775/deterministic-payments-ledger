@@ -4,6 +4,7 @@ package main
 import (
 	"errors"
 	"flag"
+	"fmt"
 	"log"
 	"net"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"google.golang.org/grpc"
 
 	pb "github.com/skancharapu775/deterministic-payments-ledger/internal/proto"
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/raftseq"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/sequencer"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/shardmap"
 )
@@ -39,6 +41,9 @@ func main() {
 	fsyncFlag := flag.String("fsync", "on", "fsync each epoch log write: on, off, or sim")
 	fsyncSim := flag.Duration("fsync-sim-latency", time.Millisecond, "simulated sync latency when --fsync=sim")
 	groupDelay := flag.Duration("group-commit-max-delay", 0, "extra wait to gather records into one fsync; 0 lets fsync be the batching window")
+	raftID := flag.Uint64("id", 0, "Raft node id; 0 runs the unreplicated sequencer")
+	peersFlag := flag.String("peers", "", "Raft peers as id=addr,id=addr")
+	raftLog := flag.String("raft-log", "", "Raft entry and hard-state log; required when --id is set")
 	flag.Parse()
 	noFsync, simLatency, err := parseFsync(*fsyncFlag, *fsyncSim)
 	if err != nil {
@@ -63,7 +68,7 @@ func main() {
 			log.Fatal(err)
 		}
 	}
-	seq, err := sequencer.Start(sequencer.Config{
+	seqCfg := sequencer.Config{
 		ShardAddrs:   addrs,
 		NumShards:    *numShards,
 		EpochMs:      *epochMs,
@@ -81,18 +86,47 @@ func main() {
 		NoFsync:              noFsync,
 		FsyncSimLatency:      simLatency,
 		GroupCommitMaxDelay:  *groupDelay,
-	})
-	if err != nil {
-		log.Fatal(err)
 	}
-	defer seq.Close()
 
 	lis, err := net.Listen("tcp", *addr)
 	if err != nil {
 		log.Fatal(err)
 	}
 	gs := grpc.NewServer()
-	pb.RegisterSequencerServer(gs, seq)
+
+	if *raftID != 0 {
+		if *raftLog == "" {
+			log.Fatal("sequencer: --raft-log is required when --id is set")
+		}
+		peers, err := parsePeers(*peersFlag)
+		if err != nil {
+			log.Fatal(err)
+		}
+		node, err := raftseq.Start(raftseq.Config{
+			ID:         *raftID,
+			Addr:       *addr,
+			Peers:      peers,
+			RaftLog:    *raftLog,
+			EpochLog:   *logPath,
+			Sequencer:  seqCfg,
+			Sync:       !noFsync,
+			SimLatency: simLatency,
+			MaxDelay:   *groupDelay,
+		})
+		if err != nil {
+			log.Fatal(err)
+		}
+		defer node.Stop()
+		pb.RegisterSequencerServer(gs, node.Sequencer())
+		pb.RegisterRaftTransportServer(gs, node)
+	} else {
+		seq, err := sequencer.Start(seqCfg)
+		if err != nil {
+			log.Fatal(err)
+		}
+		defer seq.Close()
+		pb.RegisterSequencerServer(gs, seq)
+	}
 
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
@@ -123,6 +157,29 @@ func parseFsync(v string, sim time.Duration) (bool, time.Duration, error) {
 }
 
 var errFsync = errors.New("sequencer: --fsync must be on, off, or sim")
+
+func parsePeers(s string) (map[uint64]string, error) {
+	out := make(map[uint64]string)
+	for _, part := range strings.Split(s, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		idStr, addr, ok := strings.Cut(part, "=")
+		if !ok {
+			return nil, errors.New("sequencer: --peers entries must be id=addr")
+		}
+		var id uint64
+		if _, err := fmt.Sscanf(idStr, "%d", &id); err != nil || id == 0 {
+			return nil, fmt.Errorf("sequencer: bad peer id %q", idStr)
+		}
+		out[id] = strings.TrimSpace(addr)
+	}
+	if len(out) == 0 {
+		return nil, errors.New("sequencer: --peers is required when --id is set")
+	}
+	return out, nil
+}
 
 func splitAddrs(s string) []string {
 	parts := strings.Split(s, ",")

@@ -6,6 +6,8 @@ package shard
 
 import (
 	"context"
+	"sync"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -28,6 +30,15 @@ type Server struct {
 	results chan *pb.EpochResult
 	stop    chan struct{}
 	ops     chan twopcOp
+
+	sequencerAddrs []string
+	injectDelay    time.Duration
+
+	termMu      sync.Mutex
+	highestTerm uint64
+	lastApplied int64
+	termLog     []*pb.TermApply
+	streamGen   uint64
 }
 
 // New wraps an executor command stream. The caller starts exec.Run.
@@ -121,5 +132,9 @@ func (s *Server) DumpState(ctx context.Context, _ *pb.Empty) (*pb.State, error) 
 			st.Applied[k] = &pb.AppliedRecord{Ok: v.OK, Reason: v.Reason, Epoch: v.Epoch}
 		}
 	}
+	s.termMu.Lock()
+	st.LastTerm = s.highestTerm
+	st.TermLog = append([]*pb.TermApply(nil), s.termLog...)
+	s.termMu.Unlock()
 	return st, nil
 }

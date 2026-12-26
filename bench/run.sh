@@ -231,6 +231,9 @@ CPU_CSV="$(bench_cpu_csv)"
 # Stop everything except the shards before checking, so nothing is still
 # submitting or committing while the checker dumps state.
 bench_stop_extras
+if [[ "$MODE" == "sequencer" ]]; then
+  bench_collect_epoch_log "$EPOCH_LOG"
+fi
 
 if (( ABORTED )) || [[ ! -f "$RESULT_JSON" ]]; then
   ABORTED=1

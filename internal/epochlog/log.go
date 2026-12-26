@@ -79,6 +79,22 @@ func (w *Writer) Close() error {
 	return err
 }
 
+// Rewrite replaces path with the given epochs. Used after Raft failover so
+// the checker log matches the committed sequence.
+func Rewrite(path string, epochs []*pb.Epoch) error {
+	w, err := Create(path)
+	if err != nil {
+		return err
+	}
+	for _, ep := range epochs {
+		if err := w.Append(ep); err != nil {
+			_ = w.Close()
+			return err
+		}
+	}
+	return w.Close()
+}
+
 // ReadAll loads every epoch in order.
 func ReadAll(path string) ([]*pb.Epoch, error) {
 	f, err := os.Open(path)

@@ -71,7 +71,17 @@ var syncFile = func(f *os.File) error { return f.Sync() }
 
 // Create truncates path and starts the writer.
 func Create(path string, opt Options) (*Log, error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	return open(path, opt, os.O_CREATE|os.O_TRUNC|os.O_WRONLY)
+}
+
+// Open appends to path, creating it if needed. Callers that must recover
+// earlier records read the file before Open.
+func Open(path string, opt Options) (*Log, error) {
+	return open(path, opt, os.O_CREATE|os.O_WRONLY|os.O_APPEND)
+}
+
+func open(path string, opt Options, flags int) (*Log, error) {
+	f, err := os.OpenFile(path, flags, 0o644)
 	if err != nil {
 		return nil, err
 	}

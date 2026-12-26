@@ -87,7 +87,10 @@ func main() {
 		if strings.TrimSpace(*sequencerAddr) == "" {
 			log.Fatal("loadgen: --sequencer is required for --mode=sequencer")
 		}
-		targets = []string{strings.TrimSpace(*sequencerAddr)}
+		targets = splitAddrs(*sequencerAddr)
+		if len(targets) == 0 {
+			log.Fatal("loadgen: --sequencer is required for --mode=sequencer")
+		}
 	case loadgen.Mode2PC:
 		targets = splitAddrs(*coordinators)
 		if len(targets) == 0 {

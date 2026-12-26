@@ -123,12 +123,14 @@ func StartSequencerWith(shardID, numShards, accountsPerShard int, startingBalanc
 		outbound[dest] <- cp
 	}
 	srv := &Server{
-		mode:    "sequencer",
-		ingress: rt.cmds,
-		engine:  eng,
-		epochs:  make(chan Epoch, 64),
-		results: make(chan *pb.EpochResult, 64),
-		stop:    rt.stop,
+		mode:           "sequencer",
+		ingress:        rt.cmds,
+		engine:         eng,
+		epochs:         make(chan Epoch, 64),
+		results:        make(chan *pb.EpochResult, 64),
+		stop:           rt.stop,
+		sequencerAddrs: append([]string(nil), opts.SequencerAddrs...),
+		injectDelay:    injectDelay,
 	}
 	rt.Server = srv
 
@@ -147,6 +149,7 @@ func (s *Server) runEpochs(eng *Engine) {
 			return
 		case ep := <-s.epochs:
 			for _, ready := range gate.push(ep) {
+				s.noteTerm(ready)
 				results := eng.ApplyEpoch(ready)
 				if eng.WaitStats {
 					st := eng.LastWaitStats()
@@ -192,6 +195,10 @@ func (s *Server) EpochStream(stream pb.Ledger_EpochStreamServer) error {
 	if s.mode != "sequencer" {
 		return status.Error(codes.FailedPrecondition, "EpochStream requires sequencer mode")
 	}
+	s.termMu.Lock()
+	s.streamGen++
+	gen := s.streamGen
+	s.termMu.Unlock()
 	errCh := make(chan error, 1)
 	go func() {
 		for {
@@ -203,6 +210,13 @@ func (s *Server) EpochStream(stream pb.Ledger_EpochStreamServer) error {
 			if err != nil {
 				errCh <- err
 				return
+			}
+			if !s.acceptTerm(ep.GetTerm()) {
+				errCh <- status.Errorf(codes.FailedPrecondition, "shard: stale term %d", ep.GetTerm())
+				return
+			}
+			if ep.GetNumber() > s.nextExpected() {
+				s.fetchFrom(ep.GetNumber())
 			}
 			converted := EpochFromProto(ep)
 			select {
@@ -223,6 +237,17 @@ func (s *Server) EpochStream(stream pb.Ledger_EpochStreamServer) error {
 		case err := <-errCh:
 			return err
 		case batch := <-s.results:
+			s.termMu.Lock()
+			active := s.streamGen == gen
+			s.termMu.Unlock()
+			if !active {
+				// A newer leader owns the stream. Put the result back for it.
+				select {
+				case s.results <- batch:
+				default:
+				}
+				return nil
+			}
 			if err := stream.Send(batch); err != nil {
 				return err
 			}
@@ -262,7 +287,7 @@ func (s *Server) ExchangeChecks(ctx context.Context, batch *pb.DecisionBatch) (*
 // EpochFromProto converts a logged epoch into the engine's form. The shards
 // and any replay of the epoch log use this one conversion.
 func EpochFromProto(ep *pb.Epoch) Epoch {
-	converted := Epoch{Number: ep.GetNumber()}
+	converted := Epoch{Number: ep.GetNumber(), Term: ep.GetTerm()}
 	for _, p := range ep.GetPayments() {
 		converted.Payments = append(converted.Payments, Payment{
 			Key:       p.GetIdempotencyKey(),

@@ -22,6 +22,46 @@ import (
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/shardmap"
 )
 
+// ErrNotLeader is returned when a replica that is not the leader is asked to
+// sequence an operation.
+var ErrNotLeader = fmt.Errorf("sequencer: not leader")
+
+const redirectPrefix = "redirect:"
+
+// Replica is the Raft node that replicates epochs. A nil Replica keeps the
+// unreplicated sequencer used by earlier milestones.
+type Replica interface {
+	Propose(payments []*pb.Payment) (*pb.Epoch, error)
+	LeaderAddr() string
+	Term() uint64
+	IsLeader() bool
+	CommittedFrom(from int64) []*pb.Epoch
+}
+
+// RedirectError tells the client which address currently leads.
+func RedirectError(addr string) error {
+	if addr == "" {
+		return status.Error(codes.Unavailable, "sequencer: no leader")
+	}
+	return status.Error(codes.FailedPrecondition, redirectPrefix+addr)
+}
+
+// ParseRedirect extracts a leader address from a redirect error.
+func ParseRedirect(err error) (string, bool) {
+	if err == nil {
+		return "", false
+	}
+	st, ok := status.FromError(err)
+	if !ok {
+		return "", false
+	}
+	msg := st.Message()
+	if len(msg) > len(redirectPrefix) && msg[:len(redirectPrefix)] == redirectPrefix {
+		return msg[len(redirectPrefix):], true
+	}
+	return "", false
+}
+
 // Escrow modes. Off runs the plain protocol. Every other mode promotes the
 // hot accounts at startup and differs only in how slice balances are kept
 // usable afterwards.
@@ -67,6 +107,8 @@ type Config struct {
 	// FsyncSimLatency, when greater than zero, replaces each epoch sync with
 	// a sleep of this duration. Zero uses the real disk sync.
 	FsyncSimLatency time.Duration
+	// Replica, if set, replicates each epoch through Raft before release.
+	Replica Replica
 }
 
 // DefaultRebalanceEveryEpochs is 200 ms at 5 ms epochs.
@@ -138,6 +180,9 @@ type Sequencer struct {
 
 	loopStarted bool
 	loopDone    chan struct{}
+
+	committed []*pb.Epoch
+	leading   bool
 }
 
 // closeDrainTimeout bounds how long Close waits for shards to acknowledge the
@@ -189,45 +234,100 @@ func Start(cfg Config) (*Sequencer, error) {
 		stop:      make(chan struct{}),
 		loopDone:  make(chan struct{}),
 	}
-	for i, addr := range cfg.ShardAddrs {
+	if cfg.Replica == nil {
+		if err := s.openStreams(); err != nil {
+			s.Close()
+			return nil, err
+		}
+		s.leading = true
+		s.promoteHot()
+		s.wg.Add(1)
+		s.loopStarted = true
+		go s.loop()
+	}
+	return s, nil
+}
+
+func (s *Sequencer) openStreams() error {
+	for i, addr := range s.cfg.ShardAddrs {
 		opts := []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
-		opts = append(opts, rpcdelay.DialOptions(cfg.InjectDelay)...)
+		opts = append(opts, rpcdelay.DialOptions(s.cfg.InjectDelay)...)
 		conn, err := grpc.NewClient(addr, opts...)
 		if err != nil {
-			s.Close()
-			return nil, fmt.Errorf("sequencer: dial shard %d: %w", i, err)
+			return fmt.Errorf("sequencer: dial shard %d: %w", i, err)
 		}
 		s.conns = append(s.conns, conn)
 		stream, err := pb.NewLedgerClient(conn).EpochStream(context.Background())
 		if err != nil {
-			s.Close()
-			return nil, fmt.Errorf("sequencer: epoch stream shard %d: %w", i, err)
+			return fmt.Errorf("sequencer: epoch stream shard %d: %w", i, err)
 		}
 		s.streams = append(s.streams, stream)
 		s.wg.Add(1)
 		go s.recvLoop(i, stream)
 	}
-	// Escrow modes promote the hot accounts in an epoch of their own, before
-	// any client payment can be sequenced. The table is complete once it is
-	// closed.
-	if cfg.Escrow != EscrowOff && len(cfg.HotAccounts) > 0 {
-		var ops []pending
-		for _, acct := range cfg.HotAccounts {
-			if _, fresh := s.table.Promote(acct, cfg.EscrowSlices); !fresh {
-				continue
-			}
-			ops = append(ops, pending{op: &pb.Payment{
-				Kind:    pb.OpKind_OP_PROMOTE,
-				Account: acct,
-				Slices:  int32(cfg.EscrowSlices),
-			}})
+	return nil
+}
+
+func (s *Sequencer) promoteHot() {
+	if s.cfg.Escrow == EscrowOff || len(s.cfg.HotAccounts) == 0 {
+		return
+	}
+	var ops []pending
+	for _, acct := range s.cfg.HotAccounts {
+		if _, fresh := s.table.Promote(acct, s.cfg.EscrowSlices); !fresh {
+			continue
 		}
+		ops = append(ops, pending{op: &pb.Payment{
+			Kind:    pb.OpKind_OP_PROMOTE,
+			Account: acct,
+			Slices:  int32(s.cfg.EscrowSlices),
+		}})
+	}
+	if len(ops) > 0 {
 		s.closeEpoch(ops)
 	}
-	s.wg.Add(1)
-	s.loopStarted = true
-	go s.loop()
-	return s, nil
+}
+
+// BecomeLeader opens shard streams and starts epoching after a Raft election.
+func (s *Sequencer) BecomeLeader() {
+	s.mu.Lock()
+	if s.leading {
+		s.mu.Unlock()
+		return
+	}
+	s.leading = true
+	s.mu.Unlock()
+	if len(s.streams) == 0 {
+		if err := s.openStreams(); err != nil {
+			return
+		}
+	}
+	s.promoteHot()
+	s.mu.Lock()
+	if !s.loopStarted {
+		s.loopStarted = true
+		s.wg.Add(1)
+		go s.loop()
+	}
+	s.mu.Unlock()
+}
+
+// BecomeFollower stops accepting new epochs on this node.
+func (s *Sequencer) BecomeFollower() {
+	s.mu.Lock()
+	s.leading = false
+	s.mu.Unlock()
+}
+
+// RecordCommitted appends a committed epoch to the checker log.
+func (s *Sequencer) RecordCommitted(ep *pb.Epoch) error {
+	s.mu.Lock()
+	s.committed = append(s.committed, ep)
+	s.mu.Unlock()
+	if s.log == nil {
+		return nil
+	}
+	return s.log.Append(ep)
 }
 
 // Close stops epoching and closes shard connections.
@@ -262,8 +362,18 @@ func (s *Sequencer) Close() {
 	_ = s.log.Close()
 }
 
+func (s *Sequencer) redirect() error {
+	if s.cfg.Replica == nil || s.cfg.Replica.IsLeader() {
+		return nil
+	}
+	return RedirectError(s.cfg.Replica.LeaderAddr())
+}
+
 // Submit holds the client until the payer shard reports this payment.
 func (s *Sequencer) Submit(ctx context.Context, req *pb.TransferRequest) (*pb.TransferResult, error) {
+	if err := s.redirect(); err != nil {
+		return nil, err
+	}
 	if req == nil {
 		return &pb.TransferResult{Ok: false, Reason: "invalid_amount"}, nil
 	}
@@ -284,6 +394,9 @@ func (s *Sequencer) Submit(ctx context.Context, req *pb.TransferRequest) (*pb.Tr
 // reports its slice at that log position and the sequencer adds them. The read
 // therefore sees exactly the operations sequenced before it.
 func (s *Sequencer) Read(ctx context.Context, req *pb.BalanceRequest) (*pb.BalanceResult, error) {
+	if err := s.redirect(); err != nil {
+		return nil, err
+	}
 	out, err := s.await(ctx, &pb.Payment{Kind: pb.OpKind_OP_READ, Account: req.GetAccount()})
 	if err != nil {
 		return nil, err
@@ -292,6 +405,37 @@ func (s *Sequencer) Read(ctx context.Context, req *pb.BalanceRequest) (*pb.Balan
 		return nil, status.Errorf(codes.NotFound, "read %q: %s", req.GetAccount(), out.reason)
 	}
 	return &pb.BalanceResult{BalanceCents: out.balance}, nil
+}
+
+// FetchEpochs returns committed epochs from from_seq onward.
+func (s *Sequencer) FetchEpochs(ctx context.Context, req *pb.FetchEpochsRequest) (*pb.FetchEpochsResponse, error) {
+	if err := s.redirect(); err != nil {
+		return nil, err
+	}
+	from := req.GetFromSeq()
+	var epochs []*pb.Epoch
+	term := uint64(1)
+	if s.cfg.Replica != nil {
+		epochs = s.cfg.Replica.CommittedFrom(from)
+		term = s.cfg.Replica.Term()
+	} else {
+		s.mu.Lock()
+		for _, ep := range s.committed {
+			if ep.GetNumber() >= from {
+				epochs = append(epochs, ep)
+			}
+		}
+		s.mu.Unlock()
+	}
+	return &pb.FetchEpochsResponse{Epochs: epochs, Term: term}, nil
+}
+
+// Leader reports the current leader.
+func (s *Sequencer) Leader(context.Context, *pb.Empty) (*pb.LeaderInfo, error) {
+	if s.cfg.Replica == nil {
+		return &pb.LeaderInfo{Term: 1}, nil
+	}
+	return &pb.LeaderInfo{Addr: s.cfg.Replica.LeaderAddr(), Term: s.cfg.Replica.Term()}, nil
 }
 
 // await sequences one operation and waits for its outcome.
@@ -360,6 +504,15 @@ func (s *Sequencer) loop() {
 		case <-s.stop:
 			return
 		case item := <-s.inbox:
+			s.mu.Lock()
+			leading := s.leading || s.cfg.Replica == nil
+			s.mu.Unlock()
+			if !leading {
+				if item.reply != nil {
+					item.reply <- outcome{reason: "not_leader"}
+				}
+				continue
+			}
 			if item.ctx != nil && item.ctx.Err() != nil {
 				continue
 			}
@@ -374,11 +527,45 @@ func (s *Sequencer) loop() {
 }
 
 func (s *Sequencer) closeEpoch(batch []pending) {
+	var payments []*pb.Payment
+	for _, item := range batch {
+		payments = append(payments, item.op)
+	}
+
+	var ep *pb.Epoch
+	if s.cfg.Replica != nil {
+		committed, err := s.cfg.Replica.Propose(payments)
+		if err != nil {
+			for _, item := range batch {
+				if item.reply != nil {
+					item.reply <- outcome{reason: "not_leader"}
+				}
+			}
+			return
+		}
+		ep = committed
+		ep.Term = s.cfg.Replica.Term()
+	} else {
+		s.mu.Lock()
+		num := s.next
+		s.next++
+		s.mu.Unlock()
+		ep = &pb.Epoch{Number: num, Payments: payments, Term: 1}
+		if err := s.RecordCommitted(ep); err != nil {
+			for _, item := range batch {
+				if item.reply != nil {
+					item.reply <- outcome{reason: "log_error"}
+				}
+			}
+			return
+		}
+	}
+
 	s.mu.Lock()
-	num := s.next
-	s.next++
+	if ep.GetNumber() >= s.next {
+		s.next = ep.GetNumber() + 1
+	}
 	wait := &epochWait{ops: make([]*opWait, len(batch)), left: s.cfg.NumShards}
-	ep := &pb.Epoch{Number: num}
 	for i, item := range batch {
 		w := &opWait{reply: item.reply, kind: item.op.GetKind(), ok: true, seen: make([]bool, s.cfg.NumShards)}
 		switch w.kind {
@@ -389,19 +576,14 @@ func (s *Sequencer) closeEpoch(batch []pending) {
 		}
 		w.expect = len(w.reporters)
 		wait.ops[i] = w
-		ep.Payments = append(ep.Payments, item.op)
 	}
-	s.waiting[num] = wait
+	s.waiting[ep.GetNumber()] = wait
+	streams := append([]pb.Ledger_EpochStreamClient(nil), s.streams...)
 	s.mu.Unlock()
 
-	// Log before any shard sees the epoch.
-	if err := s.log.Append(ep); err != nil {
-		s.failEpoch(num, "log_error")
-		return
-	}
-	for _, stream := range s.streams {
+	for _, stream := range streams {
 		if err := stream.Send(ep); err != nil {
-			s.failEpoch(num, "stream_error")
+			s.failEpoch(ep.GetNumber(), "stream_error")
 			return
 		}
 	}

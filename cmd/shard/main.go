@@ -47,6 +47,7 @@ func main() {
 	twopcEscrow := flag.String("twopc-escrow", "off", "2PC hot-account escrow: off or on")
 	waitMode := flag.String("wait-mode", shard.WaitModeShard, "sequencer mode: shard waits for each decision before the next payment; account waits per account")
 	waitStats := flag.Bool("wait-stats", false, "sequencer mode: log per-epoch wait counters")
+	sequencerAddrs := flag.String("sequencer-addrs", "", "sequencer mode: comma-separated Raft sequencer addresses for FetchEpochs")
 	groupDelay := flag.Duration("group-commit-max-delay", 0, "extra wait to gather records into one fsync; 0 lets fsync be the batching window")
 	flag.Parse()
 	fsyncOn, simLatency, err := parseFsync(*fsyncFlag, *fsyncSim)
@@ -105,7 +106,7 @@ func main() {
 			log.Fatal(err)
 		}
 		runtime, err = shard.StartSequencerWith(*shardID, *numShards, *accounts, *balance, addrs, *injectDelay,
-			shard.Options{Overrides: overrides, DedupeEpochs: *dedupeEpochs, RebalanceThreshold: *rebalanceThreshold, RebalanceCooldownEpochs: *rebalanceCooldown, WaitMode: *waitMode, WaitStats: *waitStats})
+			shard.Options{Overrides: overrides, DedupeEpochs: *dedupeEpochs, RebalanceThreshold: *rebalanceThreshold, RebalanceCooldownEpochs: *rebalanceCooldown, WaitMode: *waitMode, WaitStats: *waitStats, SequencerAddrs: splitAddrs(*sequencerAddrs)})
 		if err != nil {
 			log.Fatal(err)
 		}

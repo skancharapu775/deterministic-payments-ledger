@@ -29,11 +29,23 @@ service Ledger {
 }
 
 // Sequencer orders transfers into epochs and returns each payment's result.
+// With Raft, followers answer Submit, Read, and FetchEpochs with a redirect
+// to the current leader.
 service Sequencer {
   rpc Submit(TransferRequest) returns (TransferResult);
   // Read returns an account's balance as of a logged READ operation. For an
   // escrowed account it is the sum of every slice at that point in the log.
   rpc Read(BalanceRequest) returns (BalanceResult);
+  // FetchEpochs returns committed epochs numbered from_seq and later, so a
+  // shard that missed a stream can fill a gap. A follower redirects.
+  rpc FetchEpochs(FetchEpochsRequest) returns (FetchEpochsResponse);
+  // Leader reports the current Raft leader's client address.
+  rpc Leader(Empty) returns (LeaderInfo);
+}
+
+// RaftTransport carries etcd raft messages between sequencer nodes.
+service RaftTransport {
+  rpc Deliver(RaftEnvelope) returns (Empty);
 }
 
 // Coordinator runs same-shard transfers in one round and cross-shard
@@ -77,10 +89,19 @@ message AppliedRecord {
 
 // State is a shard's deterministic state. slices holds this shard's slice of
 // each escrowed account it does not own; the owner's slice stays in balances.
+// term_log records the Raft term of every applied epoch, in apply order (I6).
 message State {
   map<string, int64> balances = 1;
   map<string, int64> slices = 2;
   map<string, AppliedRecord> applied = 3;
+  repeated TermApply term_log = 4;
+  uint64 last_term = 5;
+}
+
+// TermApply is one applied epoch and the term the shard logged with it.
+message TermApply {
+  int64 epoch = 1;
+  uint64 term = 2;
 }
 
 // OpKind is the kind of logged operation. Every kind is ordered in an epoch.
@@ -111,6 +132,29 @@ message Payment {
 message Epoch {
   int64 number = 1;
   repeated Payment payments = 2;
+  // term is the Raft term of the sequencer that released this epoch.
+  uint64 term = 3;
+  // proposal_id matches a leader's in-flight proposal to its commit.
+  uint64 proposal_id = 4;
+}
+
+message FetchEpochsRequest {
+  int64 from_seq = 1;
+}
+
+message FetchEpochsResponse {
+  repeated Epoch epochs = 1;
+  uint64 term = 2;
+}
+
+message LeaderInfo {
+  string addr = 1;
+  uint64 term = 2;
+  uint64 id = 3;
+}
+
+message RaftEnvelope {
+  bytes message = 1;
 }
 
 message PaymentResult {

@@ -1,0 +1,381 @@
+// Package raftseq runs one Raft-backed sequencer node.
+// Three processes form the sequencer group. One Raft entry holds one epoch.
+// The leader releases an epoch to shards only after the entry is committed.
+package raftseq
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/epochlog"
+	pb "github.com/skancharapu775/deterministic-payments-ledger/internal/proto"
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/raftstore"
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/sequencer"
+	"go.etcd.io/raft/v3"
+	"go.etcd.io/raft/v3/raftpb"
+)
+
+const (
+	tickInterval  = 10 * time.Millisecond
+	electionTick  = 10
+	heartbeatTick = 1
+)
+
+// Config starts one sequencer replica.
+type Config struct {
+	ID         uint64
+	Addr       string
+	Peers      map[uint64]string
+	RaftLog    string
+	EpochLog   string
+	Sequencer  sequencer.Config
+	Sync       bool
+	SimLatency time.Duration
+	MaxDelay   time.Duration
+}
+
+// Node is one Raft replica and the sequencer state machine in front of it.
+type Node struct {
+	pb.UnimplementedRaftTransportServer
+	cfg   Config
+	store *raftstore.Store
+	rn    raft.Node
+	seq   *sequencer.Sequencer
+
+	mu        sync.Mutex
+	committed []*pb.Epoch
+	waiters   map[uint64]chan proposeResult
+	nextProp  atomic.Uint64
+	lead      atomic.Uint64
+	term      atomic.Uint64
+	leader    atomic.Bool
+	paused    atomic.Bool
+
+	peerMu sync.Mutex
+	peers  map[uint64]pb.RaftTransportClient
+	conns  []*grpc.ClientConn
+
+	stop chan struct{}
+	wg   sync.WaitGroup
+}
+
+type proposeResult struct {
+	ep  *pb.Epoch
+	err error
+}
+
+// Start opens storage, joins the Raft group, and starts the sequencer.
+func Start(cfg Config) (*Node, error) {
+	if cfg.ID == 0 || cfg.Addr == "" || len(cfg.Peers) == 0 {
+		return nil, fmt.Errorf("raftseq: id, addr and peers are required")
+	}
+	if cfg.RaftLog == "" || cfg.EpochLog == "" {
+		return nil, fmt.Errorf("raftseq: raft log and epoch log paths are required")
+	}
+	store, err := raftstore.Open(cfg.RaftLog, cfg.Sync, cfg.MaxDelay, cfg.SimLatency)
+	if err != nil {
+		return nil, err
+	}
+	n := &Node{
+		cfg:     cfg,
+		store:   store,
+		peers:   make(map[uint64]pb.RaftTransportClient),
+		waiters: make(map[uint64]chan proposeResult),
+		stop:    make(chan struct{}),
+	}
+	rc := &raft.Config{
+		ID:              cfg.ID,
+		ElectionTick:    electionTick,
+		HeartbeatTick:   heartbeatTick,
+		Storage:         store,
+		MaxSizePerMsg:   1 << 20,
+		MaxInflightMsgs: 256,
+		PreVote:         true,
+		Logger:          quietLogger{},
+	}
+	if store.Empty() {
+		var peers []raft.Peer
+		for id := range cfg.Peers {
+			peers = append(peers, raft.Peer{ID: id})
+		}
+		n.rn = raft.StartNode(rc, peers)
+	} else {
+		n.rn = raft.RestartNode(rc)
+	}
+
+	seqCfg := cfg.Sequencer
+	seqCfg.LogPath = cfg.EpochLog
+	seqCfg.NoFsync = !cfg.Sync
+	seqCfg.FsyncSimLatency = cfg.SimLatency
+	seqCfg.GroupCommitMaxDelay = cfg.MaxDelay
+	seqCfg.Replica = n
+	seq, err := sequencer.Start(seqCfg)
+	if err != nil {
+		n.rn.Stop()
+		_ = store.Close()
+		return nil, err
+	}
+	n.seq = seq
+
+	n.wg.Add(1)
+	go n.loop()
+	return n, nil
+}
+
+// Sequencer returns the local sequencer service.
+func (n *Node) Sequencer() *sequencer.Sequencer { return n.seq }
+
+// Pause drops outbound Raft messages and epoch releases, as a frozen leader would.
+func (n *Node) Pause() { n.paused.Store(true) }
+
+// Resume continues after Pause.
+func (n *Node) Resume() { n.paused.Store(false) }
+
+// Stop shuts the replica down.
+func (n *Node) Stop() {
+	select {
+	case <-n.stop:
+	default:
+		close(n.stop)
+	}
+	n.wg.Wait()
+	if n.rn != nil {
+		n.rn.Stop()
+	}
+	n.seq.Close()
+	n.peerMu.Lock()
+	for _, c := range n.conns {
+		_ = c.Close()
+	}
+	n.peerMu.Unlock()
+	_ = n.store.Close()
+}
+
+// Propose replicates one epoch and waits until it is committed.
+func (n *Node) Propose(payments []*pb.Payment) (*pb.Epoch, error) {
+	if !n.leader.Load() {
+		return nil, sequencer.ErrNotLeader
+	}
+	id := n.nextProp.Add(1)
+	payload, err := proto.Marshal(&pb.Epoch{Payments: payments, ProposalId: id})
+	if err != nil {
+		return nil, err
+	}
+	ch := make(chan proposeResult, 1)
+	n.mu.Lock()
+	n.waiters[id] = ch
+	n.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := n.rn.Propose(ctx, payload); err != nil {
+		return nil, err
+	}
+	select {
+	case res := <-ch:
+		return res.ep, res.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-n.stop:
+		return nil, fmt.Errorf("raftseq: stopped")
+	}
+}
+
+// LeaderAddr is the current leader's client address, or empty.
+func (n *Node) LeaderAddr() string {
+	id := n.lead.Load()
+	if id == 0 {
+		return ""
+	}
+	return n.cfg.Peers[id]
+}
+
+// Term is the node's current Raft term.
+func (n *Node) Term() uint64 { return n.term.Load() }
+
+// IsLeader reports whether this node currently leads.
+func (n *Node) IsLeader() bool { return n.leader.Load() && !n.paused.Load() }
+
+// CommittedFrom returns committed epochs numbered fromSeq and later.
+func (n *Node) CommittedFrom(from int64) []*pb.Epoch {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if from < 1 {
+		from = 1
+	}
+	var out []*pb.Epoch
+	for _, ep := range n.committed {
+		if ep.GetNumber() >= from {
+			cp := proto.Clone(ep).(*pb.Epoch)
+			cp.Term = n.term.Load()
+			out = append(out, cp)
+		}
+	}
+	return out
+}
+
+// Deliver receives a Raft message from a peer.
+func (n *Node) Deliver(ctx context.Context, env *pb.RaftEnvelope) (*pb.Empty, error) {
+	msg := &raftpb.Message{}
+	if err := proto.Unmarshal(env.GetMessage(), msg); err != nil {
+		return nil, err
+	}
+	if err := n.rn.Step(ctx, msg); err != nil {
+		return nil, err
+	}
+	return &pb.Empty{}, nil
+}
+
+func (n *Node) loop() {
+	defer n.wg.Done()
+	ticker := time.NewTicker(tickInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-n.stop:
+			return
+		case <-ticker.C:
+			if !n.paused.Load() {
+				n.rn.Tick()
+			}
+		case rd := <-n.rn.Ready():
+			n.handleReady(rd)
+			n.rn.Advance()
+		}
+	}
+}
+
+func (n *Node) handleReady(rd raft.Ready) {
+	if rd.SoftState != nil {
+		n.lead.Store(rd.SoftState.Lead)
+		was := n.leader.Load()
+		now := rd.SoftState.RaftState == raft.StateLeader
+		n.leader.Store(now)
+		if now && !was {
+			go n.seq.BecomeLeader()
+		}
+		if !now && was {
+			n.seq.BecomeFollower()
+			n.failWaiters(sequencer.ErrNotLeader)
+		}
+	}
+	if rd.HardState != nil {
+		n.term.Store(rd.HardState.GetTerm())
+	}
+	if err := n.store.Persist(rd.Entries, rd.HardState); err != nil {
+		n.failWaiters(err)
+		return
+	}
+	if !n.paused.Load() {
+		for _, msg := range rd.Messages {
+			n.send(msg)
+		}
+	}
+	for _, ent := range rd.CommittedEntries {
+		n.apply(ent)
+	}
+}
+
+func (n *Node) apply(ent *raftpb.Entry) {
+	if ent.GetType() != raftpb.EntryNormal || len(ent.GetData()) == 0 {
+		return
+	}
+	ep := &pb.Epoch{}
+	if err := proto.Unmarshal(ent.GetData(), ep); err != nil {
+		n.failWaiters(err)
+		return
+	}
+	n.mu.Lock()
+	ep.Number = int64(len(n.committed) + 1)
+	ep.Term = n.term.Load()
+	n.committed = append(n.committed, ep)
+	waiter := n.waiters[ep.GetProposalId()]
+	delete(n.waiters, ep.GetProposalId())
+	n.mu.Unlock()
+
+	if err := n.seq.RecordCommitted(ep); err != nil {
+		if waiter != nil {
+			waiter <- proposeResult{err: err}
+		}
+		return
+	}
+	if waiter != nil {
+		waiter <- proposeResult{ep: ep}
+	}
+}
+
+func (n *Node) failWaiters(err error) {
+	n.mu.Lock()
+	waiters := n.waiters
+	n.waiters = make(map[uint64]chan proposeResult)
+	n.mu.Unlock()
+	for _, ch := range waiters {
+		ch <- proposeResult{err: err}
+	}
+}
+
+func (n *Node) send(msg *raftpb.Message) {
+	if msg.GetTo() == n.cfg.ID {
+		_ = n.rn.Step(context.Background(), msg)
+		return
+	}
+	client, err := n.peerClient(msg.GetTo())
+	if err != nil {
+		return
+	}
+	b, err := proto.Marshal(msg)
+	if err != nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer cancel()
+		_, _ = client.Deliver(ctx, &pb.RaftEnvelope{Message: b})
+	}()
+}
+
+func (n *Node) peerClient(id uint64) (pb.RaftTransportClient, error) {
+	n.peerMu.Lock()
+	defer n.peerMu.Unlock()
+	if c, ok := n.peers[id]; ok {
+		return c, nil
+	}
+	addr, ok := n.cfg.Peers[id]
+	if !ok {
+		return nil, fmt.Errorf("raftseq: unknown peer %d", id)
+	}
+	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		return nil, err
+	}
+	n.conns = append(n.conns, conn)
+	client := pb.NewRaftTransportClient(conn)
+	n.peers[id] = client
+	return client, nil
+}
+
+// WriteEpochLog rewrites the checker epoch log from the committed list.
+func (n *Node) WriteEpochLog() error {
+	return epochlog.Rewrite(n.cfg.EpochLog, n.CommittedFrom(1))
+}
+
+type quietLogger struct{}
+
+func (quietLogger) Debug(...interface{})            {}
+func (quietLogger) Debugf(string, ...interface{})   {}
+func (quietLogger) Error(...interface{})            {}
+func (quietLogger) Errorf(string, ...interface{})   {}
+func (quietLogger) Info(...interface{})             {}
+func (quietLogger) Infof(string, ...interface{})    {}
+func (quietLogger) Warning(...interface{})          {}
+func (quietLogger) Warningf(string, ...interface{}) {}
+func (quietLogger) Fatal(...interface{})            {}
+func (quietLogger) Fatalf(string, ...interface{})   {}
+func (quietLogger) Panic(...interface{})            {}
+func (quietLogger) Panicf(string, ...interface{})   {}

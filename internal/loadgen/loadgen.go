@@ -18,7 +18,21 @@ import (
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/shardmap"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 )
+
+func sequencerRedirect(err error) (string, bool) {
+	st, ok := status.FromError(err)
+	if !ok {
+		return "", false
+	}
+	const prefix = "redirect:"
+	msg := st.Message()
+	if len(msg) > len(prefix) && msg[:len(prefix)] == prefix {
+		return msg[len(prefix):], true
+	}
+	return "", false
+}
 
 const (
 	PayerUniform = "uniform"
@@ -508,16 +522,54 @@ func dialTargets(cfg Config) (func(shardID int) transferFunc, func(), error) {
 			}
 		}, cleanup, nil
 	case ModeSequencer:
-		conn, err := grpc.NewClient(cfg.Targets[0], dialOpts(cfg.InjectDelay)...)
-		if err != nil {
-			return nil, nil, err
+		if len(cfg.Targets) == 0 {
+			return nil, nil, fmt.Errorf("loadgen: sequencer mode needs --sequencer")
 		}
-		client := pb.NewSequencerClient(conn)
+		clients := make([]pb.SequencerClient, len(cfg.Targets))
+		conns := make([]*grpc.ClientConn, len(cfg.Targets))
+		byAddr := make(map[string]pb.SequencerClient, len(cfg.Targets))
+		for i, addr := range cfg.Targets {
+			conn, err := grpc.NewClient(addr, dialOpts(cfg.InjectDelay)...)
+			if err != nil {
+				closeConns(conns[:i])
+				return nil, nil, err
+			}
+			conns[i] = conn
+			clients[i] = pb.NewSequencerClient(conn)
+			byAddr[addr] = clients[i]
+		}
+		var mu sync.Mutex
+		cur := 0
 		return func(int) transferFunc {
 			return func(ctx context.Context, req *pb.TransferRequest) (*pb.TransferResult, error) {
-				return client.Submit(ctx, req)
+				mu.Lock()
+				idx := cur
+				mu.Unlock()
+				res, err := clients[idx].Submit(ctx, req)
+				if err == nil {
+					return res, nil
+				}
+				if addr, ok := sequencerRedirect(err); ok {
+					if c, found := byAddr[addr]; found {
+						mu.Lock()
+						for i, a := range cfg.Targets {
+							if a == addr {
+								cur = i
+								break
+							}
+						}
+						mu.Unlock()
+						return c.Submit(ctx, req)
+					}
+				}
+				// The next retry should try another replica. One attempt is
+				// still one Submit, so a retry-window test keeps its counts.
+				mu.Lock()
+				cur = (idx + 1) % len(clients)
+				mu.Unlock()
+				return nil, err
 			}
-		}, func() { _ = conn.Close() }, nil
+		}, func() { closeConns(conns) }, nil
 	case Mode2PC:
 		clients := make([]pb.CoordinatorClient, len(cfg.Targets))
 		conns := make([]*grpc.ClientConn, len(cfg.Targets))
