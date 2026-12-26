@@ -74,18 +74,25 @@ type decisionBox struct {
 	mu      sync.Mutex
 	ready   map[decisionKey]Decision
 	waiters map[decisionKey]chan Decision
+	seen    map[decisionKey]struct{}
 }
 
 func newDecisionBox() *decisionBox {
 	return &decisionBox{
 		ready:   make(map[decisionKey]Decision),
 		waiters: make(map[decisionKey]chan Decision),
+		seen:    make(map[decisionKey]struct{}),
 	}
 }
 
 func (b *decisionBox) deliver(d Decision) {
 	key := decisionKey{epoch: d.Epoch, index: d.Index}
 	b.mu.Lock()
+	if _, dup := b.seen[key]; dup {
+		b.mu.Unlock()
+		return
+	}
+	b.seen[key] = struct{}{}
 	if ch, ok := b.waiters[key]; ok {
 		delete(b.waiters, key)
 		b.mu.Unlock()
@@ -209,6 +216,13 @@ type Options struct {
 	// SequencerAddrs are the Raft sequencer replicas. A shard that misses
 	// epochs fetches them from the current leader.
 	SequencerAddrs []string
+	// Replicas is the number of processes per shard. Zero or one keeps the
+	// unreplicated layout: shardAddrs has one address per shard.
+	Replicas int
+	// ReplicaID is this process's replica index within its shard.
+	ReplicaID int
+	// CatchUp replays the committed log from epoch 1 before joining.
+	CatchUp bool
 }
 
 // DefaultRebalanceCooldown is 50ms at 5ms epochs.

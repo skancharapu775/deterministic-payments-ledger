@@ -22,7 +22,8 @@ bench_kill_stale() {
     pkill -f "${ROOT}/bin/sequencer" 2>/dev/null || true
     pkill -f "${ROOT}/bin/coordinator" 2>/dev/null || true
   fi
-  for ((port = base_port; port < base_port + shards; port++)); do
+  local replica_span=$(( shards * 3 ))
+  for ((port = base_port; port < base_port + replica_span; port++)); do
     if command -v lsof >/dev/null 2>&1; then
       lsof -ti :"$port" 2>/dev/null | xargs kill -9 2>/dev/null || true
     fi
@@ -117,16 +118,26 @@ bench_start_shards() {
   BENCH_SHARD_PIDS=()
   BENCH_ADDRS=()
   local i port addr
+  local replicas="${SHARD_REPLICAS:-1}"
+  if [[ "${MODE:-direct}" == "sequencer" ]]; then
+    replicas="${SHARD_REPLICAS:-3}"
+  fi
   for ((i = 0; i < SHARDS; i++)); do
-    port=$((BASE_PORT + i))
-    addr="127.0.0.1:${port}"
-    BENCH_ADDRS+=("$addr")
+    local r
+    for ((r = 0; r < replicas; r++)); do
+      port=$((BASE_PORT + i * replicas + r))
+      addr="127.0.0.1:${port}"
+      BENCH_ADDRS+=("$addr")
+    done
   done
   BENCH_ADDRS_CSV=$(IFS=,; echo "${BENCH_ADDRS[*]}")
   local mode="${MODE:-direct}"
   local delay="${INJECT_DELAY:-0}"
-  for ((i = 0; i < SHARDS; i++)); do
+  local naddr=${#BENCH_ADDRS[@]}
+  for ((i = 0; i < naddr; i++)); do
     addr="${BENCH_ADDRS[$i]}"
+    local shard=$((i / replicas))
+    local replica=$((i % replicas))
     local -a extra=()
     if (( i == 0 )) && declare -p SHARD_0_EXTRA_ARGS &>/dev/null; then
       extra=("${SHARD_0_EXTRA_ARGS[@]}")
@@ -140,7 +151,7 @@ bench_start_shards() {
     fi
     if [[ "$mode" == "sequencer" ]]; then
       local seq_base="${SEQUENCER_PORT:-50061}"
-      mode_args+=(-shard-addrs "$BENCH_ADDRS_CSV" -dedupe-epochs "${DEDUPE_EPOCHS:-4000}" -wait-mode "${WAIT_MODE:-shard}" -sequencer-addrs "127.0.0.1:${seq_base},127.0.0.1:$((seq_base + 1)),127.0.0.1:$((seq_base + 2))")
+      mode_args+=(-shard-addrs "$BENCH_ADDRS_CSV" -dedupe-epochs "${DEDUPE_EPOCHS:-4000}" -wait-mode "${WAIT_MODE:-account}" -shard-replicas "$replicas" -replica-id "$replica" -sequencer-addrs "127.0.0.1:${seq_base},127.0.0.1:$((seq_base + 1)),127.0.0.1:$((seq_base + 2))")
       if [[ "${WAIT_STATS:-off}" == "on" ]]; then
         mode_args+=(-wait-stats)
       fi
@@ -161,7 +172,7 @@ bench_start_shards() {
     fi
     if [[ ${#extra[@]} -gt 0 ]]; then
       "$ROOT/bin/shard" \
-        -shard-id "$i" \
+        -shard-id "$shard" \
         -num-shards "$SHARDS" \
         -accounts-per-shard "${ACCOUNTS_PER_SHARD:-1000}" \
         -starting-balance "${STARTING_BALANCE:-10000000}" \
@@ -171,7 +182,7 @@ bench_start_shards() {
         >"${log_dir}/shard-${i}.log" 2>&1 &
     else
       "$ROOT/bin/shard" \
-        -shard-id "$i" \
+        -shard-id "$shard" \
         -num-shards "$SHARDS" \
         -accounts-per-shard "${ACCOUNTS_PER_SHARD:-1000}" \
         -starting-balance "${STARTING_BALANCE:-10000000}" \
@@ -208,6 +219,7 @@ bench_start_sequencer() {
       -raft-log "${log_dir}/sequencer-${id}.raft.log" \
       -shard-addrs "$BENCH_ADDRS_CSV" \
       -num-shards "$SHARDS" \
+      -shard-replicas "${SHARD_REPLICAS:-3}" \
       -epoch-ms "${EPOCH_MS:-5}" \
       -epoch-max "${EPOCH_MAX:-4096}" \
       -log "${log_path}.${id}" \

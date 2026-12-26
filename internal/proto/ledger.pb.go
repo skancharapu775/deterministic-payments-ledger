@@ -394,12 +394,15 @@ func (x *AppliedRecord) GetEpoch() int64 {
 // each escrowed account it does not own; the owner's slice stays in balances.
 // term_log records the Raft term of every applied epoch, in apply order (I6).
 type State struct {
-	state         protoimpl.MessageState    `protogen:"open.v1"`
-	Balances      map[string]int64          `protobuf:"bytes,1,rep,name=balances,proto3" json:"balances,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
-	Slices        map[string]int64          `protobuf:"bytes,2,rep,name=slices,proto3" json:"slices,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
-	Applied       map[string]*AppliedRecord `protobuf:"bytes,3,rep,name=applied,proto3" json:"applied,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	TermLog       []*TermApply              `protobuf:"bytes,4,rep,name=term_log,json=termLog,proto3" json:"term_log,omitempty"`
-	LastTerm      uint64                    `protobuf:"varint,5,opt,name=last_term,json=lastTerm,proto3" json:"last_term,omitempty"`
+	state    protoimpl.MessageState    `protogen:"open.v1"`
+	Balances map[string]int64          `protobuf:"bytes,1,rep,name=balances,proto3" json:"balances,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
+	Slices   map[string]int64          `protobuf:"bytes,2,rep,name=slices,proto3" json:"slices,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
+	Applied  map[string]*AppliedRecord `protobuf:"bytes,3,rep,name=applied,proto3" json:"applied,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	TermLog  []*TermApply              `protobuf:"bytes,4,rep,name=term_log,json=termLog,proto3" json:"term_log,omitempty"`
+	LastTerm uint64                    `protobuf:"varint,5,opt,name=last_term,json=lastTerm,proto3" json:"last_term,omitempty"`
+	// digest is the state digest published after the last applied epoch (I4).
+	Digest        string `protobuf:"bytes,6,opt,name=digest,proto3" json:"digest,omitempty"`
+	DigestEpoch   int64  `protobuf:"varint,7,opt,name=digest_epoch,json=digestEpoch,proto3" json:"digest_epoch,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -469,6 +472,64 @@ func (x *State) GetLastTerm() uint64 {
 	return 0
 }
 
+func (x *State) GetDigest() string {
+	if x != nil {
+		return x.Digest
+	}
+	return ""
+}
+
+func (x *State) GetDigestEpoch() int64 {
+	if x != nil {
+		return x.DigestEpoch
+	}
+	return 0
+}
+
+type FetchDecisionsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	FromEpoch     int64                  `protobuf:"varint,1,opt,name=from_epoch,json=fromEpoch,proto3" json:"from_epoch,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FetchDecisionsRequest) Reset() {
+	*x = FetchDecisionsRequest{}
+	mi := &file_internal_proto_ledger_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FetchDecisionsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FetchDecisionsRequest) ProtoMessage() {}
+
+func (x *FetchDecisionsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_internal_proto_ledger_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FetchDecisionsRequest.ProtoReflect.Descriptor instead.
+func (*FetchDecisionsRequest) Descriptor() ([]byte, []int) {
+	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *FetchDecisionsRequest) GetFromEpoch() int64 {
+	if x != nil {
+		return x.FromEpoch
+	}
+	return 0
+}
+
 // TermApply is one applied epoch and the term the shard logged with it.
 type TermApply struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -480,7 +541,7 @@ type TermApply struct {
 
 func (x *TermApply) Reset() {
 	*x = TermApply{}
-	mi := &file_internal_proto_ledger_proto_msgTypes[7]
+	mi := &file_internal_proto_ledger_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -492,7 +553,7 @@ func (x *TermApply) String() string {
 func (*TermApply) ProtoMessage() {}
 
 func (x *TermApply) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_proto_ledger_proto_msgTypes[7]
+	mi := &file_internal_proto_ledger_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -505,7 +566,7 @@ func (x *TermApply) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TermApply.ProtoReflect.Descriptor instead.
 func (*TermApply) Descriptor() ([]byte, []int) {
-	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{7}
+	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *TermApply) GetEpoch() int64 {
@@ -544,7 +605,7 @@ type Payment struct {
 
 func (x *Payment) Reset() {
 	*x = Payment{}
-	mi := &file_internal_proto_ledger_proto_msgTypes[8]
+	mi := &file_internal_proto_ledger_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -556,7 +617,7 @@ func (x *Payment) String() string {
 func (*Payment) ProtoMessage() {}
 
 func (x *Payment) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_proto_ledger_proto_msgTypes[8]
+	mi := &file_internal_proto_ledger_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -569,7 +630,7 @@ func (x *Payment) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Payment.ProtoReflect.Descriptor instead.
 func (*Payment) Descriptor() ([]byte, []int) {
-	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{8}
+	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *Payment) GetIdempotencyKey() string {
@@ -656,7 +717,7 @@ type Epoch struct {
 
 func (x *Epoch) Reset() {
 	*x = Epoch{}
-	mi := &file_internal_proto_ledger_proto_msgTypes[9]
+	mi := &file_internal_proto_ledger_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -668,7 +729,7 @@ func (x *Epoch) String() string {
 func (*Epoch) ProtoMessage() {}
 
 func (x *Epoch) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_proto_ledger_proto_msgTypes[9]
+	mi := &file_internal_proto_ledger_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -681,7 +742,7 @@ func (x *Epoch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Epoch.ProtoReflect.Descriptor instead.
 func (*Epoch) Descriptor() ([]byte, []int) {
-	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{9}
+	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *Epoch) GetNumber() int64 {
@@ -721,7 +782,7 @@ type FetchEpochsRequest struct {
 
 func (x *FetchEpochsRequest) Reset() {
 	*x = FetchEpochsRequest{}
-	mi := &file_internal_proto_ledger_proto_msgTypes[10]
+	mi := &file_internal_proto_ledger_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -733,7 +794,7 @@ func (x *FetchEpochsRequest) String() string {
 func (*FetchEpochsRequest) ProtoMessage() {}
 
 func (x *FetchEpochsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_proto_ledger_proto_msgTypes[10]
+	mi := &file_internal_proto_ledger_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -746,7 +807,7 @@ func (x *FetchEpochsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FetchEpochsRequest.ProtoReflect.Descriptor instead.
 func (*FetchEpochsRequest) Descriptor() ([]byte, []int) {
-	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{10}
+	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *FetchEpochsRequest) GetFromSeq() int64 {
@@ -766,7 +827,7 @@ type FetchEpochsResponse struct {
 
 func (x *FetchEpochsResponse) Reset() {
 	*x = FetchEpochsResponse{}
-	mi := &file_internal_proto_ledger_proto_msgTypes[11]
+	mi := &file_internal_proto_ledger_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -778,7 +839,7 @@ func (x *FetchEpochsResponse) String() string {
 func (*FetchEpochsResponse) ProtoMessage() {}
 
 func (x *FetchEpochsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_proto_ledger_proto_msgTypes[11]
+	mi := &file_internal_proto_ledger_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -791,7 +852,7 @@ func (x *FetchEpochsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FetchEpochsResponse.ProtoReflect.Descriptor instead.
 func (*FetchEpochsResponse) Descriptor() ([]byte, []int) {
-	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{11}
+	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *FetchEpochsResponse) GetEpochs() []*Epoch {
@@ -819,7 +880,7 @@ type LeaderInfo struct {
 
 func (x *LeaderInfo) Reset() {
 	*x = LeaderInfo{}
-	mi := &file_internal_proto_ledger_proto_msgTypes[12]
+	mi := &file_internal_proto_ledger_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -831,7 +892,7 @@ func (x *LeaderInfo) String() string {
 func (*LeaderInfo) ProtoMessage() {}
 
 func (x *LeaderInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_proto_ledger_proto_msgTypes[12]
+	mi := &file_internal_proto_ledger_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -844,7 +905,7 @@ func (x *LeaderInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LeaderInfo.ProtoReflect.Descriptor instead.
 func (*LeaderInfo) Descriptor() ([]byte, []int) {
-	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{12}
+	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *LeaderInfo) GetAddr() string {
@@ -877,7 +938,7 @@ type RaftEnvelope struct {
 
 func (x *RaftEnvelope) Reset() {
 	*x = RaftEnvelope{}
-	mi := &file_internal_proto_ledger_proto_msgTypes[13]
+	mi := &file_internal_proto_ledger_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -889,7 +950,7 @@ func (x *RaftEnvelope) String() string {
 func (*RaftEnvelope) ProtoMessage() {}
 
 func (x *RaftEnvelope) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_proto_ledger_proto_msgTypes[13]
+	mi := &file_internal_proto_ledger_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -902,7 +963,7 @@ func (x *RaftEnvelope) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RaftEnvelope.ProtoReflect.Descriptor instead.
 func (*RaftEnvelope) Descriptor() ([]byte, []int) {
-	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{13}
+	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *RaftEnvelope) GetMessage() []byte {
@@ -926,7 +987,7 @@ type PaymentResult struct {
 
 func (x *PaymentResult) Reset() {
 	*x = PaymentResult{}
-	mi := &file_internal_proto_ledger_proto_msgTypes[14]
+	mi := &file_internal_proto_ledger_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -938,7 +999,7 @@ func (x *PaymentResult) String() string {
 func (*PaymentResult) ProtoMessage() {}
 
 func (x *PaymentResult) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_proto_ledger_proto_msgTypes[14]
+	mi := &file_internal_proto_ledger_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -951,7 +1012,7 @@ func (x *PaymentResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PaymentResult.ProtoReflect.Descriptor instead.
 func (*PaymentResult) Descriptor() ([]byte, []int) {
-	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{14}
+	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *PaymentResult) GetIndex() int32 {
@@ -1001,7 +1062,7 @@ type RebalanceRequest struct {
 
 func (x *RebalanceRequest) Reset() {
 	*x = RebalanceRequest{}
-	mi := &file_internal_proto_ledger_proto_msgTypes[15]
+	mi := &file_internal_proto_ledger_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1013,7 +1074,7 @@ func (x *RebalanceRequest) String() string {
 func (*RebalanceRequest) ProtoMessage() {}
 
 func (x *RebalanceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_proto_ledger_proto_msgTypes[15]
+	mi := &file_internal_proto_ledger_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1026,7 +1087,7 @@ func (x *RebalanceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RebalanceRequest.ProtoReflect.Descriptor instead.
 func (*RebalanceRequest) Descriptor() ([]byte, []int) {
-	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{15}
+	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *RebalanceRequest) GetAccount() string {
@@ -1054,7 +1115,7 @@ type EpochResult struct {
 
 func (x *EpochResult) Reset() {
 	*x = EpochResult{}
-	mi := &file_internal_proto_ledger_proto_msgTypes[16]
+	mi := &file_internal_proto_ledger_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1066,7 +1127,7 @@ func (x *EpochResult) String() string {
 func (*EpochResult) ProtoMessage() {}
 
 func (x *EpochResult) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_proto_ledger_proto_msgTypes[16]
+	mi := &file_internal_proto_ledger_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1079,7 +1140,7 @@ func (x *EpochResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EpochResult.ProtoReflect.Descriptor instead.
 func (*EpochResult) Descriptor() ([]byte, []int) {
-	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{16}
+	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *EpochResult) GetEpoch() int64 {
@@ -1121,7 +1182,7 @@ type Decision struct {
 
 func (x *Decision) Reset() {
 	*x = Decision{}
-	mi := &file_internal_proto_ledger_proto_msgTypes[17]
+	mi := &file_internal_proto_ledger_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1133,7 +1194,7 @@ func (x *Decision) String() string {
 func (*Decision) ProtoMessage() {}
 
 func (x *Decision) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_proto_ledger_proto_msgTypes[17]
+	mi := &file_internal_proto_ledger_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1146,7 +1207,7 @@ func (x *Decision) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Decision.ProtoReflect.Descriptor instead.
 func (*Decision) Descriptor() ([]byte, []int) {
-	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{17}
+	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *Decision) GetEpoch() int64 {
@@ -1214,7 +1275,7 @@ type DecisionBatch struct {
 
 func (x *DecisionBatch) Reset() {
 	*x = DecisionBatch{}
-	mi := &file_internal_proto_ledger_proto_msgTypes[18]
+	mi := &file_internal_proto_ledger_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1226,7 +1287,7 @@ func (x *DecisionBatch) String() string {
 func (*DecisionBatch) ProtoMessage() {}
 
 func (x *DecisionBatch) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_proto_ledger_proto_msgTypes[18]
+	mi := &file_internal_proto_ledger_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1239,7 +1300,7 @@ func (x *DecisionBatch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DecisionBatch.ProtoReflect.Descriptor instead.
 func (*DecisionBatch) Descriptor() ([]byte, []int) {
-	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{18}
+	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *DecisionBatch) GetDecisions() []*Decision {
@@ -1267,7 +1328,7 @@ type PrepareRequest struct {
 
 func (x *PrepareRequest) Reset() {
 	*x = PrepareRequest{}
-	mi := &file_internal_proto_ledger_proto_msgTypes[19]
+	mi := &file_internal_proto_ledger_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1279,7 +1340,7 @@ func (x *PrepareRequest) String() string {
 func (*PrepareRequest) ProtoMessage() {}
 
 func (x *PrepareRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_proto_ledger_proto_msgTypes[19]
+	mi := &file_internal_proto_ledger_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1292,7 +1353,7 @@ func (x *PrepareRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PrepareRequest.ProtoReflect.Descriptor instead.
 func (*PrepareRequest) Descriptor() ([]byte, []int) {
-	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{19}
+	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *PrepareRequest) GetTxnId() string {
@@ -1347,7 +1408,7 @@ type PrepareResult struct {
 
 func (x *PrepareResult) Reset() {
 	*x = PrepareResult{}
-	mi := &file_internal_proto_ledger_proto_msgTypes[20]
+	mi := &file_internal_proto_ledger_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1359,7 +1420,7 @@ func (x *PrepareResult) String() string {
 func (*PrepareResult) ProtoMessage() {}
 
 func (x *PrepareResult) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_proto_ledger_proto_msgTypes[20]
+	mi := &file_internal_proto_ledger_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1372,7 +1433,7 @@ func (x *PrepareResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PrepareResult.ProtoReflect.Descriptor instead.
 func (*PrepareResult) Descriptor() ([]byte, []int) {
-	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{20}
+	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *PrepareResult) GetOk() bool {
@@ -1399,7 +1460,7 @@ type TxnAccount struct {
 
 func (x *TxnAccount) Reset() {
 	*x = TxnAccount{}
-	mi := &file_internal_proto_ledger_proto_msgTypes[21]
+	mi := &file_internal_proto_ledger_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1411,7 +1472,7 @@ func (x *TxnAccount) String() string {
 func (*TxnAccount) ProtoMessage() {}
 
 func (x *TxnAccount) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_proto_ledger_proto_msgTypes[21]
+	mi := &file_internal_proto_ledger_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1424,7 +1485,7 @@ func (x *TxnAccount) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TxnAccount.ProtoReflect.Descriptor instead.
 func (*TxnAccount) Descriptor() ([]byte, []int) {
-	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{21}
+	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *TxnAccount) GetTxnId() string {
@@ -1451,7 +1512,7 @@ type TxnAck struct {
 
 func (x *TxnAck) Reset() {
 	*x = TxnAck{}
-	mi := &file_internal_proto_ledger_proto_msgTypes[22]
+	mi := &file_internal_proto_ledger_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1463,7 +1524,7 @@ func (x *TxnAck) String() string {
 func (*TxnAck) ProtoMessage() {}
 
 func (x *TxnAck) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_proto_ledger_proto_msgTypes[22]
+	mi := &file_internal_proto_ledger_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1476,7 +1537,7 @@ func (x *TxnAck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TxnAck.ProtoReflect.Descriptor instead.
 func (*TxnAck) Descriptor() ([]byte, []int) {
-	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{22}
+	return file_internal_proto_ledger_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *TxnAck) GetOk() bool {
@@ -1515,13 +1576,15 @@ const file_internal_proto_ledger_proto_rawDesc = "" +
 	"\rAppliedRecord\x12\x0e\n" +
 	"\x02ok\x18\x01 \x01(\bR\x02ok\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\x12\x14\n" +
-	"\x05epoch\x18\x03 \x01(\x03R\x05epoch\"\xce\x03\n" +
+	"\x05epoch\x18\x03 \x01(\x03R\x05epoch\"\x89\x04\n" +
 	"\x05State\x12:\n" +
 	"\bbalances\x18\x01 \x03(\v2\x1e.ledger.v1.State.BalancesEntryR\bbalances\x124\n" +
 	"\x06slices\x18\x02 \x03(\v2\x1c.ledger.v1.State.SlicesEntryR\x06slices\x127\n" +
 	"\aapplied\x18\x03 \x03(\v2\x1d.ledger.v1.State.AppliedEntryR\aapplied\x12/\n" +
 	"\bterm_log\x18\x04 \x03(\v2\x14.ledger.v1.TermApplyR\atermLog\x12\x1b\n" +
-	"\tlast_term\x18\x05 \x01(\x04R\blastTerm\x1a;\n" +
+	"\tlast_term\x18\x05 \x01(\x04R\blastTerm\x12\x16\n" +
+	"\x06digest\x18\x06 \x01(\tR\x06digest\x12!\n" +
+	"\fdigest_epoch\x18\a \x01(\x03R\vdigestEpoch\x1a;\n" +
 	"\rBalancesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\x03R\x05value:\x028\x01\x1a9\n" +
@@ -1530,7 +1593,10 @@ const file_internal_proto_ledger_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\x03R\x05value:\x028\x01\x1aT\n" +
 	"\fAppliedEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12.\n" +
-	"\x05value\x18\x02 \x01(\v2\x18.ledger.v1.AppliedRecordR\x05value:\x028\x01\"5\n" +
+	"\x05value\x18\x02 \x01(\v2\x18.ledger.v1.AppliedRecordR\x05value:\x028\x01\"6\n" +
+	"\x15FetchDecisionsRequest\x12\x1d\n" +
+	"\n" +
+	"from_epoch\x18\x01 \x01(\x03R\tfromEpoch\"5\n" +
 	"\tTermApply\x12\x14\n" +
 	"\x05epoch\x18\x01 \x01(\x03R\x05epoch\x12\x12\n" +
 	"\x04term\x18\x02 \x01(\x04R\x04term\"\xa0\x02\n" +
@@ -1611,13 +1677,14 @@ const file_internal_proto_ledger_proto_rawDesc = "" +
 	"\n" +
 	"OP_PROMOTE\x10\x01\x12\x10\n" +
 	"\fOP_REBALANCE\x10\x02\x12\v\n" +
-	"\aOP_READ\x10\x032\xde\x03\n" +
+	"\aOP_READ\x10\x032\xac\x04\n" +
 	"\x06Ledger\x12A\n" +
 	"\bTransfer\x12\x1a.ledger.v1.TransferRequest\x1a\x19.ledger.v1.TransferResult\x12>\n" +
 	"\aBalance\x12\x19.ledger.v1.BalanceRequest\x1a\x18.ledger.v1.BalanceResult\x12/\n" +
 	"\tDumpState\x12\x10.ledger.v1.Empty\x1a\x10.ledger.v1.State\x12;\n" +
 	"\vEpochStream\x12\x10.ledger.v1.Epoch\x1a\x16.ledger.v1.EpochResult(\x010\x01\x12<\n" +
-	"\x0eExchangeChecks\x12\x18.ledger.v1.DecisionBatch\x1a\x10.ledger.v1.Empty\x12>\n" +
+	"\x0eExchangeChecks\x12\x18.ledger.v1.DecisionBatch\x1a\x10.ledger.v1.Empty\x12L\n" +
+	"\x0eFetchDecisions\x12 .ledger.v1.FetchDecisionsRequest\x1a\x18.ledger.v1.DecisionBatch\x12>\n" +
 	"\aPrepare\x12\x19.ledger.v1.PrepareRequest\x1a\x18.ledger.v1.PrepareResult\x122\n" +
 	"\x06Commit\x12\x15.ledger.v1.TxnAccount\x1a\x11.ledger.v1.TxnAck\x121\n" +
 	"\x05Abort\x12\x15.ledger.v1.TxnAccount\x1a\x11.ledger.v1.TxnAck2\x8a\x02\n" +
@@ -1644,78 +1711,81 @@ func file_internal_proto_ledger_proto_rawDescGZIP() []byte {
 }
 
 var file_internal_proto_ledger_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_internal_proto_ledger_proto_msgTypes = make([]protoimpl.MessageInfo, 26)
+var file_internal_proto_ledger_proto_msgTypes = make([]protoimpl.MessageInfo, 27)
 var file_internal_proto_ledger_proto_goTypes = []any{
-	(OpKind)(0),                 // 0: ledger.v1.OpKind
-	(*TransferRequest)(nil),     // 1: ledger.v1.TransferRequest
-	(*TransferResult)(nil),      // 2: ledger.v1.TransferResult
-	(*BalanceRequest)(nil),      // 3: ledger.v1.BalanceRequest
-	(*BalanceResult)(nil),       // 4: ledger.v1.BalanceResult
-	(*Empty)(nil),               // 5: ledger.v1.Empty
-	(*AppliedRecord)(nil),       // 6: ledger.v1.AppliedRecord
-	(*State)(nil),               // 7: ledger.v1.State
-	(*TermApply)(nil),           // 8: ledger.v1.TermApply
-	(*Payment)(nil),             // 9: ledger.v1.Payment
-	(*Epoch)(nil),               // 10: ledger.v1.Epoch
-	(*FetchEpochsRequest)(nil),  // 11: ledger.v1.FetchEpochsRequest
-	(*FetchEpochsResponse)(nil), // 12: ledger.v1.FetchEpochsResponse
-	(*LeaderInfo)(nil),          // 13: ledger.v1.LeaderInfo
-	(*RaftEnvelope)(nil),        // 14: ledger.v1.RaftEnvelope
-	(*PaymentResult)(nil),       // 15: ledger.v1.PaymentResult
-	(*RebalanceRequest)(nil),    // 16: ledger.v1.RebalanceRequest
-	(*EpochResult)(nil),         // 17: ledger.v1.EpochResult
-	(*Decision)(nil),            // 18: ledger.v1.Decision
-	(*DecisionBatch)(nil),       // 19: ledger.v1.DecisionBatch
-	(*PrepareRequest)(nil),      // 20: ledger.v1.PrepareRequest
-	(*PrepareResult)(nil),       // 21: ledger.v1.PrepareResult
-	(*TxnAccount)(nil),          // 22: ledger.v1.TxnAccount
-	(*TxnAck)(nil),              // 23: ledger.v1.TxnAck
-	nil,                         // 24: ledger.v1.State.BalancesEntry
-	nil,                         // 25: ledger.v1.State.SlicesEntry
-	nil,                         // 26: ledger.v1.State.AppliedEntry
+	(OpKind)(0),                   // 0: ledger.v1.OpKind
+	(*TransferRequest)(nil),       // 1: ledger.v1.TransferRequest
+	(*TransferResult)(nil),        // 2: ledger.v1.TransferResult
+	(*BalanceRequest)(nil),        // 3: ledger.v1.BalanceRequest
+	(*BalanceResult)(nil),         // 4: ledger.v1.BalanceResult
+	(*Empty)(nil),                 // 5: ledger.v1.Empty
+	(*AppliedRecord)(nil),         // 6: ledger.v1.AppliedRecord
+	(*State)(nil),                 // 7: ledger.v1.State
+	(*FetchDecisionsRequest)(nil), // 8: ledger.v1.FetchDecisionsRequest
+	(*TermApply)(nil),             // 9: ledger.v1.TermApply
+	(*Payment)(nil),               // 10: ledger.v1.Payment
+	(*Epoch)(nil),                 // 11: ledger.v1.Epoch
+	(*FetchEpochsRequest)(nil),    // 12: ledger.v1.FetchEpochsRequest
+	(*FetchEpochsResponse)(nil),   // 13: ledger.v1.FetchEpochsResponse
+	(*LeaderInfo)(nil),            // 14: ledger.v1.LeaderInfo
+	(*RaftEnvelope)(nil),          // 15: ledger.v1.RaftEnvelope
+	(*PaymentResult)(nil),         // 16: ledger.v1.PaymentResult
+	(*RebalanceRequest)(nil),      // 17: ledger.v1.RebalanceRequest
+	(*EpochResult)(nil),           // 18: ledger.v1.EpochResult
+	(*Decision)(nil),              // 19: ledger.v1.Decision
+	(*DecisionBatch)(nil),         // 20: ledger.v1.DecisionBatch
+	(*PrepareRequest)(nil),        // 21: ledger.v1.PrepareRequest
+	(*PrepareResult)(nil),         // 22: ledger.v1.PrepareResult
+	(*TxnAccount)(nil),            // 23: ledger.v1.TxnAccount
+	(*TxnAck)(nil),                // 24: ledger.v1.TxnAck
+	nil,                           // 25: ledger.v1.State.BalancesEntry
+	nil,                           // 26: ledger.v1.State.SlicesEntry
+	nil,                           // 27: ledger.v1.State.AppliedEntry
 }
 var file_internal_proto_ledger_proto_depIdxs = []int32{
-	24, // 0: ledger.v1.State.balances:type_name -> ledger.v1.State.BalancesEntry
-	25, // 1: ledger.v1.State.slices:type_name -> ledger.v1.State.SlicesEntry
-	26, // 2: ledger.v1.State.applied:type_name -> ledger.v1.State.AppliedEntry
-	8,  // 3: ledger.v1.State.term_log:type_name -> ledger.v1.TermApply
+	25, // 0: ledger.v1.State.balances:type_name -> ledger.v1.State.BalancesEntry
+	26, // 1: ledger.v1.State.slices:type_name -> ledger.v1.State.SlicesEntry
+	27, // 2: ledger.v1.State.applied:type_name -> ledger.v1.State.AppliedEntry
+	9,  // 3: ledger.v1.State.term_log:type_name -> ledger.v1.TermApply
 	0,  // 4: ledger.v1.Payment.kind:type_name -> ledger.v1.OpKind
-	9,  // 5: ledger.v1.Epoch.payments:type_name -> ledger.v1.Payment
-	10, // 6: ledger.v1.FetchEpochsResponse.epochs:type_name -> ledger.v1.Epoch
-	15, // 7: ledger.v1.EpochResult.results:type_name -> ledger.v1.PaymentResult
-	16, // 8: ledger.v1.EpochResult.rebalance_requests:type_name -> ledger.v1.RebalanceRequest
-	18, // 9: ledger.v1.DecisionBatch.decisions:type_name -> ledger.v1.Decision
+	10, // 5: ledger.v1.Epoch.payments:type_name -> ledger.v1.Payment
+	11, // 6: ledger.v1.FetchEpochsResponse.epochs:type_name -> ledger.v1.Epoch
+	16, // 7: ledger.v1.EpochResult.results:type_name -> ledger.v1.PaymentResult
+	17, // 8: ledger.v1.EpochResult.rebalance_requests:type_name -> ledger.v1.RebalanceRequest
+	19, // 9: ledger.v1.DecisionBatch.decisions:type_name -> ledger.v1.Decision
 	6,  // 10: ledger.v1.State.AppliedEntry.value:type_name -> ledger.v1.AppliedRecord
 	1,  // 11: ledger.v1.Ledger.Transfer:input_type -> ledger.v1.TransferRequest
 	3,  // 12: ledger.v1.Ledger.Balance:input_type -> ledger.v1.BalanceRequest
 	5,  // 13: ledger.v1.Ledger.DumpState:input_type -> ledger.v1.Empty
-	10, // 14: ledger.v1.Ledger.EpochStream:input_type -> ledger.v1.Epoch
-	19, // 15: ledger.v1.Ledger.ExchangeChecks:input_type -> ledger.v1.DecisionBatch
-	20, // 16: ledger.v1.Ledger.Prepare:input_type -> ledger.v1.PrepareRequest
-	22, // 17: ledger.v1.Ledger.Commit:input_type -> ledger.v1.TxnAccount
-	22, // 18: ledger.v1.Ledger.Abort:input_type -> ledger.v1.TxnAccount
-	1,  // 19: ledger.v1.Sequencer.Submit:input_type -> ledger.v1.TransferRequest
-	3,  // 20: ledger.v1.Sequencer.Read:input_type -> ledger.v1.BalanceRequest
-	11, // 21: ledger.v1.Sequencer.FetchEpochs:input_type -> ledger.v1.FetchEpochsRequest
-	5,  // 22: ledger.v1.Sequencer.Leader:input_type -> ledger.v1.Empty
-	14, // 23: ledger.v1.RaftTransport.Deliver:input_type -> ledger.v1.RaftEnvelope
-	1,  // 24: ledger.v1.Coordinator.Transfer:input_type -> ledger.v1.TransferRequest
-	2,  // 25: ledger.v1.Ledger.Transfer:output_type -> ledger.v1.TransferResult
-	4,  // 26: ledger.v1.Ledger.Balance:output_type -> ledger.v1.BalanceResult
-	7,  // 27: ledger.v1.Ledger.DumpState:output_type -> ledger.v1.State
-	17, // 28: ledger.v1.Ledger.EpochStream:output_type -> ledger.v1.EpochResult
-	5,  // 29: ledger.v1.Ledger.ExchangeChecks:output_type -> ledger.v1.Empty
-	21, // 30: ledger.v1.Ledger.Prepare:output_type -> ledger.v1.PrepareResult
-	23, // 31: ledger.v1.Ledger.Commit:output_type -> ledger.v1.TxnAck
-	23, // 32: ledger.v1.Ledger.Abort:output_type -> ledger.v1.TxnAck
-	2,  // 33: ledger.v1.Sequencer.Submit:output_type -> ledger.v1.TransferResult
-	4,  // 34: ledger.v1.Sequencer.Read:output_type -> ledger.v1.BalanceResult
-	12, // 35: ledger.v1.Sequencer.FetchEpochs:output_type -> ledger.v1.FetchEpochsResponse
-	13, // 36: ledger.v1.Sequencer.Leader:output_type -> ledger.v1.LeaderInfo
-	5,  // 37: ledger.v1.RaftTransport.Deliver:output_type -> ledger.v1.Empty
-	2,  // 38: ledger.v1.Coordinator.Transfer:output_type -> ledger.v1.TransferResult
-	25, // [25:39] is the sub-list for method output_type
-	11, // [11:25] is the sub-list for method input_type
+	11, // 14: ledger.v1.Ledger.EpochStream:input_type -> ledger.v1.Epoch
+	20, // 15: ledger.v1.Ledger.ExchangeChecks:input_type -> ledger.v1.DecisionBatch
+	8,  // 16: ledger.v1.Ledger.FetchDecisions:input_type -> ledger.v1.FetchDecisionsRequest
+	21, // 17: ledger.v1.Ledger.Prepare:input_type -> ledger.v1.PrepareRequest
+	23, // 18: ledger.v1.Ledger.Commit:input_type -> ledger.v1.TxnAccount
+	23, // 19: ledger.v1.Ledger.Abort:input_type -> ledger.v1.TxnAccount
+	1,  // 20: ledger.v1.Sequencer.Submit:input_type -> ledger.v1.TransferRequest
+	3,  // 21: ledger.v1.Sequencer.Read:input_type -> ledger.v1.BalanceRequest
+	12, // 22: ledger.v1.Sequencer.FetchEpochs:input_type -> ledger.v1.FetchEpochsRequest
+	5,  // 23: ledger.v1.Sequencer.Leader:input_type -> ledger.v1.Empty
+	15, // 24: ledger.v1.RaftTransport.Deliver:input_type -> ledger.v1.RaftEnvelope
+	1,  // 25: ledger.v1.Coordinator.Transfer:input_type -> ledger.v1.TransferRequest
+	2,  // 26: ledger.v1.Ledger.Transfer:output_type -> ledger.v1.TransferResult
+	4,  // 27: ledger.v1.Ledger.Balance:output_type -> ledger.v1.BalanceResult
+	7,  // 28: ledger.v1.Ledger.DumpState:output_type -> ledger.v1.State
+	18, // 29: ledger.v1.Ledger.EpochStream:output_type -> ledger.v1.EpochResult
+	5,  // 30: ledger.v1.Ledger.ExchangeChecks:output_type -> ledger.v1.Empty
+	20, // 31: ledger.v1.Ledger.FetchDecisions:output_type -> ledger.v1.DecisionBatch
+	22, // 32: ledger.v1.Ledger.Prepare:output_type -> ledger.v1.PrepareResult
+	24, // 33: ledger.v1.Ledger.Commit:output_type -> ledger.v1.TxnAck
+	24, // 34: ledger.v1.Ledger.Abort:output_type -> ledger.v1.TxnAck
+	2,  // 35: ledger.v1.Sequencer.Submit:output_type -> ledger.v1.TransferResult
+	4,  // 36: ledger.v1.Sequencer.Read:output_type -> ledger.v1.BalanceResult
+	13, // 37: ledger.v1.Sequencer.FetchEpochs:output_type -> ledger.v1.FetchEpochsResponse
+	14, // 38: ledger.v1.Sequencer.Leader:output_type -> ledger.v1.LeaderInfo
+	5,  // 39: ledger.v1.RaftTransport.Deliver:output_type -> ledger.v1.Empty
+	2,  // 40: ledger.v1.Coordinator.Transfer:output_type -> ledger.v1.TransferResult
+	26, // [26:41] is the sub-list for method output_type
+	11, // [11:26] is the sub-list for method input_type
 	11, // [11:11] is the sub-list for extension type_name
 	11, // [11:11] is the sub-list for extension extendee
 	0,  // [0:11] is the sub-list for field type_name
@@ -1732,7 +1802,7 @@ func file_internal_proto_ledger_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_internal_proto_ledger_proto_rawDesc), len(file_internal_proto_ledger_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   26,
+			NumMessages:   27,
 			NumExtensions: 0,
 			NumServices:   4,
 		},

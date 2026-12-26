@@ -53,8 +53,15 @@ func StartSequencer(shardID, numShards, accountsPerShard int, startingBalance in
 
 // StartSequencerWith is StartSequencer with engine options.
 func StartSequencerWith(shardID, numShards, accountsPerShard int, startingBalance int64, shardAddrs []string, injectDelay time.Duration, opts Options) (*Runtime, error) {
-	if len(shardAddrs) != numShards {
-		return nil, fmt.Errorf("shard: need %d shard addresses, got %d", numShards, len(shardAddrs))
+	replicas := opts.Replicas
+	if replicas <= 0 {
+		replicas = 1
+	}
+	if len(shardAddrs) != numShards && len(shardAddrs) != numShards*replicas {
+		return nil, fmt.Errorf("shard: need %d or %d shard addresses, got %d", numShards, numShards*replicas, len(shardAddrs))
+	}
+	if len(shardAddrs) == numShards {
+		replicas = 1
 	}
 	eng, err := NewEngineWith(shardID, numShards, accountsPerShard, startingBalance, opts)
 	if err != nil {
@@ -65,20 +72,24 @@ func StartSequencerWith(shardID, numShards, accountsPerShard int, startingBalanc
 		done: make(chan struct{}),
 		cmds: make(chan exec.Command, 1024),
 	}
-	clients := make([]pb.LedgerClient, numShards)
+	clients := make([][]pb.LedgerClient, numShards)
 	for i, addr := range shardAddrs {
-		if i == shardID {
+		dest := i
+		if replicas > 1 {
+			dest = i / replicas
+		}
+		if dest == shardID {
 			continue
 		}
-		opts := []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
-		opts = append(opts, rpcdelay.DialOptions(injectDelay)...)
-		conn, err := grpc.NewClient(addr, opts...)
+		dial := []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
+		dial = append(dial, rpcdelay.DialOptions(injectDelay)...)
+		conn, err := grpc.NewClient(addr, dial...)
 		if err != nil {
 			rt.Close()
 			return nil, fmt.Errorf("shard: dial %s: %w", addr, err)
 		}
 		rt.conns = append(rt.conns, conn)
-		clients[i] = pb.NewLedgerClient(conn)
+		clients[dest] = append(clients[dest], pb.NewLedgerClient(conn))
 	}
 	outbound := make([]chan []Decision, numShards)
 	for i := 0; i < numShards; i++ {
@@ -87,16 +98,13 @@ func StartSequencerWith(shardID, numShards, accountsPerShard int, startingBalanc
 		}
 		ch := make(chan []Decision, 4096)
 		outbound[i] = ch
-		client := clients[i]
-		go func(ch <-chan []Decision, client pb.LedgerClient) {
+		destClients := clients[i]
+		go func(ch <-chan []Decision, destClients []pb.LedgerClient) {
 			for {
 				select {
 				case <-rt.stop:
 					return
 				case decisions := <-ch:
-					if client == nil {
-						continue
-					}
 					msg := &pb.DecisionBatch{Decisions: make([]*pb.Decision, 0, len(decisions))}
 					for _, d := range decisions {
 						msg.Decisions = append(msg.Decisions, &pb.Decision{
@@ -110,10 +118,12 @@ func StartSequencerWith(shardID, numShards, accountsPerShard int, startingBalanc
 							AmountCents: d.Amount,
 						})
 					}
-					_, _ = client.ExchangeChecks(context.Background(), msg)
+					for _, client := range destClients {
+						_, _ = client.ExchangeChecks(context.Background(), msg)
+					}
 				}
 			}
-		}(ch, client)
+		}(ch, destClients)
 	}
 	eng.SendBatch = func(dest int, decisions []Decision) {
 		if dest < 0 || dest >= len(outbound) || outbound[dest] == nil {
@@ -131,11 +141,17 @@ func StartSequencerWith(shardID, numShards, accountsPerShard int, startingBalanc
 		stop:           rt.stop,
 		sequencerAddrs: append([]string(nil), opts.SequencerAddrs...),
 		injectDelay:    injectDelay,
+		peerAddrs:      append([]string(nil), shardAddrs...),
+		replicas:       replicas,
+		shardID:        shardID,
 	}
 	rt.Server = srv
 
 	go func() {
 		defer close(rt.done)
+		if opts.CatchUp {
+			srv.catchUp(eng)
+		}
 		srv.runEpochs(eng)
 	}()
 	return rt, nil
@@ -151,6 +167,7 @@ func (s *Server) runEpochs(eng *Engine) {
 			for _, ready := range gate.push(ep) {
 				s.noteTerm(ready)
 				results := eng.ApplyEpoch(ready)
+				s.publishDigest(ready.Number, eng)
 				if eng.WaitStats {
 					st := eng.LastWaitStats()
 					log.Printf("shard %d epoch %d wait-stats waits=%d blocked_ns=%d pending_accounts=%d direction_flips=%d",
@@ -270,7 +287,7 @@ func (s *Server) ExchangeChecks(ctx context.Context, batch *pb.DecisionBatch) (*
 		if d == nil {
 			continue
 		}
-		s.engine.DeliverDecision(Decision{
+		dec := Decision{
 			Epoch:     d.GetEpoch(),
 			Index:     d.GetIndex(),
 			OK:        d.GetOk(),
@@ -279,7 +296,9 @@ func (s *Server) ExchangeChecks(ctx context.Context, batch *pb.DecisionBatch) (*
 			From:      d.GetFrom(),
 			To:        d.GetTo(),
 			Amount:    d.GetAmountCents(),
-		})
+		}
+		s.recordDecision(dec)
+		s.engine.DeliverDecision(dec)
 	}
 	return &pb.Empty{}, nil
 }

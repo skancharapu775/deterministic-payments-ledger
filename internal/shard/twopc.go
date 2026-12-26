@@ -179,18 +179,18 @@ func Start2PCEscrowSimulated(shardID, numShards, accountsPerShard int, startingB
 
 func run2PC(stop <-chan struct{}, state *exec.State, ops <-chan twopcOp, reads <-chan exec.Command, log *durablelog.Writer, escrow bool, hot map[string]struct{}) {
 	ex := &twopcState{
-		state:     state,
-		locks:     exec.NewLocks(),
-		preps:     make(map[string]prepared),
+		state:      state,
+		locks:      exec.NewLocks(),
+		preps:      make(map[string]prepared),
 		committed:  make(map[string]struct{}),
 		commitWait: make(map[string][]twopcOp),
-		aborted:   make(map[string]struct{}),
-		stamp:     make(map[string]int64),
-		log:       log,
-		escrow:    escrow,
-		hot:       hot,
-		reserved:  make(map[string]int64),
-		durable:   make(chan durableReply, 4096),
+		aborted:    make(map[string]struct{}),
+		stamp:      make(map[string]int64),
+		log:        log,
+		escrow:     escrow,
+		hot:        hot,
+		reserved:   make(map[string]int64),
+		durable:    make(chan durableReply, 4096),
 	}
 	for {
 		select {

@@ -9,6 +9,37 @@ import (
 	pb "github.com/skancharapu775/deterministic-payments-ledger/internal/proto"
 )
 
+// CheckI4 requires replica digests for the same shard and epoch to match.
+func CheckI4(dumps []Dump, p Params) Invariant {
+	return checkI4(dumps, p)
+}
+
+func checkI4(dumps []Dump, p Params) Invariant {
+	inv := Invariant{ID: "I4"}
+	if p.Replicas <= 1 {
+		inv.Pass = true
+		inv.Detail = "single replica"
+		return inv
+	}
+	var problems []string
+	for shard := 0; shard < p.NumShards; shard++ {
+		base := dumps[shard*p.Replicas]
+		for r := 1; r < p.Replicas; r++ {
+			got := dumps[shard*p.Replicas+r]
+			if got.Digest != base.Digest || got.DigestEpoch != base.DigestEpoch {
+				problems = append(problems, fmt.Sprintf("shard %d replica %d digest %s epoch %d != replica 0 %s epoch %d", shard, r, got.Digest, got.DigestEpoch, base.Digest, base.DigestEpoch))
+			}
+		}
+	}
+	if len(problems) == 0 {
+		inv.Pass = true
+		inv.Detail = fmt.Sprintf("%d shards, %d replicas, digests match", p.NumShards, p.Replicas)
+		return inv
+	}
+	inv.Detail = strings.Join(problems, "; ")
+	return inv
+}
+
 // checkI6 requires that each shard's logged apply terms never decrease.
 func checkI6(dumps []Dump) Invariant {
 	inv := Invariant{ID: "I6"}
@@ -98,6 +129,9 @@ func EvaluateSequencer(dumps []Dump, epochs []*pb.Epoch, p Params) Report {
 	inv5, dups := checkI5(epochs, replayed, p.DedupeEpochs)
 	add(inv5)
 	add(checkI6(dumps))
+	if p.Replicas > 1 {
+		add(checkI4(dumps, p))
+	}
 
 	stats := EscrowStats{
 		Epochs:     replayed.Counts.Epochs,

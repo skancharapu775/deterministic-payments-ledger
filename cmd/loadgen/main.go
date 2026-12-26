@@ -65,7 +65,7 @@ func main() {
 	if *numShards == 0 {
 		*numShards = len(addrs)
 	}
-	if *numShards != len(addrs) {
+	if *numShards <= 0 || len(addrs)%*numShards != 0 {
 		log.Fatalf("loadgen: --num-shards=%d but %d addresses", *numShards, len(addrs))
 	}
 	mode := strings.ToLower(strings.TrimSpace(*payerMode))

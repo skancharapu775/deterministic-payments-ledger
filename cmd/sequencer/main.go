@@ -44,6 +44,7 @@ func main() {
 	raftID := flag.Uint64("id", 0, "Raft node id; 0 runs the unreplicated sequencer")
 	peersFlag := flag.String("peers", "", "Raft peers as id=addr,id=addr")
 	raftLog := flag.String("raft-log", "", "Raft entry and hard-state log; required when --id is set")
+	shardReplicas := flag.Int("shard-replicas", 1, "processes per shard; --shard-addrs lists every replica, shard-major")
 	flag.Parse()
 	noFsync, simLatency, err := parseFsync(*fsyncFlag, *fsyncSim)
 	if err != nil {
@@ -69,14 +70,15 @@ func main() {
 		}
 	}
 	seqCfg := sequencer.Config{
-		ShardAddrs:   addrs,
-		NumShards:    *numShards,
-		EpochMs:      *epochMs,
-		EpochMax:     *epochMax,
-		LogPath:      *logPath,
-		InjectDelay:  *injectDelay,
-		DropReplyPct: *dropReplyPct,
-		DropSeed:     *dropSeed,
+		ShardAddrs:    addrs,
+		NumShards:     *numShards,
+		ShardReplicas: *shardReplicas,
+		EpochMs:       *epochMs,
+		EpochMax:      *epochMax,
+		LogPath:       *logPath,
+		InjectDelay:   *injectDelay,
+		DropReplyPct:  *dropReplyPct,
+		DropSeed:      *dropSeed,
 
 		Escrow:       *escrowMode,
 		HotAccounts:  hot,

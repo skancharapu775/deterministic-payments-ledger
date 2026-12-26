@@ -74,12 +74,15 @@ const (
 
 // Config controls epoching and shard connections.
 type Config struct {
-	ShardAddrs  []string
-	NumShards   int
-	EpochMs     int
-	EpochMax    int
-	LogPath     string
-	InjectDelay time.Duration
+	ShardAddrs []string
+	NumShards  int
+	// ShardReplicas is the number of processes per shard. Zero means 1.
+	// ShardAddrs then holds NumShards*ShardReplicas addresses, shard-major.
+	ShardReplicas int
+	EpochMs       int
+	EpochMax      int
+	LogPath       string
+	InjectDelay   time.Duration
 	// DropReplyPct drops this percentage (0-100) of client replies after the
 	// payment was applied. A dropped reply is never sent: the client waits
 	// until its own deadline, as it would for a lost response. It exists to
@@ -149,6 +152,7 @@ type opWait struct {
 type epochWait struct {
 	ops  []*opWait
 	left int
+	seen []bool
 }
 
 // Sequencer implements the Sequencer gRPC service.
@@ -192,8 +196,11 @@ const closeDrainTimeout = 10 * time.Second
 // Start dials every shard, opens one epoch stream per shard, and begins
 // closing epochs on the configured timer.
 func Start(cfg Config) (*Sequencer, error) {
-	if cfg.NumShards <= 0 || len(cfg.ShardAddrs) != cfg.NumShards {
-		return nil, fmt.Errorf("sequencer: shard address count must equal num shards")
+	if cfg.ShardReplicas <= 0 {
+		cfg.ShardReplicas = 1
+	}
+	if cfg.NumShards <= 0 || len(cfg.ShardAddrs) != cfg.NumShards*cfg.ShardReplicas {
+		return nil, fmt.Errorf("sequencer: shard address count must equal num shards times replicas")
 	}
 	if cfg.EpochMs <= 0 {
 		cfg.EpochMs = 5
@@ -263,7 +270,7 @@ func (s *Sequencer) openStreams() error {
 		}
 		s.streams = append(s.streams, stream)
 		s.wg.Add(1)
-		go s.recvLoop(i, stream)
+		go s.recvLoop(i/s.cfg.ShardReplicas, stream)
 	}
 	return nil
 }
@@ -565,7 +572,7 @@ func (s *Sequencer) closeEpoch(batch []pending) {
 	if ep.GetNumber() >= s.next {
 		s.next = ep.GetNumber() + 1
 	}
-	wait := &epochWait{ops: make([]*opWait, len(batch)), left: s.cfg.NumShards}
+	wait := &epochWait{ops: make([]*opWait, len(batch)), left: s.cfg.NumShards, seen: make([]bool, s.cfg.NumShards)}
 	for i, item := range batch {
 		w := &opWait{reply: item.reply, kind: item.op.GetKind(), ok: true, seen: make([]bool, s.cfg.NumShards)}
 		switch w.kind {
@@ -655,9 +662,19 @@ func (s *Sequencer) noteShardBatch(shard int, batch *pb.EpochResult) {
 	for _, rq := range batch.GetRebalanceRequests() {
 		s.queueRebalance(rq.GetAccount(), int(rq.GetShard()))
 	}
-	wait.left--
-	if wait.left <= 0 {
-		delete(s.waiting, batch.GetEpoch())
+	if wait.seen == nil {
+		wait.left--
+		if wait.left <= 0 {
+			delete(s.waiting, batch.GetEpoch())
+		}
+		return
+	}
+	if shard >= 0 && shard < len(wait.seen) && !wait.seen[shard] {
+		wait.seen[shard] = true
+		wait.left--
+		if wait.left <= 0 {
+			delete(s.waiting, batch.GetEpoch())
+		}
 	}
 }
 

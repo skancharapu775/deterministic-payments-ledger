@@ -24,6 +24,7 @@ const (
 	Ledger_DumpState_FullMethodName      = "/ledger.v1.Ledger/DumpState"
 	Ledger_EpochStream_FullMethodName    = "/ledger.v1.Ledger/EpochStream"
 	Ledger_ExchangeChecks_FullMethodName = "/ledger.v1.Ledger/ExchangeChecks"
+	Ledger_FetchDecisions_FullMethodName = "/ledger.v1.Ledger/FetchDecisions"
 	Ledger_Prepare_FullMethodName        = "/ledger.v1.Ledger/Prepare"
 	Ledger_Commit_FullMethodName         = "/ledger.v1.Ledger/Commit"
 	Ledger_Abort_FullMethodName          = "/ledger.v1.Ledger/Abort"
@@ -49,6 +50,9 @@ type LedgerClient interface {
 	// ExchangeChecks delivers a batch of cross-shard decisions from the payer
 	// shard to one payee shard.
 	ExchangeChecks(ctx context.Context, in *DecisionBatch, opts ...grpc.CallOption) (*Empty, error)
+	// FetchDecisions returns decisions this replica recorded from from_epoch
+	// onward, so a restarted peer can replay the committed log.
+	FetchDecisions(ctx context.Context, in *FetchDecisionsRequest, opts ...grpc.CallOption) (*DecisionBatch, error)
 	Prepare(ctx context.Context, in *PrepareRequest, opts ...grpc.CallOption) (*PrepareResult, error)
 	Commit(ctx context.Context, in *TxnAccount, opts ...grpc.CallOption) (*TxnAck, error)
 	Abort(ctx context.Context, in *TxnAccount, opts ...grpc.CallOption) (*TxnAck, error)
@@ -115,6 +119,16 @@ func (c *ledgerClient) ExchangeChecks(ctx context.Context, in *DecisionBatch, op
 	return out, nil
 }
 
+func (c *ledgerClient) FetchDecisions(ctx context.Context, in *FetchDecisionsRequest, opts ...grpc.CallOption) (*DecisionBatch, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DecisionBatch)
+	err := c.cc.Invoke(ctx, Ledger_FetchDecisions_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *ledgerClient) Prepare(ctx context.Context, in *PrepareRequest, opts ...grpc.CallOption) (*PrepareResult, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(PrepareResult)
@@ -165,6 +179,9 @@ type LedgerServer interface {
 	// ExchangeChecks delivers a batch of cross-shard decisions from the payer
 	// shard to one payee shard.
 	ExchangeChecks(context.Context, *DecisionBatch) (*Empty, error)
+	// FetchDecisions returns decisions this replica recorded from from_epoch
+	// onward, so a restarted peer can replay the committed log.
+	FetchDecisions(context.Context, *FetchDecisionsRequest) (*DecisionBatch, error)
 	Prepare(context.Context, *PrepareRequest) (*PrepareResult, error)
 	Commit(context.Context, *TxnAccount) (*TxnAck, error)
 	Abort(context.Context, *TxnAccount) (*TxnAck, error)
@@ -192,6 +209,9 @@ func (UnimplementedLedgerServer) EpochStream(grpc.BidiStreamingServer[Epoch, Epo
 }
 func (UnimplementedLedgerServer) ExchangeChecks(context.Context, *DecisionBatch) (*Empty, error) {
 	return nil, status.Error(codes.Unimplemented, "method ExchangeChecks not implemented")
+}
+func (UnimplementedLedgerServer) FetchDecisions(context.Context, *FetchDecisionsRequest) (*DecisionBatch, error) {
+	return nil, status.Error(codes.Unimplemented, "method FetchDecisions not implemented")
 }
 func (UnimplementedLedgerServer) Prepare(context.Context, *PrepareRequest) (*PrepareResult, error) {
 	return nil, status.Error(codes.Unimplemented, "method Prepare not implemented")
@@ -302,6 +322,24 @@ func _Ledger_ExchangeChecks_Handler(srv interface{}, ctx context.Context, dec fu
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Ledger_FetchDecisions_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(FetchDecisionsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(LedgerServer).FetchDecisions(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Ledger_FetchDecisions_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(LedgerServer).FetchDecisions(ctx, req.(*FetchDecisionsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _Ledger_Prepare_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(PrepareRequest)
 	if err := dec(in); err != nil {
@@ -378,6 +416,10 @@ var Ledger_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ExchangeChecks",
 			Handler:    _Ledger_ExchangeChecks_Handler,
+		},
+		{
+			MethodName: "FetchDecisions",
+			Handler:    _Ledger_FetchDecisions_Handler,
 		},
 		{
 			MethodName: "Prepare",

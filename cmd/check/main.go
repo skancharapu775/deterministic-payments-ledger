@@ -35,17 +35,21 @@ func main() {
 	hotBalances := flag.String("hot-balances", "", "comma-separated starting balances for the hottest accounts, as given to the shards")
 	hotPlacement := flag.String("hot-placement", shardmap.PlacementHashed, "Zipf rank-to-account mapping for bare --hot-balances: hashed or shard0")
 	seed := flag.Uint64("seed", 1, "RNG seed used when --hot-placement=hashed")
+	replicas := flag.Int("shard-replicas", 1, "processes per shard; --addrs lists every replica, shard-major")
 	flag.Parse()
 
 	addrs := splitAddrs(*addrsFlag)
 	if len(addrs) == 0 {
 		log.Fatal("check: --addrs is required")
 	}
-	if *numShards == 0 {
-		*numShards = len(addrs)
+	if *replicas <= 0 {
+		*replicas = 1
 	}
-	if *numShards != len(addrs) {
-		log.Fatalf("check: --num-shards=%d but %d addresses were given", *numShards, len(addrs))
+	if *numShards == 0 {
+		*numShards = len(addrs) / *replicas
+	}
+	if *numShards**replicas != len(addrs) {
+		log.Fatalf("check: --num-shards=%d replicas=%d but %d addresses were given", *numShards, *replicas, len(addrs))
 	}
 
 	overrides, err := exec.ParseHotBalancesWith(*numShards, *accounts, *hotBalances, *hotPlacement, *seed)
@@ -58,6 +62,7 @@ func main() {
 		StartingBalance:  *balance,
 		Overrides:        overrides,
 		DedupeEpochs:     *dedupeEpochs,
+		Replicas:         *replicas,
 	}
 	dumps, err := dumpAll(addrs, *timeout)
 	var rep check.Report
@@ -71,9 +76,9 @@ func main() {
 			},
 		}
 	case *mode == "sequencer":
-		rep = withLog(dumps, *epochLog, params)
+		rep = withLogReplicas(dumps, *epochLog, params)
 	default:
-		rep = check.EvaluateDumps(dumps, params)
+		rep = check.EvaluateDumps(replicaSlice(dumps, params, 0), params)
 	}
 	printReport(rep)
 	if *jsonOut != "" {
@@ -131,6 +136,38 @@ func dumpAll(addrs []string, timeout time.Duration) ([]check.Dump, error) {
 
 // withLog runs the invariants that need the epoch log. Without a readable log
 // the sequencer-only invariants fail rather than being skipped.
+func replicaSlice(dumps []check.Dump, p check.Params, replica int) []check.Dump {
+	if p.Replicas <= 1 {
+		return dumps
+	}
+	out := make([]check.Dump, p.NumShards)
+	for shard := 0; shard < p.NumShards; shard++ {
+		out[shard] = dumps[shard*p.Replicas+replica]
+	}
+	return out
+}
+
+func withLogReplicas(dumps []check.Dump, logPath string, p check.Params) check.Report {
+	if p.Replicas <= 1 {
+		return withLog(dumps, logPath, p)
+	}
+	var merged check.Report
+	merged.Pass = true
+	for r := 0; r < p.Replicas; r++ {
+		rep := withLog(replicaSlice(dumps, p, r), logPath, p)
+		if r == 0 {
+			merged = rep
+		} else {
+			merged.Pass = merged.Pass && rep.Pass
+			merged.Invariants = append(merged.Invariants, rep.Invariants...)
+		}
+	}
+	i4 := check.CheckI4(dumps, p)
+	merged.Invariants = append(merged.Invariants, i4)
+	merged.Pass = merged.Pass && i4.Pass
+	return merged
+}
+
 func withLog(dumps []check.Dump, logPath string, p check.Params) check.Report {
 	fail := func(detail string) check.Report {
 		rep := check.EvaluateDumps(dumps, p)

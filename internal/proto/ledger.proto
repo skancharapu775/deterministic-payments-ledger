@@ -23,6 +23,10 @@ service Ledger {
   // shard to one payee shard.
   rpc ExchangeChecks(DecisionBatch) returns (Empty);
 
+  // FetchDecisions returns decisions this replica recorded from from_epoch
+  // onward, so a restarted peer can replay the committed log.
+  rpc FetchDecisions(FetchDecisionsRequest) returns (DecisionBatch);
+
   rpc Prepare(PrepareRequest) returns (PrepareResult);
   rpc Commit(TxnAccount) returns (TxnAck);
   rpc Abort(TxnAccount) returns (TxnAck);
@@ -96,6 +100,13 @@ message State {
   map<string, AppliedRecord> applied = 3;
   repeated TermApply term_log = 4;
   uint64 last_term = 5;
+  // digest is the state digest published after the last applied epoch (I4).
+  string digest = 6;
+  int64 digest_epoch = 7;
+}
+
+message FetchDecisionsRequest {
+  int64 from_epoch = 1;
 }
 
 // TermApply is one applied epoch and the term the shard logged with it.

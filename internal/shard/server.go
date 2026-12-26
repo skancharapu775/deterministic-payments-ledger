@@ -39,6 +39,14 @@ type Server struct {
 	lastApplied int64
 	termLog     []*pb.TermApply
 	streamGen   uint64
+
+	peerAddrs []string
+	replicas  int
+	shardID   int
+	decMu     sync.Mutex
+	decisions []Decision
+	digest    string
+	digestEp  int64
 }
 
 // New wraps an executor command stream. The caller starts exec.Run.
@@ -135,6 +143,8 @@ func (s *Server) DumpState(ctx context.Context, _ *pb.Empty) (*pb.State, error) 
 	s.termMu.Lock()
 	st.LastTerm = s.highestTerm
 	st.TermLog = append([]*pb.TermApply(nil), s.termLog...)
+	st.Digest = s.digest
+	st.DigestEpoch = s.digestEp
 	s.termMu.Unlock()
 	return st, nil
 }

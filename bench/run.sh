@@ -268,7 +268,7 @@ CHECK_ARGS=(
   -json-out "$CHECK_JSON"
 )
 if [[ "$MODE" == "sequencer" ]]; then
-  CHECK_ARGS+=(-epoch-log "$EPOCH_LOG" -dedupe-epochs "$DEDUPE_EPOCHS")
+  CHECK_ARGS+=(-epoch-log "$EPOCH_LOG" -dedupe-epochs "$DEDUPE_EPOCHS" -shard-replicas "${SHARD_REPLICAS:-3}")
 fi
 if [[ -n "$HOT_BALANCES" ]]; then
   CHECK_ARGS+=(-hot-balances "$HOT_BALANCES" -hot-placement "$HOT_PLACEMENT" -seed "$SEED")
