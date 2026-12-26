@@ -214,3 +214,13 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - What I learned:
 - Status: resolved
 
+## BUG-021: loadgen rejected three replica addresses per shard
+- Date / milestone: 2026-12-26 / raft-failover
+- Symptom: The first replicated Calvin smoke (`bench/results/e4-20261226T170914Z/`) started 12 shard processes and then loadgen exited with `num-shards must match address count`. No result JSON was written.
+- How it was found: `PHASE=smoke ./bench/e4.sh` after Phase 4 harness work. `cmd/loadgen` already allowed `len(addrs) % numShards == 0`, but `loadgen.validate` still required `NumShards == len(ShardAddrs)`.
+- Root cause: Phase 2 listed every replica in `--addrs` (shard-major). Sequencer-mode loadgen does not send transfers to those addresses, but `validate` still treated the list as one process per shard.
+- Fix: `loadgen.validate` accepts a replica multiple of `--num-shards` outside direct mode. Direct mode still requires one address per shard. `TestValidateAllowsReplicaShardAddresses`.
+- Invariant protected: none (benchmark startup)
+- What I learned:
+- Status: resolved
+

@@ -421,7 +421,10 @@ func validate(cfg Config) error {
 	if len(cfg.ShardAddrs) == 0 {
 		return fmt.Errorf("loadgen: shard addresses required")
 	}
-	if cfg.NumShards <= 0 || cfg.NumShards != len(cfg.ShardAddrs) {
+	if cfg.NumShards <= 0 || len(cfg.ShardAddrs)%cfg.NumShards != 0 {
+		return fmt.Errorf("loadgen: num-shards must match address count")
+	}
+	if (cfg.Mode == "" || cfg.Mode == ModeDirect) && cfg.NumShards != len(cfg.ShardAddrs) {
 		return fmt.Errorf("loadgen: num-shards must match address count")
 	}
 	if cfg.AccountsPerShard <= 0 {

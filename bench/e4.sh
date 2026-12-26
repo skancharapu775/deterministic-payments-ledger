@@ -44,9 +44,17 @@ run_one() {
   set -e
   local result
   result="$(newest_result)"
-  if [[ -z "$result" ]]; then
+  if [[ -z "$result" ]] || ! python3 - "$result" <<'PY'
+import json, sys
+rec = json.load(open(sys.argv[1]))
+sys.exit(0 if rec.get("timestamp") and rec.get("metrics") else 1)
+PY
+  then
     echo "no result for $label rc=$rc" >&2
     return 1
+  fi
+  if (( rc != 0 )); then
+    echo "run failed for $label rc=$rc result=$result" >&2
   fi
   python3 "$ROOT/bench/e4_summarize.py" "$result" >>"$SUMMARY"
   python3 - "$result" <<'PY'

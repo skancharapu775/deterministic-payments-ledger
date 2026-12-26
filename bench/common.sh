@@ -242,7 +242,8 @@ bench_start_sequencer() {
       -group-commit-max-delay "${GROUP_COMMIT_MAX_DELAY:-0}" \
       >"${log_dir}/sequencer-${id}.log" 2>&1 &
     BENCH_EXTRA_PIDS+=("$!")
-    if ! bench_wait_tcp "$addr"; then
+    seq_pid="${BENCH_EXTRA_PIDS[$(( ${#BENCH_EXTRA_PIDS[@]} - 1 ))]}"
+    if ! bench_wait_tcp "$addr" || ! kill -0 "$seq_pid" 2>/dev/null; then
       echo "bench: sequencer $id health check failed" >&2
       cat "${log_dir}/sequencer-${id}.log" >&2 || true
       exit 1
