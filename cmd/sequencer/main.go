@@ -15,6 +15,7 @@ import (
 
 	pb "github.com/skancharapu775/deterministic-payments-ledger/internal/proto"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/sequencer"
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/shardmap"
 )
 
 func main() {
@@ -25,6 +26,15 @@ func main() {
 	epochMax := flag.Int("epoch-max", 4096, "close an epoch after this many payments")
 	logPath := flag.String("log", "", "append-only epoch log path")
 	injectDelay := flag.Duration("inject-delay", 0, "sleep before each RPC to a shard")
+	dropReplyPct := flag.Float64("drop-reply-pct", 0, "drop this percentage of client replies after the payment is applied, to force retries")
+	dropSeed := flag.Uint64("drop-seed", 1, "seed for reply dropping")
+	escrowMode := flag.String("escrow", "off", "escrow mode: off, static, static-periodic or on")
+	hotAccounts := flag.Int("hot-accounts", 10, "number of hottest accounts to promote when escrow is not off")
+	accountsPerShard := flag.Int("accounts-per-shard", 1000, "accounts per shard, used to name the hot accounts")
+	hotPlacement := flag.String("hot-placement", shardmap.PlacementHashed, "Zipf rank-to-account mapping: hashed or shard0")
+	seed := flag.Uint64("seed", 1, "RNG seed used when --hot-placement=hashed")
+	escrowSlices := flag.Int("escrow-slices", 0, "slices per hot account; 0 means one per shard")
+	rebalanceEvery := flag.Int("rebalance-every-epochs", sequencer.DefaultRebalanceEveryEpochs, "static-periodic mode: even out hot-account slices every this many epochs")
 	flag.Parse()
 
 	addrs := splitAddrs(*shardAddrs)
@@ -37,6 +47,14 @@ func main() {
 	if *logPath == "" {
 		log.Fatal("sequencer: --log is required")
 	}
+	var hot []string
+	if *escrowMode != sequencer.EscrowOff {
+		var err error
+		hot, err = shardmap.HottestWith(*numShards, *accountsPerShard, *hotAccounts, *hotPlacement, *seed)
+		if err != nil {
+			log.Fatal(err)
+		}
+	}
 	seq, err := sequencer.Start(sequencer.Config{
 		ShardAddrs:  addrs,
 		NumShards:   *numShards,
@@ -44,6 +62,15 @@ func main() {
 		EpochMax:    *epochMax,
 		LogPath:     *logPath,
 		InjectDelay: *injectDelay,
+
+		DropReplyPct: *dropReplyPct,
+		DropSeed:     *dropSeed,
+
+		Escrow:       *escrowMode,
+		HotAccounts:  hot,
+		EscrowSlices: *escrowSlices,
+
+		RebalanceEveryEpochs: *rebalanceEvery,
 	})
 	if err != nil {
 		log.Fatal(err)

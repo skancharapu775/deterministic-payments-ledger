@@ -10,8 +10,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/exec"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/loadgen"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/runrec"
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/shardmap"
 )
 
 func main() {
@@ -24,6 +26,7 @@ func main() {
 	seed := flag.Uint64("seed", 1, "RNG seed for payer, payee, and amounts")
 	payerMode := flag.String("payer", "zipf", "payer selection: uniform or zipf")
 	zipfS := flag.Float64("zipf-s", 1.2, "Zipf exponent s (must be > 1)")
+	hotPlacement := flag.String("hot-placement", shardmap.PlacementHashed, "Zipf rank-to-account mapping: hashed or shard0")
 	minAmt := flag.Int64("min-amount", 1, "minimum transfer amount in cents")
 	maxAmt := flag.Int64("max-amount", 100, "maximum transfer amount in cents")
 	label := flag.String("label", "", "run label stored in the result JSON")
@@ -37,6 +40,16 @@ func main() {
 	requestTimeout := flag.Duration("request-timeout", 0, "per-transfer RPC deadline; 0 uses mode default (30s direct, 15m sequencer/2pc)")
 	epochMs := flag.Int("epoch-ms", 5, "sequencer epoch period, recorded in the result config")
 	maxDrain := flag.Duration("max-drain", 60*time.Second, "stop waiting for in-flight requests this long after the load window and mark the run saturated; 0 waits forever")
+	retryWindow := flag.Duration("retry-window", 10*time.Second, "sequencer mode: retry a failed transfer with the same key for this long, then count it as an unknown outcome; 0 disables retries")
+	attemptTimeout := flag.Duration("attempt-timeout", 2*time.Second, "sequencer mode: per-attempt deadline when retrying")
+	dedupeEpochs := flag.Int64("dedupe-epochs", exec.DefaultDedupeEpochs, "the shards' dedupe window, checked against retry-window and recorded")
+	dropReplyPct := flag.Float64("drop-reply-pct", 0, "the sequencer's reply drop rate, recorded in the result config")
+	escrowMode := flag.String("escrow", "", "the escrow mode the sequencer runs, recorded in the result config")
+	hotAccounts := flag.Int("hot-accounts", 0, "the number of hot accounts, recorded in the result config")
+	escrowSlices := flag.Int("escrow-slices", 0, "slices per hot account, recorded")
+	rebalanceThreshold := flag.Float64("rebalance-threshold", 0, "the shards' rebalance threshold, recorded")
+	rebalanceEvery := flag.Int("rebalance-every-epochs", 0, "the static-periodic period, recorded")
+	hotBalances := flag.String("hot-balances", "", "the hot accounts' starting balances, recorded")
 	flag.Parse()
 
 	addrs := splitAddrs(*addrsFlag)
@@ -52,6 +65,13 @@ func main() {
 	mode := strings.ToLower(strings.TrimSpace(*payerMode))
 	if mode != loadgen.PayerUniform && mode != loadgen.PayerZipf {
 		log.Fatalf("loadgen: --payer must be uniform or zipf, got %q", *payerMode)
+	}
+	placement := strings.ToLower(strings.TrimSpace(*hotPlacement))
+	if placement == "" {
+		placement = shardmap.PlacementHashed
+	}
+	if placement != shardmap.PlacementHashed && placement != shardmap.PlacementShard0 {
+		log.Fatalf("loadgen: --hot-placement must be %s or %s, got %q", shardmap.PlacementHashed, shardmap.PlacementShard0, *hotPlacement)
 	}
 
 	execMode := strings.ToLower(strings.TrimSpace(*modeFlag))
@@ -69,6 +89,14 @@ func main() {
 		}
 	}
 
+	if execMode == loadgen.ModeSequencer && *retryWindow > 0 {
+		epochLen := time.Duration(*epochMs) * time.Millisecond
+		if min := exec.MinDedupeEpochs(*retryWindow, epochLen); *dedupeEpochs < min {
+			log.Fatalf("loadgen: --dedupe-epochs=%d is below %d, the minimum for retry-window %s at %s epochs (window_epochs > retry_window / epoch_length); a late retry could apply twice",
+				*dedupeEpochs, min, *retryWindow, epochLen)
+		}
+	}
+
 	cfg := loadgen.Config{
 		ShardAddrs:       addrs,
 		NumShards:        *numShards,
@@ -78,6 +106,7 @@ func main() {
 		Seed:             *seed,
 		PayerMode:        mode,
 		ZipfS:            *zipfS,
+		HotPlacement:     placement,
 		MinAmountCents:   *minAmt,
 		MaxAmountCents:   *maxAmt,
 		Mode:             execMode,
@@ -86,6 +115,8 @@ func main() {
 		InjectDelay:      *injectDelay,
 		RequestTimeout:   *requestTimeout,
 		MaxDrain:         *maxDrain,
+		RetryWindow:      *retryWindow,
+		AttemptTimeout:   *attemptTimeout,
 	}
 	st, err := loadgen.Run(context.Background(), cfg)
 	if err != nil {
@@ -96,6 +127,11 @@ func main() {
 	ts := *timestamp
 	if ts == "" {
 		ts = runrec.NewTimestamp()
+	}
+	retryWindowRecord, attemptRecord := "", ""
+	if execMode == loadgen.ModeSequencer && *retryWindow > 0 {
+		retryWindowRecord = retryWindow.String()
+		attemptRecord = loadgen.AttemptDeadline(cfg).String()
 	}
 	status := "drained"
 	if st.Saturated {
@@ -116,6 +152,7 @@ func main() {
 				Seed:             *seed,
 				PayerMode:        mode,
 				ZipfS:            *zipfS,
+				HotPlacement:     placement,
 				MinAmountCents:   *minAmt,
 				MaxAmountCents:   *maxAmt,
 				ShardAddrs:       addrs,
@@ -125,6 +162,17 @@ func main() {
 				InjectDelay:      injectDelay.String(),
 				RequestTimeout:   loadgen.RequestDeadline(cfg).String(),
 				MaxDrain:         maxDrain.String(),
+				RetryWindow:      retryWindowRecord,
+				AttemptTimeout:   attemptRecord,
+				DropReplyPct:     *dropReplyPct,
+				DedupeEpochs:     *dedupeEpochs,
+
+				Escrow:               *escrowMode,
+				HotAccounts:          *hotAccounts,
+				EscrowSlices:         *escrowSlices,
+				RebalanceThreshold:   *rebalanceThreshold,
+				RebalanceEveryEpochs: *rebalanceEvery,
+				HotBalances:          *hotBalances,
 			},
 			Metrics: runrec.Metrics{
 				Status:             status,
@@ -141,6 +189,9 @@ func main() {
 				Completed:          st.Completed,
 				OK:                 st.OK,
 				RejectionsByReason: st.RejectionsByReason,
+				Retries:            st.Retries,
+				DuplicatesDetected: st.DuplicatesDetected,
+				UnknownOutcomes:    st.UnknownOutcomes,
 			},
 		}
 		path, err := runrec.WriteJSON(*resultsDir, ts, result)

@@ -16,6 +16,10 @@ const (
 	ReasonInvalidAmount     = "invalid_amount"
 	ReasonOverflow          = "overflow"
 	ReasonUnknownCommand    = "unknown_command"
+	ReasonUnknownAccount    = "unknown_account"
+	// ReasonSliceInsufficient rejects a debit of an escrowed account whose
+	// chosen slice cannot cover it, even if the account's total could.
+	ReasonSliceInsufficient = "slice_insufficient"
 )
 
 // Command is one ordered operation against a shard's balances.
@@ -40,11 +44,21 @@ type Result struct {
 	Reason       string
 	BalanceCents int64
 	Balances     map[string]int64
+	// Slices and Applied are set by a dump, as copies.
+	Slices  map[string]int64
+	Applied map[string]AppliedEntry
 }
 
 // State holds one shard's balances in integer cents.
 // After Run starts, only the executor goroutine reads or writes Balances.
 // There is no mutex: callers talk to the executor through Command.
+//
+// Slices holds this shard's slice of each escrowed account it does not own.
+// The owner's slice stays in Balances, so every account still appears in
+// exactly one Balances map. Applied is the idempotency-key table; it is nil
+// in modes that do not dedupe, and its methods tolerate nil.
 type State struct {
 	Balances map[string]int64
+	Slices   map[string]int64
+	Applied  *AppliedTable
 }

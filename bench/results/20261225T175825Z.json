@@ -1,0 +1,115 @@
+{
+  "timestamp": "20261225T175825Z",
+  "label": "escrow-ceiling-hashed seq off zipf1.2 d500 45k s1",
+  "git": {
+    "commit": "0b33b84bcf3abd64b3c6c7fc598c9e941c3ccc4c",
+    "dirty": true
+  },
+  "machine": {
+    "os": "darwin",
+    "arch": "arm64",
+    "cpu_model": "Apple M5",
+    "num_cpu": 10,
+    "go_version": "go1.27.3"
+  },
+  "config": {
+    "num_shards": 4,
+    "accounts_per_shard": 1000,
+    "starting_balance_cents": 10000000,
+    "rate_per_sec": 45000,
+    "duration_sec": 30,
+    "seed": 1,
+    "payer_mode": "zipf",
+    "zipf_s": 1.2,
+    "hot_placement": "hashed",
+    "min_amount_cents": 1,
+    "max_amount_cents": 100,
+    "shard_addrs": [
+      "127.0.0.1:50051",
+      "127.0.0.1:50052",
+      "127.0.0.1:50053",
+      "127.0.0.1:50054"
+    ],
+    "mode": "sequencer",
+    "cross_shard_pct": 50,
+    "epoch_ms": 5,
+    "inject_delay": "500µs",
+    "request_timeout": "15m0s",
+    "max_drain": "1m0s",
+    "dedupe_epochs": 4000,
+    "escrow": "off",
+    "hot_accounts": 10,
+    "rebalance_threshold": 0.25,
+    "rebalance_every_epochs": 40,
+    "hot_balances": "acct-000872=17632305,acct-001877=7674907,acct-002090=4718062,acct-000592=3340697,acct-000309=2555908,acct-002459=2053656,acct-003889=1706835,acct-003463=1454123,acct-001645=1262462,acct-000333=1112524"
+  },
+  "metrics": {
+    "status": "saturated: did not drain",
+    "in_flight": 430300,
+    "throughput_ok_per_sec": 21904.033333333333,
+    "drain_seconds": 60.001757958,
+    "p50_micros": 60030975,
+    "p99_micros": 60030975,
+    "p999_micros": 60030975,
+    "ok_p50_micros": 39190527,
+    "ok_p99_micros": 60030975,
+    "ok_p999_micros": 60030975,
+    "scheduled": 1087421,
+    "completed": 657121,
+    "ok": 657121,
+    "rejections_by_reason": {},
+    "cpu_seconds": {
+      "sequencer": 152.75,
+      "shard0": 29.1,
+      "shard1": 27.46,
+      "shard2": 28.82,
+      "shard3": 25.19
+    }
+  },
+  "checker": {
+    "pass": true,
+    "invariants": [
+      {
+        "id": "I1",
+        "pass": true,
+        "detail": "all 4000 balances \u003e= 0"
+      },
+      {
+        "id": "I2",
+        "pass": true,
+        "detail": "total 39943511479 cents"
+      },
+      {
+        "id": "ACCOUNTS",
+        "pass": true,
+        "detail": "4000 accounts"
+      },
+      {
+        "id": "I3",
+        "pass": true,
+        "detail": "replay matches dump: 4000 balances, 0 slices, 152351 idempotency keys"
+      },
+      {
+        "id": "I5",
+        "pass": true,
+        "detail": "0 keys seen again, 0 duplicate occurrences, none applied twice within the 4000-epoch window"
+      }
+    ],
+    "expected_total_cents": 39943511479,
+    "actual_total_cents": 39943511479,
+    "accounts": 4000,
+    "escrow": {
+      "epochs": 10213,
+      "promotes": 0,
+      "rebalances": 0,
+      "reads": 0,
+      "transfers": 834635,
+      "applied": 834635,
+      "duplicates": 0,
+      "rejected": 0,
+      "slice_insufficient": 0,
+      "false_rejections": 0,
+      "false_rejection_rate": 0
+    }
+  }
+}

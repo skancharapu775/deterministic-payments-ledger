@@ -27,6 +27,10 @@ const (
 	// StatusSaturated marks a run whose in-flight requests outlasted MaxDrain.
 	StatusSaturated = "saturated: did not drain"
 
+	// ReasonOutcomeUnknown is counted when the retry window ends with no
+	// response: the payment may or may not have been applied.
+	ReasonOutcomeUnknown = "outcome_unknown"
+
 	ModeDirect    = "direct"
 	ModeSequencer = "sequencer"
 	Mode2PC       = "2pc"
@@ -42,7 +46,11 @@ type Config struct {
 	Seed             uint64
 	PayerMode        string
 	ZipfS            float64
-	MinAmountCents   int64
+	// HotPlacement maps Zipf ranks onto accounts: "hashed" (default) permutes
+	// accounts with Seed so hot accounts spread across shards; "shard0" keeps
+	// ranks 0..AccountsPerShard-1 on shard 0.
+	HotPlacement   string
+	MinAmountCents int64
 	MaxAmountCents   int64
 	Mode             string
 	CrossShardPct    int
@@ -54,6 +62,13 @@ type Config struct {
 	// MaxDrain bounds the wait for in-flight requests after the scheduling
 	// window. Zero waits until every request finishes.
 	MaxDrain time.Duration
+	// RetryWindow turns on retries in sequencer mode. A transfer that times
+	// out or fails is resent with the same idempotency key, with exponential
+	// backoff and jitter, until the window since its first attempt ends. The
+	// payment is then counted as an unknown outcome. Zero disables retries.
+	RetryWindow time.Duration
+	// AttemptTimeout is the per-attempt deadline when retrying; zero uses 2s.
+	AttemptTimeout time.Duration
 }
 
 // Stats summarizes a completed run.
@@ -78,6 +93,14 @@ type Stats struct {
 	OKP99Micros        int64
 	OKP999Micros       int64
 	RejectionsByReason map[string]int64
+	// Retries counts extra attempts after a timeout or RPC error.
+	Retries int64
+	// DuplicatesDetected counts final responses the shard flagged as
+	// duplicates: an earlier attempt had already been applied.
+	DuplicatesDetected int64
+	// UnknownOutcomes counts payments whose retry window ended with no
+	// response, so the client cannot tell whether they were applied.
+	UnknownOutcomes int64
 }
 
 // Run executes an open-loop load test. Requests are scheduled on a Poisson
@@ -113,6 +136,8 @@ func Run(ctx context.Context, cfg Config) (Stats, error) {
 	inflight := make(map[uint64]time.Time)
 	cutoff := false
 	var scheduled, completed, okCount atomic.Int64
+	var retries, duplicates, unknown atomic.Int64
+	retrying := cfg.Mode == ModeSequencer && cfg.RetryWindow > 0
 	rej := make(map[string]int64)
 	var rejMu sync.Mutex
 	var seq atomic.Uint64
@@ -164,14 +189,21 @@ func Run(ctx context.Context, cfg Config) (Stats, error) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			reqCtx, cancel := context.WithTimeout(abandon, reqTimeout)
-			defer cancel()
-			res, err := target(reqCtx, &pb.TransferRequest{
+			req := &pb.TransferRequest{
 				IdempotencyKey: idem,
 				From:           from,
 				To:             to,
 				AmountCents:    amount,
-			})
+			}
+			var res *pb.TransferResult
+			var err error
+			if retrying {
+				res, err = sendWithRetry(abandon, target, req, cfg.RetryWindow, AttemptDeadline(cfg), &retries)
+			} else {
+				reqCtx, cancel := context.WithTimeout(abandon, reqTimeout)
+				defer cancel()
+				res, err = target(reqCtx, req)
+			}
 			latMicros := time.Since(scheduledAt).Microseconds()
 			if latMicros < 1 {
 				latMicros = 1
@@ -193,10 +225,18 @@ func Run(ctx context.Context, cfg Config) (Stats, error) {
 			}
 			histMu.Unlock()
 			if err != nil {
+				reason := "rpc_error"
+				if retrying {
+					reason = ReasonOutcomeUnknown
+					unknown.Add(1)
+				}
 				rejMu.Lock()
-				rej["rpc_error"]++
+				rej[reason]++
 				rejMu.Unlock()
 				return
+			}
+			if res.Duplicate {
+				duplicates.Add(1)
 			}
 			if res.Ok {
 				okCount.Add(1)
@@ -270,6 +310,9 @@ waitInflight:
 		OKP99Micros:        percentile(histOK, &histMu, 99),
 		OKP999Micros:       percentile(histOK, &histMu, 99.9),
 		RejectionsByReason: rejCopy,
+		Retries:            retries.Load(),
+		DuplicatesDetected: duplicates.Load(),
+		UnknownOutcomes:    unknown.Load(),
 	}
 	return st, nil
 }
@@ -336,6 +379,11 @@ func validate(cfg Config) error {
 	default:
 		return fmt.Errorf("loadgen: payer mode %q", cfg.PayerMode)
 	}
+	switch cfg.HotPlacement {
+	case "", shardmap.PlacementHashed, shardmap.PlacementShard0:
+	default:
+		return fmt.Errorf("loadgen: hot-placement %q (want %s or %s)", cfg.HotPlacement, shardmap.PlacementHashed, shardmap.PlacementShard0)
+	}
 	return nil
 }
 
@@ -357,6 +405,53 @@ func RequestDeadline(cfg Config) time.Duration {
 		return 2 * time.Minute
 	default:
 		return 30 * time.Second
+	}
+}
+
+// AttemptDeadline is the per-attempt timeout when retrying.
+func AttemptDeadline(cfg Config) time.Duration {
+	if cfg.AttemptTimeout > 0 {
+		return cfg.AttemptTimeout
+	}
+	return 2 * time.Second
+}
+
+const (
+	retryBackoffStart = 50 * time.Millisecond
+	retryBackoffMax   = 2 * time.Second
+)
+
+// sendWithRetry sends req until a shard answers or the retry window since the
+// first attempt ends. Every attempt carries the same idempotency key, so an
+// attempt whose reply was lost cannot apply twice. The sleep before attempt n
+// is backoff * (0.5 + U[0,1)) with backoff doubling from 50ms up to 2s.
+// ctx ends the whole send early, for example at the drain bound.
+func sendWithRetry(ctx context.Context, target transferFunc, req *pb.TransferRequest, window, attempt time.Duration, retries *atomic.Int64) (*pb.TransferResult, error) {
+	start := time.Now()
+	backoff := retryBackoffStart
+	for {
+		actx, cancel := context.WithTimeout(ctx, attempt)
+		res, err := target(actx, req)
+		cancel()
+		if err == nil {
+			return res, nil
+		}
+		if ctx.Err() != nil {
+			return nil, err
+		}
+		sleep := time.Duration(float64(backoff) * (0.5 + rand.Float64()))
+		if time.Since(start)+sleep >= window {
+			return nil, fmt.Errorf("retry window %s ended after %d ms: %w", window, time.Since(start).Milliseconds(), err)
+		}
+		timer := time.NewTimer(sleep)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, err
+		}
+		retries.Add(1)
+		backoff = min(backoff*2, retryBackoffMax)
 	}
 }
 
@@ -466,15 +561,17 @@ type payerPlan struct {
 }
 
 func newPayerPlan(groups [][]string, cfg Config) (*payerPlan, error) {
-	flat := make([]string, 0, cfg.NumShards*cfg.AccountsPerShard)
-	shardOf := make(map[string]int, len(flat))
+	shardOf := make(map[string]int, cfg.NumShards*cfg.AccountsPerShard)
 	byShard := make([][]string, cfg.NumShards)
 	for s, accts := range groups {
 		byShard[s] = append([]string(nil), accts...)
 		for _, id := range accts {
-			flat = append(flat, id)
 			shardOf[id] = s
 		}
+	}
+	flat, err := shardmap.RankOrder(groups, cfg.HotPlacement, cfg.Seed)
+	if err != nil {
+		return nil, err
 	}
 	if len(flat) < 2 {
 		return nil, fmt.Errorf("loadgen: need at least two accounts")
@@ -544,6 +641,10 @@ func FormatStats(st Stats, duration time.Duration) string {
 		st.P50Micros, st.P99Micros, st.P999Micros)
 	fmt.Fprintf(&b, "latency_ok_micros p50=%d p99=%d p99.9=%d\n",
 		st.OKP50Micros, st.OKP99Micros, st.OKP999Micros)
+	if st.Retries > 0 || st.DuplicatesDetected > 0 || st.UnknownOutcomes > 0 {
+		fmt.Fprintf(&b, "retries=%d duplicates_detected=%d unknown_outcomes=%d\n",
+			st.Retries, st.DuplicatesDetected, st.UnknownOutcomes)
+	}
 	fmt.Fprint(&b, "rejections:")
 	if len(st.RejectionsByReason) == 0 {
 		fmt.Fprint(&b, " none\n")

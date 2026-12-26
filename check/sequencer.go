@@ -1,0 +1,165 @@
+package check
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/exec"
+	pb "github.com/skancharapu775/deterministic-payments-ledger/internal/proto"
+)
+
+// EscrowStats summarise what the epoch log did with escrow and retries.
+type EscrowStats struct {
+	Epochs     int `json:"epochs"`
+	Promotes   int `json:"promotes"`
+	Rebalances int `json:"rebalances"`
+	Reads      int `json:"reads"`
+	// Transfers counts transfer occurrences in the log, retries included.
+	Transfers int `json:"transfers"`
+	// Applied counts occurrences that were applied rather than answered from
+	// the idempotency table.
+	Applied int `json:"applied"`
+	// Duplicates counts occurrences answered from the idempotency table.
+	Duplicates int `json:"duplicates"`
+	// Rejected counts applied transfers that were rejected.
+	Rejected int `json:"rejected"`
+	// SliceInsufficient counts rejections because one slice was too small.
+	SliceInsufficient int `json:"slice_insufficient"`
+	// FalseRejections counts slice_insufficient rejections that the same log
+	// replayed with escrow off would have accepted.
+	FalseRejections    int     `json:"false_rejections"`
+	FalseRejectionRate float64 `json:"false_rejection_rate"`
+}
+
+// EvaluateDumps checks I1, I2 and the account count on full shard dumps:
+// balances and escrow slices both count toward the total and the sign check.
+// The expected total accounts for per-account starting balance overrides.
+func EvaluateDumps(dumps []Dump, p Params) Report {
+	balances := make([]map[string]int64, len(dumps))
+	slices := make([]map[string]int64, len(dumps))
+	for i, d := range dumps {
+		balances[i] = d.Balances
+		slices[i] = d.Slices
+	}
+	if p.NumShards <= 0 || p.AccountsPerShard <= 0 || p.StartingBalance < 0 {
+		return evaluate(balances, slices, p.NumShards, p.AccountsPerShard, p.StartingBalance, 0, false)
+	}
+	expected := exec.ExpectedTotal(p.NumShards, p.AccountsPerShard, p.StartingBalance, p.Overrides)
+	return evaluate(balances, slices, p.NumShards, p.AccountsPerShard, p.StartingBalance, expected, true)
+}
+
+// EvaluateSequencer is EvaluateDumps plus the two invariants that need the
+// epoch log:
+//
+//	I3: replaying the log from the starting state reproduces every shard's
+//	    balances, slices and idempotency table exactly.
+//	I5: a key that was applied is answered as a duplicate, and applied nothing,
+//	    whenever it recurs within the dedupe window; and no key is applied
+//	    twice inside the window.
+//
+// It also replays the log with escrow off to count false rejections.
+func EvaluateSequencer(dumps []Dump, epochs []*pb.Epoch, p Params) Report {
+	rep := EvaluateDumps(dumps, p)
+	add := func(inv Invariant) {
+		rep.Invariants = append(rep.Invariants, inv)
+		rep.Pass = rep.Pass && inv.Pass
+	}
+	replayed, err := ReplayLog(epochs, p, false)
+	if err != nil {
+		add(Invariant{ID: "I3", Detail: err.Error()})
+		return rep
+	}
+	add(CompareState(replayed, dumps))
+	inv5, dups := checkI5(epochs, replayed, p.DedupeEpochs)
+	add(inv5)
+
+	stats := EscrowStats{
+		Epochs:     replayed.Counts.Epochs,
+		Promotes:   replayed.Counts.Promotes,
+		Rebalances: replayed.Counts.Rebalances,
+		Reads:      replayed.Counts.Reads,
+		Transfers:  replayed.Counts.Transfers,
+		Duplicates: dups,
+	}
+	plain, err := ReplayLog(epochs, p, true)
+	if err != nil {
+		add(Invariant{ID: "FALSE_REJECTIONS", Detail: err.Error()})
+		return rep
+	}
+	for id, o := range replayed.Outcomes {
+		if o.Duplicate {
+			continue
+		}
+		stats.Applied++
+		if o.OK {
+			continue
+		}
+		stats.Rejected++
+		if o.Reason != exec.ReasonSliceInsufficient {
+			continue
+		}
+		stats.SliceInsufficient++
+		// Money differs once the two runs diverge, so this is the count of
+		// rejections the plain run would have accepted at that point in the
+		// log, not a full counterfactual.
+		if po := plain.Outcomes[id]; po.OK && !po.Duplicate {
+			stats.FalseRejections++
+		}
+	}
+	if stats.Applied > 0 {
+		stats.FalseRejectionRate = float64(stats.FalseRejections) / float64(stats.Applied)
+	}
+	rep.Escrow = &stats
+	return rep
+}
+
+// checkI5 scans the log on its own, with plain epoch arithmetic and no
+// reference to the AppliedTable, and compares the result with what the
+// replayed tables decided. It returns the invariant and the number of
+// duplicates seen.
+func checkI5(epochs []*pb.Epoch, r *Replayed, window int64) (Invariant, int) {
+	lastApplied := make(map[string]int64)
+	var problems []string
+	var duplicates, retried int
+	keyCount := make(map[string]int)
+	for _, ep := range epochs {
+		for i, op := range ep.GetPayments() {
+			if op.GetKind() != pb.OpKind_OP_TRANSFER || op.GetIdempotencyKey() == "" {
+				continue
+			}
+			key := op.GetIdempotencyKey()
+			keyCount[key]++
+			if keyCount[key] == 2 {
+				retried++
+			}
+			at, seen := lastApplied[key]
+			wantDup := seen && ep.GetNumber()-at <= window
+			got := r.Outcomes[OpID{Epoch: ep.GetNumber(), Index: i}]
+			switch {
+			case wantDup && !got.Duplicate:
+				problems = append(problems, fmt.Sprintf("key %q applied in epoch %d and again in epoch %d, inside the %d-epoch window", key, at, ep.GetNumber(), window))
+			case !wantDup && got.Duplicate:
+				problems = append(problems, fmt.Sprintf("key %q in epoch %d answered as a duplicate but was not applied within %d epochs", key, ep.GetNumber(), window))
+			}
+			if got.Duplicate {
+				duplicates++
+			} else {
+				lastApplied[key] = ep.GetNumber()
+			}
+		}
+	}
+	inv := Invariant{ID: "I5"}
+	if len(problems) == 0 {
+		inv.Pass = true
+		inv.Detail = fmt.Sprintf("%d keys seen again, %d duplicate occurrences, none applied twice within the %d-epoch window", retried, duplicates, window)
+		return inv, duplicates
+	}
+	sort.Strings(problems)
+	shown := problems
+	if len(shown) > 10 {
+		shown = shown[:10]
+	}
+	inv.Detail = fmt.Sprintf("%d violations: %s", len(problems), strings.Join(shown, "; "))
+	return inv, duplicates
+}

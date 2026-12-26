@@ -95,3 +95,87 @@ func TestAccountsRejectsBadArgs(t *testing.T) {
 		t.Fatal("expected error for zero accounts")
 	}
 }
+
+func TestHottestIsTheFirstAccountsInRankOrder(t *testing.T) {
+	groups, err := Accounts(3, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hot, err := Hottest(3, 5, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var flat []string
+	for _, g := range groups {
+		flat = append(flat, g...)
+	}
+	for i, id := range hot {
+		if id != flat[i] {
+			t.Fatalf("hot[%d] = %s, want %s", i, id, flat[i])
+		}
+	}
+	if _, err := Hottest(3, 5, 16); err == nil {
+		t.Fatal("k beyond the account count accepted")
+	}
+}
+
+func TestHashedPlacementPermutesAndSpreadsAcrossShards(t *testing.T) {
+	const shards, per = 4, 250
+	groups, err := Accounts(shards, per)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r1, err := RankOrder(groups, PlacementHashed, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r1Again, err := RankOrder(groups, "", 1) // default is hashed
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2, err := RankOrder(groups, PlacementHashed, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r1) != shards*per {
+		t.Fatalf("len = %d, want %d", len(r1), shards*per)
+	}
+	seen := make(map[string]bool, len(r1))
+	sameSeed := true
+	diffSeed := false
+	for i, id := range r1 {
+		seen[id] = true
+		if r1Again[i] != id {
+			sameSeed = false
+		}
+		if r2[i] != id {
+			diffSeed = true
+		}
+	}
+	if !sameSeed {
+		t.Fatal("hashed placement not deterministic for same seed")
+	}
+	if !diffSeed {
+		t.Fatal("hashed placement did not change across seeds")
+	}
+	if len(seen) != shards*per {
+		t.Fatalf("unique accounts = %d, want %d", len(seen), shards*per)
+	}
+	// Across the top 200 ranks, every shard should appear roughly 25% of the time.
+	shardCounts := make([]int, shards)
+	hot, err := HottestWith(shards, per, 200, PlacementHashed, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range hot {
+		shardCounts[ShardOf(id, shards)]++
+	}
+	for s, c := range shardCounts {
+		if c < 25 || c > 75 {
+			t.Fatalf("shard %d has %d of top 200 hot accounts; counts=%v", s, c, shardCounts)
+		}
+	}
+	if _, err := RankOrder(groups, "bogus", 1); err == nil {
+		t.Fatal("accepted unknown placement")
+	}
+}

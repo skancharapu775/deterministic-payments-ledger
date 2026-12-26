@@ -31,6 +31,9 @@ service Ledger {
 // Sequencer orders transfers into epochs and returns each payment's result.
 service Sequencer {
   rpc Submit(TransferRequest) returns (TransferResult);
+  // Read returns an account's balance as of a logged READ operation. For an
+  // escrowed account it is the sum of every slice at that point in the log.
+  rpc Read(BalanceRequest) returns (BalanceResult);
 }
 
 // Coordinator runs same-shard transfers in one round and cross-shard
@@ -49,6 +52,9 @@ message TransferRequest {
 message TransferResult {
   bool ok = 1;
   string reason = 2;
+  // duplicate is true when the payer shard had already applied this
+  // idempotency key and returned the stored result without applying again.
+  bool duplicate = 3;
 }
 
 message BalanceRequest {
@@ -61,15 +67,45 @@ message BalanceResult {
 
 message Empty {}
 
-message State {
-  map<string, int64> balances = 1;
+// AppliedRecord is the stored outcome of an idempotency key and the epoch
+// it was applied in. The table is part of a shard's deterministic state.
+message AppliedRecord {
+  bool ok = 1;
+  string reason = 2;
+  int64 epoch = 3;
 }
 
+// State is a shard's deterministic state. slices holds this shard's slice of
+// each escrowed account it does not own; the owner's slice stays in balances.
+message State {
+  map<string, int64> balances = 1;
+  map<string, int64> slices = 2;
+  map<string, AppliedRecord> applied = 3;
+}
+
+// OpKind is the kind of logged operation. Every kind is ordered in an epoch.
+enum OpKind {
+  OP_TRANSFER = 0;
+  OP_PROMOTE = 1;
+  OP_REBALANCE = 2;
+  OP_READ = 3;
+}
+
+// Payment is one logged operation. TRANSFER uses idempotency_key, from, to and
+// amount_cents. PROMOTE uses account and slices. REBALANCE uses account, donor,
+// recipient and divisor: the donor moves floor(its slice / divisor) to the
+// recipient. READ uses account.
 message Payment {
   string idempotency_key = 1;
   string from = 2;
   string to = 3;
   int64 amount_cents = 4;
+  OpKind kind = 5;
+  string account = 6;
+  int32 slices = 7;
+  int32 donor = 8;
+  int32 recipient = 9;
+  int32 divisor = 10;
 }
 
 message Epoch {
@@ -81,11 +117,22 @@ message PaymentResult {
   int32 index = 1;
   bool ok = 2;
   string reason = 3;
+  bool duplicate = 4;
+  // balance_cents is this shard's slice for a READ.
+  int64 balance_cents = 5;
+}
+
+// RebalanceRequest asks the sequencer to log a REBALANCE that refills the
+// requesting shard's slice of account.
+message RebalanceRequest {
+  string account = 1;
+  int32 shard = 2;
 }
 
 message EpochResult {
   int64 epoch = 1;
   repeated PaymentResult results = 2;
+  repeated RebalanceRequest rebalance_requests = 3;
 }
 
 message Decision {
@@ -96,6 +143,9 @@ message Decision {
   string from = 5;
   string to = 6;
   int64 amount_cents = 7;
+  // duplicate tells the payee shard the payer shard already applied this
+  // idempotency key, so the credit must be skipped.
+  bool duplicate = 8;
 }
 
 message DecisionBatch {

@@ -40,10 +40,15 @@ func (r *Runtime) Close() {
 // StartSequencer seeds the shard and runs the epoch executor.
 // shardAddrs is indexed by shard id and is used only to send ExchangeChecks.
 func StartSequencer(shardID, numShards, accountsPerShard int, startingBalance int64, shardAddrs []string, injectDelay time.Duration) (*Runtime, error) {
+	return StartSequencerWith(shardID, numShards, accountsPerShard, startingBalance, shardAddrs, injectDelay, Options{})
+}
+
+// StartSequencerWith is StartSequencer with engine options.
+func StartSequencerWith(shardID, numShards, accountsPerShard int, startingBalance int64, shardAddrs []string, injectDelay time.Duration, opts Options) (*Runtime, error) {
 	if len(shardAddrs) != numShards {
 		return nil, fmt.Errorf("shard: need %d shard addresses, got %d", numShards, len(shardAddrs))
 	}
-	eng, err := NewEngine(shardID, numShards, accountsPerShard, startingBalance)
+	eng, err := NewEngineWith(shardID, numShards, accountsPerShard, startingBalance, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -66,14 +71,47 @@ func StartSequencer(shardID, numShards, accountsPerShard int, startingBalance in
 		rt.conns = append(rt.conns, conn)
 		clients[i] = pb.NewLedgerClient(conn)
 	}
-	type outboundBatch struct {
-		dest      int
-		decisions []Decision
+	outbound := make([]chan []Decision, numShards)
+	for i := 0; i < numShards; i++ {
+		if i == shardID {
+			continue
+		}
+		ch := make(chan []Decision, 4096)
+		outbound[i] = ch
+		client := clients[i]
+		go func(ch <-chan []Decision, client pb.LedgerClient) {
+			for {
+				select {
+				case <-rt.stop:
+					return
+				case decisions := <-ch:
+					if client == nil {
+						continue
+					}
+					msg := &pb.DecisionBatch{Decisions: make([]*pb.Decision, 0, len(decisions))}
+					for _, d := range decisions {
+						msg.Decisions = append(msg.Decisions, &pb.Decision{
+							Epoch:       d.Epoch,
+							Index:       d.Index,
+							Ok:          d.OK,
+							Duplicate:   d.Duplicate,
+							Reason:      d.Reason,
+							From:        d.From,
+							To:          d.To,
+							AmountCents: d.Amount,
+						})
+					}
+					_, _ = client.ExchangeChecks(context.Background(), msg)
+				}
+			}
+		}(ch, client)
 	}
-	outbound := make(chan outboundBatch, 4096)
 	eng.SendBatch = func(dest int, decisions []Decision) {
+		if dest < 0 || dest >= len(outbound) || outbound[dest] == nil {
+			return
+		}
 		cp := append([]Decision(nil), decisions...)
-		outbound <- outboundBatch{dest: dest, decisions: cp}
+		outbound[dest] <- cp
 	}
 	srv := &Server{
 		mode:    "sequencer",
@@ -84,33 +122,6 @@ func StartSequencer(shardID, numShards, accountsPerShard int, startingBalance in
 		stop:    rt.stop,
 	}
 	rt.Server = srv
-
-	go func() {
-		for {
-			select {
-			case <-rt.stop:
-				return
-			case batch := <-outbound:
-				client := clients[batch.dest]
-				if client == nil {
-					continue
-				}
-				msg := &pb.DecisionBatch{Decisions: make([]*pb.Decision, 0, len(batch.decisions))}
-				for _, d := range batch.decisions {
-					msg.Decisions = append(msg.Decisions, &pb.Decision{
-						Epoch:       d.Epoch,
-						Index:       d.Index,
-						Ok:          d.OK,
-						Reason:      d.Reason,
-						From:        d.From,
-						To:          d.To,
-						AmountCents: d.Amount,
-					})
-				}
-				_, _ = client.ExchangeChecks(context.Background(), msg)
-			}
-		}
-	}()
 
 	go srv.runEpochs(eng)
 	return rt, nil
@@ -126,11 +137,20 @@ func (s *Server) runEpochs(eng *Engine) {
 			for _, ready := range gate.push(ep) {
 				results := eng.ApplyEpoch(ready)
 				batch := &pb.EpochResult{Epoch: ready.Number}
+				for _, rq := range eng.RebalanceRequests() {
+					batch.RebalanceRequests = append(batch.RebalanceRequests, &pb.RebalanceRequest{
+						Account: rq.Account,
+						Shard:   int32(rq.Shard),
+					})
+				}
 				for _, r := range results {
 					batch.Results = append(batch.Results, &pb.PaymentResult{
-						Index:  r.Index,
-						Ok:     r.OK,
-						Reason: r.Reason,
+						Index:     r.Index,
+						Ok:        r.OK,
+						Reason:    r.Reason,
+						Duplicate: r.Duplicate,
+
+						BalanceCents: r.Balance,
 					})
 				}
 				select {
@@ -167,15 +187,7 @@ func (s *Server) EpochStream(stream pb.Ledger_EpochStreamServer) error {
 				errCh <- err
 				return
 			}
-			converted := Epoch{Number: ep.GetNumber()}
-			for _, p := range ep.GetPayments() {
-				converted.Payments = append(converted.Payments, Payment{
-					Key:    p.GetIdempotencyKey(),
-					From:   p.GetFrom(),
-					To:     p.GetTo(),
-					Amount: p.GetAmountCents(),
-				})
-			}
+			converted := EpochFromProto(ep)
 			select {
 			case s.epochs <- converted:
 			case <-s.stop:
@@ -217,14 +229,36 @@ func (s *Server) ExchangeChecks(ctx context.Context, batch *pb.DecisionBatch) (*
 			continue
 		}
 		s.engine.DeliverDecision(Decision{
-			Epoch:  d.GetEpoch(),
-			Index:  d.GetIndex(),
-			OK:     d.GetOk(),
-			Reason: d.GetReason(),
-			From:   d.GetFrom(),
-			To:     d.GetTo(),
-			Amount: d.GetAmountCents(),
+			Epoch:     d.GetEpoch(),
+			Index:     d.GetIndex(),
+			OK:        d.GetOk(),
+			Duplicate: d.GetDuplicate(),
+			Reason:    d.GetReason(),
+			From:      d.GetFrom(),
+			To:        d.GetTo(),
+			Amount:    d.GetAmountCents(),
 		})
 	}
 	return &pb.Empty{}, nil
+}
+
+// EpochFromProto converts a logged epoch into the engine's form. The shards
+// and any replay of the epoch log use this one conversion.
+func EpochFromProto(ep *pb.Epoch) Epoch {
+	converted := Epoch{Number: ep.GetNumber()}
+	for _, p := range ep.GetPayments() {
+		converted.Payments = append(converted.Payments, Payment{
+			Key:       p.GetIdempotencyKey(),
+			From:      p.GetFrom(),
+			To:        p.GetTo(),
+			Amount:    p.GetAmountCents(),
+			Kind:      p.GetKind(),
+			Account:   p.GetAccount(),
+			Slices:    int(p.GetSlices()),
+			Donor:     int(p.GetDonor()),
+			Recipient: int(p.GetRecipient()),
+			Divisor:   int(p.GetDivisor()),
+		})
+	}
+	return converted
 }

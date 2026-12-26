@@ -42,6 +42,7 @@ type LoadConfig struct {
 	Seed             uint64   `json:"seed"`
 	PayerMode        string   `json:"payer_mode"`
 	ZipfS            float64  `json:"zipf_s,omitempty"`
+	HotPlacement     string   `json:"hot_placement,omitempty"`
 	MinAmountCents   int64    `json:"min_amount_cents"`
 	MaxAmountCents   int64    `json:"max_amount_cents"`
 	ShardAddrs       []string `json:"shard_addrs"`
@@ -51,6 +52,21 @@ type LoadConfig struct {
 	InjectDelay      string   `json:"inject_delay,omitempty"`
 	RequestTimeout   string   `json:"request_timeout,omitempty"`
 	MaxDrain         string   `json:"max_drain,omitempty"`
+	// Retry and dedupe settings. DedupeEpochs and DropReplyPct configure the
+	// shards and sequencer; the load generator records them.
+	RetryWindow    string  `json:"retry_window,omitempty"`
+	AttemptTimeout string  `json:"attempt_timeout,omitempty"`
+	DedupeEpochs   int64   `json:"dedupe_epochs,omitempty"`
+	DropReplyPct   float64 `json:"drop_reply_pct,omitempty"`
+	// Escrow settings. They configure the sequencer and shards; the load
+	// generator records them. HotBalances is the sized starting balances of the
+	// hot accounts, identical in every escrow mode of a comparison.
+	Escrow               string  `json:"escrow,omitempty"`
+	HotAccounts          int     `json:"hot_accounts,omitempty"`
+	EscrowSlices         int     `json:"escrow_slices,omitempty"`
+	RebalanceThreshold   float64 `json:"rebalance_threshold,omitempty"`
+	RebalanceEveryEpochs int     `json:"rebalance_every_epochs,omitempty"`
+	HotBalances          string  `json:"hot_balances,omitempty"`
 }
 
 // Metrics are load-test outcomes.
@@ -59,8 +75,10 @@ type LoadConfig struct {
 // scheduling window until all in-flight requests finished or timed out.
 // P50/P99/P999 are latencies of every response (ok, rejected, rpc_error).
 // OK percentiles cover successful transfers only.
-// Status is "drained", or "saturated: did not drain" when in-flight requests
-// outlasted the max-drain bound; InFlight counts those requests.
+// Status is "drained", "saturated: did not drain" when in-flight requests
+// outlasted the max-drain bound, or "aborted: exceeded time cap" when the
+// bench driver stopped the run at duration + max-drain + 120s. InFlight
+// counts requests still outstanding at a drain or abort cutoff.
 type Metrics struct {
 	Status             string           `json:"status,omitempty"`
 	InFlight           int64            `json:"in_flight"`
@@ -76,6 +94,15 @@ type Metrics struct {
 	Completed          int64            `json:"completed"`
 	OK                 int64            `json:"ok"`
 	RejectionsByReason map[string]int64 `json:"rejections_by_reason"`
+	// Retries are extra attempts with the same key; DuplicatesDetected are
+	// responses the payer shard flagged as already applied; UnknownOutcomes
+	// are payments whose retry window ended with no response.
+	Retries            int64 `json:"retries,omitempty"`
+	DuplicatesDetected int64 `json:"duplicates_detected,omitempty"`
+	UnknownOutcomes    int64 `json:"unknown_outcomes,omitempty"`
+	// CPUSeconds is each process's total CPU time over the run, by name
+	// (shard0.., sequencer). It includes startup and the checker's dumps.
+	CPUSeconds map[string]float64 `json:"cpu_seconds,omitempty"`
 }
 
 // Result is stored as bench/results/<timestamp>.json.
@@ -163,6 +190,24 @@ func WriteJSON(dir, timestamp string, r Result) (string, error) {
 	return path, nil
 }
 
+// AttachCPU records per-process CPU seconds in an existing result file.
+func AttachCPU(resultPath string, cpu map[string]float64) error {
+	b, err := os.ReadFile(resultPath)
+	if err != nil {
+		return err
+	}
+	var r Result
+	if err := json.Unmarshal(b, &r); err != nil {
+		return err
+	}
+	r.Metrics.CPUSeconds = cpu
+	b, err = json.MarshalIndent(r, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(resultPath, append(b, '\n'), 0o644)
+}
+
 // AttachChecker merges a checker report into an existing result file and
 // appends one line to index.csv.
 func AttachChecker(resultPath string, rep check.Report) error {
@@ -191,6 +236,8 @@ var indexHeader = []string{
 	"throughput", "drain_seconds", "p50_micros", "p99_micros", "p999_micros", "checker",
 	"mode", "cross_shard_pct", "epoch_ms", "inject_delay",
 	"status", "in_flight",
+	"escrow", "hot_accounts", "retries", "duplicates", "unknown",
+	"false_rejection_rate", "rebalances_per_sec", "hot_placement",
 }
 
 func appendIndex(dir string, r Result) error {
@@ -292,5 +339,36 @@ func indexRow(r Result) []string {
 		r.Config.InjectDelay,
 		r.Metrics.Status,
 		fmt.Sprintf("%d", r.Metrics.InFlight),
+		escrowMode(r),
+		fmt.Sprintf("%d", r.Config.HotAccounts),
+		fmt.Sprintf("%d", r.Metrics.Retries),
+		fmt.Sprintf("%d", r.Metrics.DuplicatesDetected),
+		fmt.Sprintf("%d", r.Metrics.UnknownOutcomes),
+		falseRejectionRate(r),
+		rebalancesPerSec(r),
+		r.Config.HotPlacement,
 	}
+}
+
+func escrowMode(r Result) string {
+	if r.Config.Escrow == "" {
+		return "off"
+	}
+	return r.Config.Escrow
+}
+
+// falseRejectionRate and rebalancesPerSec come from the checker's replay of
+// the epoch log; they are empty for runs the checker could not replay.
+func falseRejectionRate(r Result) string {
+	if r.Checker == nil || r.Checker.Escrow == nil {
+		return ""
+	}
+	return fmt.Sprintf("%.6f", r.Checker.Escrow.FalseRejectionRate)
+}
+
+func rebalancesPerSec(r Result) string {
+	if r.Checker == nil || r.Checker.Escrow == nil || r.Config.DurationSec <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("%.2f", float64(r.Checker.Escrow.Rebalances)/r.Config.DurationSec)
 }

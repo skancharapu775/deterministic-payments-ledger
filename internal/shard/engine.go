@@ -4,17 +4,28 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/escrow"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/exec"
+	pb "github.com/skancharapu775/deterministic-payments-ledger/internal/proto"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/shardmap"
 )
 
-// Payment is one transfer inside an epoch. Order inside the epoch is the
-// order the sequencer received the payments.
+// Payment is one operation inside an epoch. Order inside the epoch is the
+// order the sequencer received it. Kind is OP_TRANSFER (the zero value) for a
+// payment; the other kinds are the sequencer's own escrow operations and use
+// Account and the fields after it.
 type Payment struct {
 	Key    string
 	From   string
 	To     string
 	Amount int64
+
+	Kind      pb.OpKind
+	Account   string
+	Slices    int
+	Donor     int
+	Recipient int
+	Divisor   int
 }
 
 // Epoch is a numbered batch. Numbers increase by one with no gaps.
@@ -24,21 +35,30 @@ type Epoch struct {
 }
 
 // PayResult is the outcome of one payment, reported by the payer's shard.
+// Duplicate is true when the payer shard had already applied the payment's
+// idempotency key and returned the stored result.
 type PayResult struct {
-	Index  int32
-	OK     bool
-	Reason string
+	// Balance is the amount a READ reports: this shard's slice of the
+	// account, or the whole balance of a plain account.
+	Balance   int64
+	Index     int32
+	OK        bool
+	Reason    string
+	Duplicate bool
 }
 
 // Decision is the payer shard's verdict for one cross-shard payment.
+// Duplicate tells the payee shard to skip the credit: the payer shard already
+// applied this idempotency key.
 type Decision struct {
-	Epoch  int64
-	Index  int32
-	OK     bool
-	Reason string
-	From   string
-	To     string
-	Amount int64
+	Epoch     int64
+	Index     int32
+	OK        bool
+	Duplicate bool
+	Reason    string
+	From      string
+	To        string
+	Amount    int64
 }
 
 type decisionKey struct {
@@ -122,30 +142,88 @@ type Engine struct {
 	ShardID   int
 	NumShards int
 	State     *exec.State
-	decisions *decisionBox
-	pending   map[int][]Decision
+	// Table says which accounts are escrowed. It is built only from PROMOTE
+	// operations in the log, so every shard and the sequencer agree on it.
+	Table *escrow.Table
+	// RebalanceThreshold, when above zero, makes this shard ask for a
+	// rebalance of any slice that falls below this fraction of its initial
+	// size. Zero disables requests. The shard only asks; the sequencer decides
+	// and logs the REBALANCE, so the log stays the one source of truth.
+	RebalanceThreshold float64
+	// RebalanceCooldown is the least number of epochs between two requests for
+	// the same account.
+	RebalanceCooldown int64
+	sliceInit         map[string]int64 // account -> slice size at promotion
+	rebalPending      map[string]bool  // account -> a request is outstanding
+	drawn             map[string]bool  // account -> a debit touched this slice since the last request
+	lastAsk           map[string]int64 // account -> epoch of the last request
+	lastEpoch         int64
+	// DedupeEpochs is how many epochs an idempotency key is remembered.
+	// Expiry is by epoch number, so every replica of the log agrees on it.
+	DedupeEpochs int64
+	decisions    *decisionBox
+	pending      map[int][]Decision
 	// SendBatch delivers every buffered decision for one destination shard.
 	// It must not perform the RPC itself; the executor does no network I/O.
 	SendBatch func(toShard int, decisions []Decision)
 }
 
+// Options tunes an Engine beyond the seed arguments.
+type Options struct {
+	// Overrides replaces the starting balance of the named accounts.
+	Overrides map[string]int64
+	// DedupeEpochs is the idempotency-key window; zero uses the default.
+	DedupeEpochs int64
+	// RebalanceThreshold enables on-demand rebalance requests; see Engine.
+	RebalanceThreshold float64
+	// RebalanceCooldownEpochs is the least number of epochs between requests
+	// for one account; zero uses DefaultRebalanceCooldown.
+	RebalanceCooldownEpochs int64
+}
+
+// DefaultRebalanceCooldown is 50ms at 5ms epochs.
+const DefaultRebalanceCooldown int64 = 10
+
 // NewEngine seeds one shard's balances.
 func NewEngine(shardID, numShards, accountsPerShard int, startingBalance int64) (*Engine, error) {
-	st, err := exec.Seed(shardID, numShards, accountsPerShard, startingBalance)
+	return NewEngineWith(shardID, numShards, accountsPerShard, startingBalance, Options{})
+}
+
+// NewEngineWith is NewEngine with options.
+func NewEngineWith(shardID, numShards, accountsPerShard int, startingBalance int64, opts Options) (*Engine, error) {
+	st, err := exec.SeedWith(shardID, numShards, accountsPerShard, startingBalance, opts.Overrides)
 	if err != nil {
 		return nil, err
 	}
+	st.Applied = exec.NewAppliedTable()
+	window := opts.DedupeEpochs
+	if window <= 0 {
+		window = exec.DefaultDedupeEpochs
+	}
+	cooldown := opts.RebalanceCooldownEpochs
+	if cooldown <= 0 {
+		cooldown = DefaultRebalanceCooldown
+	}
 	return &Engine{
-		ShardID:   shardID,
-		NumShards: numShards,
-		State:     st,
-		decisions: newDecisionBox(),
-		pending:   make(map[int][]Decision),
+		ShardID:      shardID,
+		NumShards:    numShards,
+		State:        st,
+		Table:        escrow.NewTable(numShards),
+		DedupeEpochs: window,
+
+		RebalanceThreshold: opts.RebalanceThreshold,
+		RebalanceCooldown:  cooldown,
+		sliceInit:          make(map[string]int64),
+		rebalPending:       make(map[string]bool),
+		drawn:              make(map[string]bool),
+		lastAsk:            make(map[string]int64),
+		decisions:          newDecisionBox(),
+		pending:            make(map[int][]Decision),
 	}, nil
 }
 
-func (e *Engine) bufferDecision(d Decision) {
-	to := shardmap.ShardOf(d.To, e.NumShards)
+// bufferDecision queues a decision for one destination shard.
+func (e *Engine) bufferDecision(to int, d Decision) {
 	e.pending[to] = append(e.pending[to], d)
 }
 
@@ -173,55 +251,204 @@ func (e *Engine) DeliverDecision(d Decision) {
 	e.decisions.deliver(d)
 }
 
-// ApplyEpoch executes every payment in order. It returns results only for
-// payments this shard reports: same-shard payments, and cross-shard payments
-// whose payer this shard owns.
+// ApplyEpoch executes every operation in order. It returns results only for
+// operations this shard reports: transfers whose debit this shard executes.
 //
-// A payee-only payment waits until its decision arrives. That wait is on an
-// in-memory channel. Before any wait, and again at the end of the epoch, the
-// executor flushes every buffered outgoing decision so two shards cannot
+// Where a transfer executes comes from the escrow table (Table.Route): the
+// debit shard decides the outcome and the credit shard applies the credit.
+// With no escrowed accounts these are simply the payer's and payee's home
+// shards. A credit-only shard waits until the decision arrives. That wait is
+// on an in-memory channel. Before any wait, and again at the end of the epoch,
+// the executor flushes every buffered outgoing decision so two shards cannot
 // deadlock holding each other's verdicts.
+//
+// The debit shard is the authority for idempotency. Before debiting it looks
+// the payment's key up in the applied table. A known key returns the stored
+// result, applies nothing, and sends the credit shard a duplicate decision so
+// the credit is skipped.
 func (e *Engine) ApplyEpoch(ep Epoch) []PayResult {
+	e.State.Applied.Expire(ep.Number, e.DedupeEpochs)
+	e.lastEpoch = ep.Number
 	var out []PayResult
 	for i, p := range ep.Payments {
-		fromShard := shardmap.ShardOf(p.From, e.NumShards)
-		toShard := shardmap.ShardOf(p.To, e.NumShards)
 		idx := int32(i)
-		switch {
-		case fromShard == e.ShardID && toShard == e.ShardID:
-			res := exec.Apply(e.State, exec.Command{
-				Kind:           exec.KindTransfer,
-				IdempotencyKey: p.Key,
-				From:           p.From,
-				To:             p.To,
-				AmountCents:    p.Amount,
-			})
-			out = append(out, PayResult{Index: idx, OK: res.OK, Reason: res.Reason})
-		case fromShard == e.ShardID:
-			res := exec.Debit(e.State, p.From, p.Amount)
-			e.bufferDecision(Decision{
-				Epoch:  ep.Number,
-				Index:  idx,
-				OK:     res.OK,
-				Reason: res.Reason,
-				From:   p.From,
-				To:     p.To,
-				Amount: p.Amount,
-			})
-			out = append(out, PayResult{Index: idx, OK: res.OK, Reason: res.Reason})
-		case toShard == e.ShardID:
-			e.flushDecisions()
-			d := e.decisions.wait(ep.Number, idx)
-			if d.OK {
-				// Credit the epoch amount. The decision only says whether
-				// the payer debit succeeded.
-				_ = exec.Credit(e.State, p.To, p.Amount)
+		switch p.Kind {
+		case pb.OpKind_OP_PROMOTE:
+			e.applyPromote(ep.Number, idx, p)
+		case pb.OpKind_OP_REBALANCE:
+			e.applyRebalance(ep.Number, idx, p)
+		case pb.OpKind_OP_READ:
+			if r, ok := e.applyRead(idx, p); ok {
+				out = append(out, r)
 			}
 		default:
-			// Neither account lives here.
+			if r, ok := e.applyTransfer(ep.Number, idx, p); ok {
+				out = append(out, r)
+			}
 		}
 	}
 	e.flushDecisions()
+	return out
+}
+
+func (e *Engine) applyTransfer(epoch int64, idx int32, p Payment) (PayResult, bool) {
+	r := e.Table.Route(p.From, p.To)
+	switch {
+	case r.Debit == e.ShardID && r.Credit == e.ShardID:
+		if prev, ok := e.State.Applied.Lookup(p.Key); ok {
+			return PayResult{Index: idx, OK: prev.OK, Reason: prev.Reason, Duplicate: true}, true
+		}
+		res := escrow.ApplyLocal(e.State, e.Table, p.From, p.To, p.Amount)
+		e.noteDraw(p.From)
+		e.State.Applied.Record(p.Key, res.OK, res.Reason, epoch)
+		return PayResult{Index: idx, OK: res.OK, Reason: res.Reason}, true
+	case r.Debit == e.ShardID:
+		d := Decision{Epoch: epoch, Index: idx, From: p.From, To: p.To, Amount: p.Amount}
+		if prev, ok := e.State.Applied.Lookup(p.Key); ok {
+			d.Duplicate = true
+			d.Reason = prev.Reason
+			e.bufferDecision(r.Credit, d)
+			return PayResult{Index: idx, OK: prev.OK, Reason: prev.Reason, Duplicate: true}, true
+		}
+		res := escrow.Debit(e.State, e.Table, p.From, p.Amount)
+		e.noteDraw(p.From)
+		e.State.Applied.Record(p.Key, res.OK, res.Reason, epoch)
+		d.OK, d.Reason = res.OK, res.Reason
+		e.bufferDecision(r.Credit, d)
+		return PayResult{Index: idx, OK: res.OK, Reason: res.Reason}, true
+	case r.Credit == e.ShardID:
+		e.flushDecisions()
+		d := e.decisions.wait(epoch, idx)
+		if d.OK && !d.Duplicate {
+			// Credit the epoch amount. The decision only says whether
+			// the debit succeeded.
+			_ = escrow.Credit(e.State, e.Table, p.To, p.Amount)
+		}
+	}
+	return PayResult{}, false
+}
+
+// noteDraw records that a payment tried to debit this shard's slice of an
+// account, whether or not it succeeded. A slice that is low but that nothing is
+// drawing on needs no top-up.
+func (e *Engine) noteDraw(account string) {
+	if _, ok := e.Table.Escrowed(account); ok {
+		e.drawn[account] = true
+	}
+}
+
+// applyPromote splits a hot account into slices. The home shard keeps its
+// part and sends every other slice shard the amount of its slice. Every shard
+// records the account in its table, whether or not it holds a slice, because
+// Route needs the table everywhere.
+func (e *Engine) applyPromote(epoch int64, idx int32, p Payment) {
+	info, fresh := e.Table.Promote(p.Account, p.Slices)
+	if !fresh {
+		return
+	}
+	switch {
+	case e.ShardID == info.Home:
+		each, _ := exec.PromoteOwner(e.State, p.Account, len(info.Shards))
+		e.sliceInit[p.Account] = each
+		for _, s := range info.Shards[1:] {
+			e.bufferDecision(s, Decision{Epoch: epoch, Index: idx, OK: true, From: p.Account, To: p.Account, Amount: each})
+		}
+	case info.HasSlice(e.ShardID):
+		e.flushDecisions()
+		d := e.decisions.wait(epoch, idx)
+		exec.InstallSlice(e.State, p.Account, d.Amount)
+		e.sliceInit[p.Account] = d.Amount
+	}
+}
+
+// applyRebalance moves floor(slice/divisor) of an account's slice from the
+// donor shard to the recipient shard. The donor and recipient are named in the
+// operation, so no shard consults its own state to choose them. Every shard
+// evaluates the guard the same way; an operation naming a shard without a
+// slice moves nothing anywhere.
+func (e *Engine) applyRebalance(epoch int64, idx int32, p Payment) {
+	donor, recipient := p.Donor, p.Recipient
+	info, escrowed := e.Table.Escrowed(p.Account)
+	valid := escrowed && donor != recipient && info.HasSlice(donor) && info.HasSlice(recipient)
+	if e.ShardID == recipient {
+		// Whatever happens to the operation, this shard's request is answered.
+		defer delete(e.rebalPending, p.Account)
+	}
+	if !valid {
+		return
+	}
+	switch e.ShardID {
+	case donor:
+		amt := exec.RebalanceTake(e.State, p.Account, p.Divisor)
+		e.bufferDecision(recipient, Decision{Epoch: epoch, Index: idx, OK: true, From: p.Account, To: p.Account, Amount: amt})
+	case recipient:
+		e.flushDecisions()
+		d := e.decisions.wait(epoch, idx)
+		_ = exec.RebalanceGive(e.State, p.Account, d.Amount)
+	}
+}
+
+// applyRead reports this shard's part of an account's balance at this point in
+// the log. An escrowed account is reported by every shard holding a slice and
+// the sequencer adds the parts; a plain account is reported by its home shard.
+// Nothing changes.
+func (e *Engine) applyRead(idx int32, p Payment) (PayResult, bool) {
+	if info, ok := e.Table.Escrowed(p.Account); ok {
+		if !info.HasSlice(e.ShardID) {
+			return PayResult{}, false
+		}
+		bal, _ := exec.SliceBalance(e.State, p.Account)
+		return PayResult{Index: idx, OK: true, Balance: bal}, true
+	}
+	bal, ok := e.State.Balances[p.Account]
+	if ok {
+		return PayResult{Index: idx, OK: true, Balance: bal}, true
+	}
+	if shardmap.ShardOf(p.Account, e.NumShards) == e.ShardID {
+		return PayResult{Index: idx, OK: false, Reason: exec.ReasonUnknownAccount}, true
+	}
+	return PayResult{}, false
+}
+
+// RebalanceRequest asks the sequencer to top up this shard's slice.
+type RebalanceRequest struct {
+	Account string
+	Shard   int
+}
+
+// RebalanceRequests lists the slices on this shard that have fallen below the
+// threshold, have been drawn on since the last request, have no request
+// outstanding, and were last asked for at least RebalanceCooldown epochs ago.
+// The executor calls it after each epoch. A request stays outstanding until a
+// REBALANCE naming this shard as recipient is applied, so a shard asks at most
+// once at a time per account.
+//
+// The draw condition is what lets a quiet cluster settle: without it a slice
+// that is low merely because the account is nearly empty would ask again after
+// every answer, and the sequencer would keep cutting epochs that only shuffle
+// money between slices.
+func (e *Engine) RebalanceRequests() []RebalanceRequest {
+	if e.RebalanceThreshold <= 0 {
+		return nil
+	}
+	var out []RebalanceRequest
+	for _, acct := range e.Table.Accounts() {
+		init := e.sliceInit[acct]
+		if init <= 0 || e.rebalPending[acct] || !e.drawn[acct] {
+			continue
+		}
+		if last, asked := e.lastAsk[acct]; asked && e.lastEpoch-last < e.RebalanceCooldown {
+			continue
+		}
+		bal, ok := exec.SliceBalance(e.State, acct)
+		if !ok || float64(bal) >= e.RebalanceThreshold*float64(init) {
+			continue
+		}
+		e.rebalPending[acct] = true
+		e.drawn[acct] = false
+		e.lastAsk[acct] = e.lastEpoch
+		out = append(out, RebalanceRequest{Account: acct, Shard: e.ShardID})
+	}
 	return out
 }
 

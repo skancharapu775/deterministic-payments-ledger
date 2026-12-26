@@ -143,3 +143,53 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Invariant protected: I2
 - What I learned:
 - Status: resolved
+
+## BUG-014: sequencer shutdown logs an epoch the shards never receive
+- Date / milestone: 2026-12-25 / escrow-idempotency
+- Symptom: A 5s smoke run of escrow "on" with `--drop-reply-pct 5` failed I3 although I1, I2 and I5 passed: hot-account slices on the live shards were about twice, or half, what a replay of the log gave (for example home slice 334 live against 167 replayed, shard 1 slice 283 live against 450 replayed, the pair summing to the same 617). The same configuration without dropped replies passed, and so did escrow "static" with dropped replies. The failure repeated on every retry of the checker, so it was not shards still catching up.
+- How it was found: The first end-to-end run of `bench/run.sh` with escrow on, before any E2 numbers were taken. `TestCloseNeverLeavesALoggedEpochUnsent` reproduces it on its first iteration.
+- Root cause: `Sequencer.Close` closed the shard connections and the epoch log without waiting for the epoch loop. Rebalancing keeps the sequencer closing epochs even when no client is sending, so at shutdown the loop could be between `log.Append` and `stream.Send`. That epoch was in the log, so the checker's replay applied it, but the shards never received it, so the live state lacked one rebalance. Money was still conserved because every shard missed the same epoch.
+- Fix: `01dc5b0d13bcc647ad9d9ec0a371d9c6e06f5055`. `Close` now stops the loop and waits for it to leave, so the epoch in progress finishes being logged and sent. It then waits, up to 10s, until every shard has acknowledged every epoch that was logged, and only then closes the streams and the log.
+- Invariant protected: I3
+- What I learned:
+- Status: resolved
+
+## BUG-015: idle rebalancing never settles
+- Date / milestone: 2026-12-25 / escrow-idempotency
+- Symptom: With escrow "on", a smoke run logged 20460 REBALANCE operations for 15008 transfers in 5s, about 4000 a second, and an idle cluster kept closing an epoch every 5ms for as long as it ran (`TestIdleClusterStopsRebalancing`: 120 epochs in 500ms with no client). The epoch log grew without bound.
+- How it was found: The same first end-to-end `bench/run.sh` escrow-on run that found BUG-014; the rebalance count in the checker's escrow block was out of proportion to the load.
+- Root cause: A shard asked for a top-up whenever its slice was below the threshold and no request was outstanding. A slice can be low simply because the whole account is nearly empty. Each answered request moved half a donor's slice to the recipient, which left the donor below the threshold, so the donor asked next. Requests ping-ponged between slices forever, each one costing an epoch, a decision between two shards and a log record, and none of it served any payment.
+- Fix: a shard now asks only if its slice was drawn on (a debit was attempted, successful or rejected) since its last request, and at least `RebalanceCooldown` epochs (default 10) after its last request for that account. A slice nothing is drawing on stays quiet, and a slice that is drawn on and starved still asks. Fixed in `ef75caa8cff0cba1d57aed6454850264b0161936`.
+- Invariant protected: none (liveness and log growth)
+- What I learned:
+- Status: resolved
+
+## BUG-016: single outbound worker serializes cross-shard decision RPCs across peers
+- Date / milestone: 2026-12-25 / escrow-idempotency
+- Symptom: With retries off and `--inject-delay 500us` at 50% cross-shard, uniform payers saturate just above 6,000/s (`8k/s` drains in 3.94s with p50 1.88s; `bench/results/20261225T152054Z.json`), `static-periodic` at 6k uniform builds a standing backlog of p50 647ms (`bench/results/20261225T050204Z.json`), and `Zipf 1.1` with escrow `off` and `static-periodic` at 20k/s builds a standing backlog of p50 500–575ms across seeds (`bench/results/20261225T045120Z.json`, `20261225T045228Z.json`).
+- How it was found: Uniform capacity-knee sweep and outbound-queue instrumentation of `StartSequencerWith` (`internal/shard/sequencer_server.go`) while investigating the uniform 20k collapse; `TestOutboundPeersDoNotHeadOfLineBlockEachOther` reproduces peer head-of-line blocking directly.
+- Root cause: `StartSequencerWith` created one shared `outbound` channel and one worker goroutine for all `numShards - 1` peers, calling `client.ExchangeChecks` synchronously. Whenever `Engine.flushDecisions` flushed batches to multiple peers (all 3 peers on a uniform epoch, Shard 0's 3 spread RPCs per hot account in `evenOutOps`, or Shard 0's ~7 flushes/epoch under Zipf), independent peer links queued behind each other's 500us injected network delays (`420us` mean queue wait per RPC at uniform 8k; `1,046us` on Shard 0 at Zipf 1.2 20k).
+- Fix: `9c493d5dcac65eb091823156f4751c0e510a21ea`. `internal/shard/sequencer_server.go` (`StartSequencerWith`) gives each peer shard its own buffered `outbound` channel and sender goroutine, preserving per-destination FIFO order while letting `ExchangeChecks` RPCs to distinct peers run concurrently. Uniform 8k d500 drops from p50 1.88s (3.94s drain) to p50 11.5ms (0.01s drain), raising the uniform ceiling by ~50% to ~9.1k/s, and eliminates both the 6k `static-periodic` backlog (647ms to ~10ms) and the 20k `Zipf 1.1` `off`/`static-periodic` standing backlogs (~500–575ms to ~9ms). Above ~9.1k/s, uniform remains bounded by genuine multi-directional `decisionBox.wait` chains across in-order epoch execution.
+- Invariant protected: none (throughput and latency)
+- What I learned:
+- Status: resolved
+
+## BUG-017: sequencer logs and executes already-canceled inbox attempts under retry overload
+- Date / milestone: 2026-12-25 / escrow-idempotency
+- Symptom: In the initial E2 uniform 20k/s runs (`bench/results/20261225T044631Z.json` .. `20261225T045009Z.json`), goodput collapsed to 540–561 ok/s with p50 12.8–14.8s, 0.97M–1.15M retries, 189,196 logged duplicate executions (`off`), and ~583k `outcome_unknown` client results, even though with retries disabled (`RETRY_WINDOW=0s`) the exact same binary processed ~5,640–5,755 ok/wall-s (`bench/results/20261225T152825Z.json`).
+- How it was found: Comparing `escrow-idempotency off uniform` (`RETRY_WINDOW=10s`, `ATTEMPT_TIMEOUT=2s`) against the retries-off uniform sweep (`RETRY_WINDOW=0s`) and inspecting `Sequencer.await` / `Sequencer.loop` (`internal/sequencer/sequencer.go`) and `bench/e2.sh`.
+- Root cause: Two things combined. First, `bench/e2.sh` inherited `RETRY_WINDOW=10s` (`ATTEMPT_TIMEOUT=2s`) from `bench/run.sh`, so once offered load (20k/s) exceeded uniform shard capacity, queueing delay crossed 2.0s after ~1.2s (`16,821` ok) and every subsequent attempt timed out and retried until hitting the 10s retry window (`583,414` `outcome_unknown`). Second, `Sequencer.await` queued `pending{op, reply}` into the 262,144-slot `s.inbox` without `ctx`; after `actx` timed out at 2s, `Sequencer.loop` still sequenced, synced to `epochs.log`, and executed those abandoned attempts across all 4 shards alongside their retries (the sequencer-mode counterpart of `BUG-012`).
+- Fix: `df944d91519e4b2a4bbcb831fc302c361faca529`. `internal/sequencer/sequencer.go` (`pending`, `await`, `loop`) and `bench/e2.sh`. Client `pending` entries now carry `ctx`, and `loop` drops unsequenced client entries whose `ctx.Err() != nil` before `closeEpoch` assigns an epoch or writes to the log; once sequenced, an operation still executes identically on every shard (`TestCanceledBeforeEpochCloseIsNotLoggedOrApplied`). `bench/e2.sh` also defaults `RETRY_WINDOW=0s` so skew/escrow sweeps measure capacity without retry amplification unless retries are explicitly enabled.
+- Invariant protected: none (overload goodput and benchmark validity; preserves I3 and I5 once sequenced)
+- What I learned:
+- Status: resolved
+
+## BUG-018: hashed 45k and 50k runs lasted about 35 minutes despite --max-drain 60s
+- Date / milestone: 2026-12-25 / escrow-idempotency
+- Symptom: `escrow-ceiling-hashed seq off zipf1.2 d500 45k s1` (`bench/results/20261225T175825Z.json`) started at 17:58:25Z and wrote its result at 18:33:45Z, about 35 minutes later, while loadgen still recorded `drain_seconds` 60.00. The following 50k off run (`bench/results/20261225T183345Z.epochs.log`) was still inside loadgen after 16 minutes and was aborted with no result JSON. `--max-drain 60s` should have ended each loadgen within about 90s.
+- How it was found: The hashed Zipf 1.2 ceiling sweep stopped making progress. Epoch-log mtimes, `pmset -g log`, and an awake rerun of the same 45k point (`bench/results/20261225T192441Z.json`, wall 185s) separated host sleep from shard catch-up.
+- Root cause: The Mac entered clamshell sleep at 12:59:26 local, 61s after the 45k run started, and stayed asleep until 13:33:29. Loadgen, the sequencer, and the shards were frozen, so the drain timer did not advance in real time. The 50k run started at 13:33:45 and the machine slept again at 13:34:42. An awake rerun of 45k drained at the 60s bound and finished in 185s, including checker replay of the logged backlog. Shard catch-up after drain adds tens of seconds, not tens of minutes. The harness still had no wall-clock cap, so a frozen or wedged run could occupy the machine until something killed it.
+- Fix: `ba9fccf7c0b7dcf107d8d930c6fe5a535e104a06`. `bench/run.sh` stops loadgen and the checker at `duration + max-drain + 120s` and records the run as `aborted: exceeded time cap` with whatever result JSON exists.
+- Invariant protected: none (benchmark validity)
+- What I learned:
+- Status: resolved

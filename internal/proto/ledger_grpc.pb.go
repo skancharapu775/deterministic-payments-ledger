@@ -405,6 +405,7 @@ var Ledger_ServiceDesc = grpc.ServiceDesc{
 
 const (
 	Sequencer_Submit_FullMethodName = "/ledger.v1.Sequencer/Submit"
+	Sequencer_Read_FullMethodName   = "/ledger.v1.Sequencer/Read"
 )
 
 // SequencerClient is the client API for Sequencer service.
@@ -414,6 +415,9 @@ const (
 // Sequencer orders transfers into epochs and returns each payment's result.
 type SequencerClient interface {
 	Submit(ctx context.Context, in *TransferRequest, opts ...grpc.CallOption) (*TransferResult, error)
+	// Read returns an account's balance as of a logged READ operation. For an
+	// escrowed account it is the sum of every slice at that point in the log.
+	Read(ctx context.Context, in *BalanceRequest, opts ...grpc.CallOption) (*BalanceResult, error)
 }
 
 type sequencerClient struct {
@@ -434,6 +438,16 @@ func (c *sequencerClient) Submit(ctx context.Context, in *TransferRequest, opts 
 	return out, nil
 }
 
+func (c *sequencerClient) Read(ctx context.Context, in *BalanceRequest, opts ...grpc.CallOption) (*BalanceResult, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BalanceResult)
+	err := c.cc.Invoke(ctx, Sequencer_Read_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // SequencerServer is the server API for Sequencer service.
 // All implementations must embed UnimplementedSequencerServer
 // for forward compatibility.
@@ -441,6 +455,9 @@ func (c *sequencerClient) Submit(ctx context.Context, in *TransferRequest, opts 
 // Sequencer orders transfers into epochs and returns each payment's result.
 type SequencerServer interface {
 	Submit(context.Context, *TransferRequest) (*TransferResult, error)
+	// Read returns an account's balance as of a logged READ operation. For an
+	// escrowed account it is the sum of every slice at that point in the log.
+	Read(context.Context, *BalanceRequest) (*BalanceResult, error)
 	mustEmbedUnimplementedSequencerServer()
 }
 
@@ -453,6 +470,9 @@ type UnimplementedSequencerServer struct{}
 
 func (UnimplementedSequencerServer) Submit(context.Context, *TransferRequest) (*TransferResult, error) {
 	return nil, status.Error(codes.Unimplemented, "method Submit not implemented")
+}
+func (UnimplementedSequencerServer) Read(context.Context, *BalanceRequest) (*BalanceResult, error) {
+	return nil, status.Error(codes.Unimplemented, "method Read not implemented")
 }
 func (UnimplementedSequencerServer) mustEmbedUnimplementedSequencerServer() {}
 func (UnimplementedSequencerServer) testEmbeddedByValue()                   {}
@@ -493,6 +513,24 @@ func _Sequencer_Submit_Handler(srv interface{}, ctx context.Context, dec func(in
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Sequencer_Read_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BalanceRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SequencerServer).Read(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Sequencer_Read_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SequencerServer).Read(ctx, req.(*BalanceRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // Sequencer_ServiceDesc is the grpc.ServiceDesc for Sequencer service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -503,6 +541,10 @@ var Sequencer_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Submit",
 			Handler:    _Sequencer_Submit_Handler,
+		},
+		{
+			MethodName: "Read",
+			Handler:    _Sequencer_Read_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

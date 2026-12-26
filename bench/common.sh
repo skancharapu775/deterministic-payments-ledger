@@ -15,6 +15,7 @@ bench_kill_stale() {
   local seq_port="${SEQUENCER_PORT:-50061}"
   local coord_port="${COORD_BASE_PORT:-50071}"
   local coords="${COORDINATORS:-2}"
+  local max_coords=$(( coords > 16 ? coords : 16 ))
   if [[ -n "${ROOT:-}" ]]; then
     pkill -f "${ROOT}/bin/shard" 2>/dev/null || true
     pkill -f "${ROOT}/bin/loadgen" 2>/dev/null || true
@@ -28,7 +29,7 @@ bench_kill_stale() {
   done
   if command -v lsof >/dev/null 2>&1; then
     lsof -ti :"$seq_port" 2>/dev/null | xargs kill -9 2>/dev/null || true
-    for ((port = coord_port; port < coord_port + coords; port++)); do
+    for ((port = coord_port; port < coord_port + max_coords; port++)); do
       lsof -ti :"$port" 2>/dev/null | xargs kill -9 2>/dev/null || true
     done
   fi
@@ -130,7 +131,21 @@ bench_start_shards() {
     fi
     local -a mode_args=(-mode "$mode" -inject-delay "$delay")
     if [[ "$mode" == "sequencer" ]]; then
-      mode_args+=(-shard-addrs "$BENCH_ADDRS_CSV")
+      mode_args+=(-shard-addrs "$BENCH_ADDRS_CSV" -dedupe-epochs "${DEDUPE_EPOCHS:-4000}")
+    fi
+    if [[ "$mode" == "sequencer" || "$mode" == "2pc" ]]; then
+      # Hot balances are the same in every escrow mode, "off" included, and
+      # in 2PC, so modes are compared on the same money.
+      if [[ -n "${HOT_BALANCES:-}" ]]; then
+        mode_args+=(-hot-balances "$HOT_BALANCES" -hot-placement "${HOT_PLACEMENT:-hashed}" -seed "${SEED:-1}")
+      fi
+    fi
+    if [[ "$mode" == "sequencer" ]]; then
+      # Only escrow "on" asks for rebalances; the shards ask, the sequencer
+      # decides and logs.
+      if [[ "${ESCROW:-off}" == "on" ]]; then
+        mode_args+=(-rebalance-threshold "${REBALANCE_THRESHOLD:-0.25}")
+      fi
     fi
     if [[ ${#extra[@]} -gt 0 ]]; then
       "$ROOT/bin/shard" \
@@ -176,6 +191,14 @@ bench_start_sequencer() {
     -epoch-max "${EPOCH_MAX:-4096}" \
     -log "$log_path" \
     -inject-delay "${INJECT_DELAY:-0}" \
+    -escrow "${ESCROW:-off}" \
+    -hot-accounts "${HOT_ACCOUNTS:-0}" \
+    -accounts-per-shard "${ACCOUNTS_PER_SHARD:-1000}" \
+    -hot-placement "${HOT_PLACEMENT:-hashed}" \
+    -seed "${SEED:-1}" \
+    -escrow-slices "${ESCROW_SLICES:-0}" \
+    -rebalance-every-epochs "${REBALANCE_EVERY_EPOCHS:-40}" \
+    -drop-reply-pct "${DROP_REPLY_PCT:-0}" \
     >"${log_dir}/sequencer.log" 2>&1 &
   BENCH_EXTRA_PIDS+=("$!")
   if ! bench_wait_tcp "$addr"; then
@@ -184,6 +207,31 @@ bench_start_sequencer() {
     exit 1
   fi
   BENCH_SEQUENCER_ADDR="$addr"
+}
+
+# Prints a process's total CPU time in seconds. ps reports [[d-]hh:]mm:ss(.ss).
+bench_cpu_seconds() {
+  ps -o cputime= -p "$1" 2>/dev/null | awk 'NF { n = split($1, a, ":"); s = 0; for (i = 1; i <= n; i++) s = s * 60 + a[i]; printf "%.2f", s }'
+}
+
+# Prints "shard0=12.3,shard1=...,sequencer=..." (or coordinator0=...) for the running processes.
+# Call before bench_stop_extras.
+bench_cpu_csv() {
+  local out="" i v
+  for ((i = 0; i < ${#BENCH_SHARD_PIDS[@]}; i++)); do
+    v="$(bench_cpu_seconds "${BENCH_SHARD_PIDS[$i]}")"
+    [[ -n "$v" ]] && out+="shard${i}=${v},"
+  done
+  if [[ "${MODE:-direct}" == "sequencer" && ${#BENCH_EXTRA_PIDS[@]} -gt 0 ]]; then
+    v="$(bench_cpu_seconds "${BENCH_EXTRA_PIDS[0]}")"
+    [[ -n "$v" ]] && out+="sequencer=${v},"
+  elif [[ "${MODE:-direct}" == "2pc" ]]; then
+    for ((i = 0; i < ${#BENCH_EXTRA_PIDS[@]}; i++)); do
+      v="$(bench_cpu_seconds "${BENCH_EXTRA_PIDS[$i]}")"
+      [[ -n "$v" ]] && out+="coordinator${i}=${v},"
+    done
+  fi
+  echo "${out%,}"
 }
 
 bench_start_coordinators() {
