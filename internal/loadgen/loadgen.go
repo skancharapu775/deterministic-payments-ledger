@@ -641,11 +641,20 @@ func dialTargets(cfg Config) (func(shardID int) transferFunc, func(), error) {
 			conns[i] = conn
 			clients[i] = pb.NewCoordinatorClient(conn)
 		}
-		var next atomic.Uint64
+		var mu sync.Mutex
+		cur := 0
 		return func(int) transferFunc {
-			c := clients[int(next.Add(1)-1)%len(clients)]
 			return func(ctx context.Context, req *pb.TransferRequest) (*pb.TransferResult, error) {
-				return c.Transfer(ctx, req)
+				mu.Lock()
+				idx := cur
+				mu.Unlock()
+				res, err := clients[idx].Transfer(ctx, req)
+				if err != nil {
+					mu.Lock()
+					cur = (idx + 1) % len(clients)
+					mu.Unlock()
+				}
+				return res, err
 			}
 		}, func() { closeConns(conns) }, nil
 	default:

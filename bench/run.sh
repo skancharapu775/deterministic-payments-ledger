@@ -351,8 +351,16 @@ while (( SECONDS <= deadline )); do
     BATTERY_ABORT=1
     break
   fi
-  if "$ROOT/bin/check" "${CHECK_ARGS[@]}"; then
+  check_out="$("$ROOT/bin/check" "${CHECK_ARGS[@]}" 2>&1)"
+  check_rc=$?
+  printf '%s\n' "$check_out"
+  if [[ "$check_rc" -eq 0 ]]; then
     CHECK_FAIL=0
+    break
+  fi
+  # Retry only while shards are still settling or a dump RPC failed.
+  # A stable I3/I5 mismatch will not heal, and retrying it exhausts ports.
+  if ! printf '%s\n' "$check_out" | grep -Eq 'connection error|Unavailable|i/o timeout|missing from dump'; then
     break
   fi
   sleep 0.2

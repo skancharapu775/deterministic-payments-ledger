@@ -4,6 +4,7 @@ import (
 	"context"
 	"strconv"
 	"strings"
+	stdsync "sync"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -76,6 +77,8 @@ func (c *Coordinator) Recover(path string, sync bool, maxDelay, simLatency time.
 	c.decision = w
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	var wg stdsync.WaitGroup
+	sem := make(chan struct{}, 32)
 	for _, txn := range order {
 		d := byTxn[txn]
 		switch d.kind {
@@ -83,11 +86,23 @@ func (c *Coordinator) Recover(path string, sync bool, maxDelay, simLatency time.
 			if d.ack {
 				continue
 			}
-			c.resendCommit(ctx, d)
 		case "prepare":
-			c.presumedAbort(ctx, d)
+		default:
+			continue
 		}
+		wg.Add(1)
+		go func(d *decisionRec) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			if d.kind == "commit" {
+				c.resendCommit(ctx, d)
+				return
+			}
+			c.presumedAbort(ctx, d)
+		}(d)
 	}
+	wg.Wait()
 	return nil
 }
 

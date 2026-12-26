@@ -239,8 +239,18 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Symptom: Replicated Calvin smoke `bench/results/e4-20261226T171144Z/` completed 2501/2501 payments, then `cmd/check` panicked: `index out of range [4] with length 4` in `check.checkI4`. The checker retried until the settle bound and the run failed.
 - How it was found: `PHASE=smoke ./bench/e4.sh` after BUG-022. Stack: `EvaluateSequencer` → `checkI4` with a 4-dump replica slice and `Replicas=3`.
 - Root cause: `withLogReplicas` checked each replica's four shard dumps through `EvaluateSequencer`, which ran I4 whenever `Params.Replicas > 1`. I4 expects `NumShards * Replicas` dumps in shard-major order.
-- Fix: `withLogReplicas` evaluates each replica with `Replicas=1`, then runs `CheckI4` once on the full dump list. `checkI4` fails instead of panicking when the dump count is wrong. `TestI4RejectsShortDumpList`.
+- Fix: 8a70274. `withLogReplicas` evaluates each replica with `Replicas=1`, then runs `CheckI4` once on the full dump list. `checkI4` fails instead of panicking when the dump count is wrong. `TestI4RejectsShortDumpList`.
 - Invariant protected: I4
+- What I learned:
+- Status: resolved
+
+## BUG-024: failover harness killed the wrong pid, 2PC retries stuck to one coordinator, I5 counted cross-shard commits twice
+- Date / milestone: 2026-12-26 / raft-failover
+- Symptom: Preflight `bench/results/e4-preflight-20261226T171330Z/` killed `127.0.0.1:50082`, but sequencer 2's epoch log still held the full run and no other node logged `became leader`. The 2PC half completed 3137 of 29980 payments, 26843 unknown outcomes, then I5 failed `key "1-2" applied twice` even though each shard log had that key once. The checker retry loop then exhausted local ports (`can't assign requested address`).
+- How it was found: 15s failover preflight after the replicated Calvin smoke. `lsof -ti :port` lists clients as well as the listener. Loadgen 2PC dialer captured one coordinator per payment, so retries never left a killed coordinator. `check.Check2PCI5` used one seen-map for every shard.
+- Root cause: Three separate faults. The kill helper did not require `LISTEN`. A 2PC payment kept the coordinator chosen on the first attempt. I5 treated a cross-shard commit, which writes the client key on both participants, as a double apply.
+- Fix: `bench_pid_on_port` selects the listener. 2PC loadgen rotates coordinator after an RPC error. `Check2PCI5` keys on `(shard, key)`. Recover resends and presumed-aborts in parallel so a restarted coordinator listens sooner. The checker settle loop retries only connection or settle failures.
+- Invariant protected: I5
 - What I learned:
 - Status: resolved
 

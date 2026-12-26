@@ -385,7 +385,7 @@ bench_restart_shard_replica() {
 }
 
 bench_pid_on_port() {
-  lsof -ti :"${1##*:}" 2>/dev/null | head -n 1
+  lsof -nP -tiTCP:"${1##*:}" -sTCP:LISTEN 2>/dev/null | head -n 1
 }
 
 bench_start_coordinators() {

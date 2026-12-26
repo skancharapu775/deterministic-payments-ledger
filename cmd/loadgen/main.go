@@ -143,7 +143,7 @@ func main() {
 		ts = runrec.NewTimestamp()
 	}
 	retryWindowRecord, attemptRecord := "", ""
-	if execMode == loadgen.ModeSequencer && *retryWindow > 0 {
+	if (execMode == loadgen.ModeSequencer || execMode == loadgen.Mode2PC) && *retryWindow > 0 {
 		retryWindowRecord = retryWindow.String()
 		attemptRecord = loadgen.AttemptDeadline(cfg).String()
 	}
