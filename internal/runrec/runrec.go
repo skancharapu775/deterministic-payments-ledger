@@ -78,6 +78,7 @@ type LoadConfig struct {
 	TwoPCPrepare         string  `json:"twopc_prepare,omitempty"`
 	TwoPCPolicy          string  `json:"twopc_policy,omitempty"`
 	Fsync                string  `json:"fsync,omitempty"`
+	FsyncSimLatency      string  `json:"fsync_sim_latency,omitempty"`
 	TwoPCEscrow          string  `json:"twopc_escrow,omitempty"`
 	WaitMode             string  `json:"wait_mode,omitempty"`
 	Protocol             string  `json:"protocol,omitempty"`

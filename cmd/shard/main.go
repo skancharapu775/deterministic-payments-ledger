@@ -14,6 +14,7 @@ import (
 	goruntime "runtime"
 	"strings"
 	"syscall"
+	"time"
 
 	"google.golang.org/grpc"
 
@@ -41,13 +42,14 @@ func main() {
 	hotPlacement := flag.String("hot-placement", shardmap.PlacementHashed, "Zipf rank-to-account mapping for bare --hot-balances: hashed or shard0")
 	seed := flag.Uint64("seed", 1, "RNG seed used when --hot-placement=hashed")
 	twopcLog := flag.String("twopc-log", "", "2PC prepare log path")
-	fsyncFlag := flag.String("fsync", "on", "fsync each 2PC prepare log write: on or off")
+	fsyncFlag := flag.String("fsync", "on", "fsync each 2PC prepare log write: on, off, or sim")
+	fsyncSim := flag.Duration("fsync-sim-latency", time.Millisecond, "simulated sync latency when --fsync=sim")
 	twopcEscrow := flag.String("twopc-escrow", "off", "2PC hot-account escrow: off or on")
 	waitMode := flag.String("wait-mode", shard.WaitModeShard, "sequencer mode: shard waits for each decision before the next payment; account waits per account")
 	waitStats := flag.Bool("wait-stats", false, "sequencer mode: log per-epoch wait counters")
 	groupDelay := flag.Duration("group-commit-max-delay", 0, "extra wait to gather records into one fsync; 0 lets fsync be the batching window")
 	flag.Parse()
-	fsyncOn, err := parseFsync(*fsyncFlag)
+	fsyncOn, simLatency, err := parseFsync(*fsyncFlag, *fsyncSim)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -90,7 +92,7 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		runtime, err = shard.Start2PCEscrowDelayed(*shardID, *numShards, *accounts, *balance, overrides, *twopcLog, fsyncOn, escrowOn, *groupDelay)
+		runtime, err = shard.Start2PCEscrowSimulated(*shardID, *numShards, *accounts, *balance, overrides, *twopcLog, fsyncOn, escrowOn, *groupDelay, simLatency)
 		if err != nil {
 			log.Fatal(err)
 		}
@@ -144,14 +146,19 @@ func parseEscrow(v string) (bool, error) {
 	}
 }
 
-func parseFsync(v string) (bool, error) {
+func parseFsync(v string, sim time.Duration) (bool, time.Duration, error) {
 	switch v {
 	case "on", "":
-		return true, nil
+		return true, 0, nil
 	case "off":
-		return false, nil
+		return false, 0, nil
+	case "sim":
+		if sim <= 0 {
+			return false, 0, errors.New("shard: --fsync-sim-latency must be positive when --fsync=sim")
+		}
+		return true, sim, nil
 	default:
-		return false, errors.New("shard: --fsync must be on or off")
+		return false, 0, errors.New("shard: --fsync must be on, off, or sim")
 	}
 }
 

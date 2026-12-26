@@ -133,6 +133,11 @@ func Start2PCEscrow(shardID, numShards, accountsPerShard int, startingBalance in
 
 // Start2PCEscrowDelayed is Start2PCEscrow with a group-commit gathering delay.
 func Start2PCEscrowDelayed(shardID, numShards, accountsPerShard int, startingBalance int64, overrides map[string]int64, logPath string, fsync, escrow bool, groupDelay time.Duration) (*Runtime, error) {
+	return Start2PCEscrowSimulated(shardID, numShards, accountsPerShard, startingBalance, overrides, logPath, fsync, escrow, groupDelay, 0)
+}
+
+// Start2PCEscrowSimulated is Start2PCEscrowDelayed with an optional simulated sync latency.
+func Start2PCEscrowSimulated(shardID, numShards, accountsPerShard int, startingBalance int64, overrides map[string]int64, logPath string, fsync, escrow bool, groupDelay, simLatency time.Duration) (*Runtime, error) {
 	st, err := exec.SeedWith(shardID, numShards, accountsPerShard, startingBalance, overrides)
 	if err != nil {
 		return nil, err
@@ -147,7 +152,7 @@ func Start2PCEscrowDelayed(shardID, numShards, accountsPerShard int, startingBal
 	}
 	var log *durablelog.Writer
 	if logPath != "" {
-		log, err = durablelog.CreateDelayed(logPath, fsync, groupDelay)
+		log, err = durablelog.CreateSimulated(logPath, fsync, groupDelay, simLatency)
 		if err != nil {
 			return nil, err
 		}

@@ -37,7 +37,12 @@ func CreateSync(path string, sync bool) (*Writer, error) {
 
 // CreateDelayed is CreateSync with a group-commit gathering delay.
 func CreateDelayed(path string, sync bool, maxDelay time.Duration) (*Writer, error) {
-	l, err := groupcommit.Create(path, groupcommit.Options{Sync: sync, MaxDelay: maxDelay})
+	return CreateSimulated(path, sync, maxDelay, 0)
+}
+
+// CreateSimulated is CreateDelayed with an optional simulated sync latency.
+func CreateSimulated(path string, sync bool, maxDelay, simLatency time.Duration) (*Writer, error) {
+	l, err := groupcommit.Create(path, groupcommit.Options{Sync: sync, MaxDelay: maxDelay, SimLatency: simLatency})
 	if err != nil {
 		return nil, err
 	}

@@ -135,6 +135,7 @@ LOADGEN_ARGS=(
   -twopc-prepare "$TWOPC_PREPARE"
   -twopc-policy "$TWOPC_POLICY"
   -fsync "$FSYNC"
+  -fsync-sim-latency "${FSYNC_SIM_LATENCY:-1ms}"
   -twopc-escrow "$TWOPC_ESCROW"
   -wait-mode "${WAIT_MODE:-shard}"
   -max-drain "$MAX_DRAIN"

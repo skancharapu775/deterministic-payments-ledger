@@ -111,6 +111,41 @@ func TestForcedAppendWaitsForFsync(t *testing.T) {
 	}
 }
 
+func TestSimulatedSyncsOnDifferentLogsOverlap(t *testing.T) {
+	dir := t.TempDir()
+	const latency = 80 * time.Millisecond
+	a, err := Create(filepath.Join(dir, "a"), Options{Sync: true, SimLatency: latency})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := Create(filepath.Join(dir, "b"), Options{Sync: true, SimLatency: latency})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	errCh := make(chan error, 2)
+	go func() { errCh <- a.Append([]byte("a\n")) }()
+	go func() { errCh <- b.Append([]byte("b\n")) }()
+	for i := 0; i < 2; i++ {
+		if err := <-errCh; err != nil {
+			t.Fatal(err)
+		}
+	}
+	elapsed := time.Since(start)
+	if elapsed < latency {
+		t.Fatalf("simulated sync returned in %s, want at least %s", elapsed, latency)
+	}
+	if elapsed >= 2*latency {
+		t.Fatalf("simulated syncs took %s, want them to overlap instead of summing to %s", elapsed, 2*latency)
+	}
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestUnforcedAppendReturnsWithoutFsync(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "log")
 	var fsyncs atomic.Int64

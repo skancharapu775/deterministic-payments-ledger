@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"google.golang.org/grpc"
 
@@ -35,10 +36,11 @@ func main() {
 	seed := flag.Uint64("seed", 1, "RNG seed used when --hot-placement=hashed")
 	escrowSlices := flag.Int("escrow-slices", 0, "slices per hot account; 0 means one per shard")
 	rebalanceEvery := flag.Int("rebalance-every-epochs", sequencer.DefaultRebalanceEveryEpochs, "static-periodic mode: even out hot-account slices every this many epochs")
-	fsyncFlag := flag.String("fsync", "on", "fsync each epoch log write: on or off")
+	fsyncFlag := flag.String("fsync", "on", "fsync each epoch log write: on, off, or sim")
+	fsyncSim := flag.Duration("fsync-sim-latency", time.Millisecond, "simulated sync latency when --fsync=sim")
 	groupDelay := flag.Duration("group-commit-max-delay", 0, "extra wait to gather records into one fsync; 0 lets fsync be the batching window")
 	flag.Parse()
-	noFsync, err := parseFsync(*fsyncFlag)
+	noFsync, simLatency, err := parseFsync(*fsyncFlag, *fsyncSim)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -77,6 +79,7 @@ func main() {
 
 		RebalanceEveryEpochs: *rebalanceEvery,
 		NoFsync:              noFsync,
+		FsyncSimLatency:      simLatency,
 		GroupCommitMaxDelay:  *groupDelay,
 	})
 	if err != nil {
@@ -103,18 +106,23 @@ func main() {
 	}
 }
 
-func parseFsync(v string) (bool, error) {
+func parseFsync(v string, sim time.Duration) (bool, time.Duration, error) {
 	switch v {
 	case "on", "":
-		return false, nil
+		return false, 0, nil
 	case "off":
-		return true, nil
+		return true, 0, nil
+	case "sim":
+		if sim <= 0 {
+			return false, 0, errors.New("sequencer: --fsync-sim-latency must be positive when --fsync=sim")
+		}
+		return false, sim, nil
 	default:
-		return false, errFsync
+		return false, 0, errFsync
 	}
 }
 
-var errFsync = errors.New("sequencer: --fsync must be on or off")
+var errFsync = errors.New("sequencer: --fsync must be on, off, or sim")
 
 func splitAddrs(s string) []string {
 	parts := strings.Split(s, ",")
