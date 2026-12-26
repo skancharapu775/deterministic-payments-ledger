@@ -2,7 +2,7 @@
 
 A sharded in-memory payments ledger in Go. Milestone 1 is same-shard transfers. Milestone 2 adds cross-shard transfers two ways: a Calvin-style sequencer with deterministic shard execution, and a two-phase commit (2PC) baseline. Both modes share one open-loop load generator and checker.
 
-**Headline.** Calvin **wait-account** with hashed Zipf 1.2, sized hot balances, 50% cross-shard, 500µs delay, and retries off sustains **40k/s** with every seed under **simulated 1ms per-node fsync** (escrow on or off) and under **real shared-disk `F_FULLFSYNC`** on this Mac (seed 1, p99 under 30ms through 40k/s). With **fsync off**, the same Calvin configuration also sustains 40k/s (`phase-c c4`). The strongest **2PC** variant under sim 1ms (parallel wait-die, escrow on) reaches **16k/s** on all three seeds; under real fsync at 2k/s, parallel **no-wait** 2PC fails (p99 17.7s, success 0.69) while Calvin wait-account still drains in milliseconds. A single loadgen tops out near 40k/s offered; two loadgens at **80k/s** combined still drain under sim 1ms (escrow off p99 33ms; escrow on p99 156ms) with ~170% loadgen and ~240% sequencer CPU.
+**Headline.** Calvin **wait-account** with hashed Zipf 1.2, sized hot balances, 50% cross-shard, 500µs delay, retries off, and **simulated 1ms per-node fsync** sustained at least **40k/s** on all three seeds (escrow on or off). That 40k/s point is the **single load generator limit**. The strongest **2PC** variant on the same Zipf workload (parallel wait-die) sustained **16k/s** with escrow on and **1k/s** with escrow off. At simulated **3ms**, Calvin wait-account still sustained at least **40k/s** on all three seeds; wait-die 2PC sustained **6k/s** with escrow on and no measured Zipf rate with escrow off (1k/s failed). Sustained means status drained, drain < 1s, p99 < 100ms, and success ≥ 0.99. Source: `bench/results/sim-fsync-20261226T013259Z/points.jsonl`.
 
 The Milestone 3 fairness table below is **wait-shard** sequencing (not wait-account) and remains the labelled comparison for escrow slicing at real fsync through **16k/s** sequencer escrow-on.
 
@@ -197,7 +197,7 @@ Per-run knobs for `bench/run.sh`: `ESCROW`, `HOT_ACCOUNTS`, `ESCROW_SLICES`, `RE
 
 ### Simulated fsync sweeps and dual loadgen
 
-`--fsync=sim` sleeps `--fsync-sim-latency` independently on each node's log (shards overlap). Sweeps use Calvin wait-account versus 2PC, seeds 1–3, Zipf and uniform, escrow on/off, and stop each series at the first non-sustained rate (`drain < 1s`, `p99 < 100ms`, `success ≥ 0.99`):
+`--fsync=sim` sleeps `--fsync-sim-latency` independently on each node's log (shards overlap). Sweeps use Calvin wait-account versus 2PC, seeds 1–3, Zipf and uniform, escrow on/off, and stop each series at the first non-sustained rate (status drained, `drain < 1s`, `p99 < 100ms`, `success ≥ 0.99`):
 
 ```bash
 OUT=bench/results/sim-fsync-$(date -u +%Y%m%dT%H%M%SZ) ./bench/sim_fsync.sh          # PHASE=sweep
@@ -205,11 +205,25 @@ OUT=bench/results/sim-fsync-… PHASE=e2 ./bench/sim_fsync.sh                   
 OUT=bench/results/sim-fsync-… ./bench/sim_fsync_loop.sh                          # retry on AC until done
 ./bench/measure_single_log_fsync.sh                                              # real single-log p50/p99
 ./bench/dual_loadgen_ceiling.sh                                                  # 50k/60k/80k, two loadgens
+SEED=3 SEEDS="3 4" RATES="60000 80000" ESCROWS=off ./bench/dual_loadgen_ceiling.sh
 ```
 
-Summaries land in `OUT/points.jsonl` (`bench/results/sim-fsync-20261226T013259Z` is the reference run). Measured single-log `F_FULLFSYNC` on this Mac is about **3.0ms p50 / 4.1ms p99**, so **1ms sim** is an optimistic lower bound; **3ms sim** is closer but still not a shared spindle.
+Summaries land in `OUT/points.jsonl` (`bench/results/sim-fsync-20261226T013259Z` is the reference sweep). Zipf all-seed knees from that file: sim 1ms Calvin wait-account **40k/s** escrow off and on; wait-die 2PC **16k/s** escrow on and **1k/s** escrow off. Sim 3ms Calvin wait-account **40k/s** escrow off and on; wait-die 2PC **6k/s** escrow on; wait-die escrow off fails **1k/s**.
 
-Dual loadgen splits offered rate across two processes (seeds 1 and 2 for idempotency keys; hot balances from seed 1). At **80k/s** combined under sim 1ms, Calvin wait-account still drains with escrow off (max p99 **33ms**, loadgens ~**170%** CPU each, sequencer ~**240%**); escrow on raises tail latency (p99 **156ms**) while keeping success at 1.0.
+Highest all-seeds **uniform** rates from the same `points.jsonl` (Calvin wait-account, and the strongest 2PC policy at that escrow setting):
+
+| sim fsync | Calvin escrow-off | Calvin escrow-on | strongest 2PC escrow-off | strongest 2PC escrow-on |
+|---|---|---|---|---|
+| 1ms | 40k/s | 40k/s | wait-die 16k/s | wait-die 20k/s |
+| 3ms | 30k/s | 30k/s | wait-die 12k/s | wait-die 12k/s |
+
+Sim 3ms Calvin uniform all-seed is **30k/s** because some seeds miss 40k/s on p99 (seed 3 escrow-off p99 267ms; escrow-on seeds 1–3 p99 168–247ms).
+
+Dual loadgen splits offered rate across two processes. The first pair used generator seeds 1 and 2 with hot balances from seed 1 (`bench/results/dual-loadgen-20261226T045955Z/points.jsonl`). Escrow-off max p99 there: 50k/s 13.1ms, 60k/s 90.6ms, 80k/s 32.6ms. Escrow-on 80k/s max p99 was 156ms, so that point did **not** sustain. Seed 3 used generator seeds 3 and 4 with hot balances from seed 3 (`bench/results/dual-loadgen-20261226T051845Z/points.jsonl`): escrow off sustained 60k/s (max p99 10.8ms, drain 0.008s, success 1.0) and 80k/s (max p99 13.9ms, drain 0.007s, success 1.0). Dual-loadgen escrow off therefore sustained through **80k/s** on the measured seed pairs. `points.jsonl` `max_p99` is the max of the two generators, not a merged histogram. At 80k/s the seed 1+2 escrow-off run used ~170% CPU per loadgen and ~235% sequencer CPU; the seed 3 pair used ~172% / ~170% loadgen and ~240% sequencer.
+
+**Escrow.** Under sim 1ms at 500/s, static slices false-reject about **9.5–11.4%** of Zipf transfers; static-periodic and on stay about **0–0.08%** (`sim 1ms e2` rows in `sim-fsync-20261226T013259Z/points.jsonl`). Escrow lifts Zipf wait-die 2PC from **1k/s** to **16k/s** under that skew. It does not raise Calvin wait-account's sim-fsync Zipf throughput (40k/s escrow off and on, the single load generator limit). Dual-loadgen escrow on missed the p99 bound at 80k/s (max p99 156ms).
+
+**Measured bounds outside the sim sweep.** Phase C C1 seed 1, real shared-disk fsync, Calvin wait-account Zipf 1.2 cross 50%: 40k/s escrow-off p99 28.2ms (`bench/results/20261225T230428Z.json`) and escrow-on p99 13.8ms (`bench/results/20261225T231040Z.json`). Those 40k/s real-fsync points are seed 1 only. Real fsync at 2k/s: Calvin wait-account passed at p99 ~13ms (`20261225T230158Z`, `20261226T003928Z`); parallel no-wait 2PC failed (p99 17.7s, success 0.69, `20261226T003946Z`). Fsync off, Phase C C4 seed 1: Calvin escrow-off held 40k/s at p99 8.8ms. Escrow-on fsync-off stopped at 20k/s on a one-off p99 miss (114.6ms); a labeled repeat of 20k/s passed (`20261226T013105Z`, p99 7.2ms). 30k/s and 40k/s escrow-on fsync-off were not measured.
 
 ### Milestone 3 findings (Apple M5, 4 shards, hashed placement, 50% cross-shard, 500us delay, retries off, K=10 hot accounts)
 
@@ -418,12 +432,14 @@ With hashed hot accounts, Zipf 1.2, 50% cross-shard and 500us injected delay, se
 
 ### Measurement caveats
 
-- One host, Apple M5, four shard processes, loopback RPCs.
+- One host, Apple M5, four shard processes, loopback RPCs. Results are single-machine measurements.
+- Simulated per-node fsync is a stand-in for durable log latency. One isolated log on this Mac measured about **3.0ms p50 / 4.1ms p99**, so **1ms sim** is faster than that isolated log and **3ms sim** is closer, still without a shared spindle.
 - Network delay is a client-side sleep before each RPC, not a packet delay on the wire.
+- A single load generator tops out at the 40k/s offered Calvin points above. Dual loadgen is required to offer 50k/s and higher.
 - Windowed ok/s is `ok / duration` and can stay high while wall ok/s (`ok / (duration + drain)`) shows the real service rate. Quote both when a run drains after the scheduling window.
 - Sequencer mode fsyncs each epoch to `epochs.log`. The fairness sweep also fsyncs each 2PC prepare and commit decision. `--fsync=off` keeps the writes and skips the wait. `--fsync=sim` models per-node latency without a single shared disk. On this Mac, Go `File.Sync` uses `F_FULLFSYNC`, not plain `fsync`.
 - Calvin **wait-account** (per-account `decisionBox` waiting) sustains much higher rates under real fsync than **wait-shard** in phase C; the Milestone 3 fairness table is wait-shard.
-- Escrow **static** slices still false-reject ~10% of transfers at 500/s under sim 1ms; **static-periodic** and **on** stay near zero (see `sim 1ms e2` rows in `sim-fsync-20261226T013259Z/points.jsonl`).
+- Escrow **static** slices still false-reject about 9.5–11.4% of transfers at 500/s under sim 1ms; **static-periodic** and **on** stay about 0–0.08% (see `sim 1ms e2` rows in `sim-fsync-20261226T013259Z/points.jsonl`).
 - `BUG-018`: a clamshell sleep froze one hashed 45k run for about 34 minutes. The awake rerun is the number to use. The harness now aborts a run that exceeds `duration + max-drain + 120s`.
 
 ### BUG-014 to BUG-018
