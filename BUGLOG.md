@@ -329,7 +329,7 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Symptom: SIGSTOP of the sequencer leader for 5s, `bench/results/e4-diag-stop-20261226T174854Z/`, completed only 40% of payments, drained in 11s, and failed I3 with tens of thousands of balance mismatches. Calvin replica kill still depended on the sequencer noticing a dead stream. After the stream fix, `bench/results/e4-diag-stop2k-20261226T181119Z/` completed 39998/39998.
 - How it was found: Calvin-only stop-leader and replica-kill runs. The frozen leader kept TCP open, so `stream.Send` on the shard result path blocked. The new leader opened a second EpochStream, but the old handler still owned the result loop. `closeEpoch` sent to replicas one after another and failed the epoch if any send failed, so one killed replica stalled every shard.
 - Root cause: EpochStream did not cancel the previous stream. Result Send was synchronous, so a stuck predecessor filled the result buffer. The sequencer treated every replica stream as required and never reopened a dropped stream.
-- Fix: HASH. A new `EpochStream` cancels the previous handler. Result Send is abortable. `Sequencer.sendEpoch` delivers to replicas together, drops a failed stream, and reconnects; one live replica is enough for a shard. `TestNewerEpochStreamSurvivesStuckPredecessor`, `TestSubmitContinuesAfterReplicaKill`.
+- Fix: 2b903ea. A new `EpochStream` cancels the previous handler. Result Send is abortable. `Sequencer.sendEpoch` delivers to replicas together, drops a failed stream, and reconnects; one live replica is enough for a shard. `TestNewerEpochStreamSurvivesStuckPredecessor`, `TestSubmitContinuesAfterReplicaKill`.
 - Invariant protected: I3
 - What I learned:
 - Status: resolved
@@ -339,8 +339,18 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Symptom: After an election, a follower that applied a committed entry late stamped that epoch with the new term, while a node that applied the same entry earlier kept the proposing term. Shards then saw two terms for one epoch, or rejected a later stream as stale.
 - How it was found: Stop-leader and kill-leader runs after I6 started recording apply terms. `raftseq.Node.apply` set `ep.Term = n.term.Load()` instead of the Raft entry term.
 - Root cause: The term on an epoch must be the term that proposed it. Using the applying node's current term makes the same committed entry disagree across replicas after a term change.
-- Fix: HASH. `Node.apply` stamps `ep.Term` from `ent.GetTerm()` when that term is set.
+- Fix: 2b903ea. `Node.apply` stamps `ep.Term` from `ent.GetTerm()` when that term is set.
 - Invariant protected: I6
+- What I learned:
+- Status: resolved
+
+## BUG-034: repl-cost newest_result picked a durability stats file
+- Date / milestone: 2026-12-26 / raft-failover
+- Symptom: After a replicated Calvin run, `bench/repl_cost.sh` could select `*.stats.json` as the newest result. That file has fsync counters and no `metrics` object, so the summary step failed even when the run itself wrote a result JSON.
+- How it was found: Replication-cost harness review while collecting `bench/results/repl-cost-20261226T184327Z/`. `newest_result` skipped only `.checker.json`. Group-commit writes `epochs.log.N.stats.json` beside each replica log, and those files are newer than the result JSON.
+- Root cause: The helper treated every `*.json` except checker output as a run record.
+- Fix: `newest_result` also skips `.stats.json`.
+- Invariant protected: none (benchmark recording)
 - What I learned:
 - Status: resolved
 

@@ -27,7 +27,10 @@ newest_result() {
   python3 - "$OUT" <<'PY'
 import glob, os, sys
 d = sys.argv[1]
-files = [p for p in glob.glob(d + "/*.json") if not p.endswith(".checker.json")]
+files = [
+    p for p in glob.glob(d + "/*.json")
+    if not p.endswith(".checker.json") and not p.endswith(".stats.json")
+]
 files.sort(key=os.path.getmtime)
 print(files[-1] if files else "")
 PY
