@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Dual loadgens split offered rate to probe Calvin wait-account above ~40k/s.
-# Idempotency keys use distinct RNG seeds (1 and 2); hot balances use seed 1.
+# Idempotency keys use distinct RNG seeds. Default pair is seeds 1 and 2 with
+# hot balances from seed 1, matching dual-loadgen-20261226T045955Z.
+# Override with SEED (hashed placement / hot balances) and SEEDS (two loadgens).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -11,6 +13,10 @@ if ! pmset -g batt 2>/dev/null | grep -q "AC Power"; then
   echo "dual-loadgen: pmset does not report AC Power" >&2
   exit 1
 fi
+if ioreg -r -k AppleClamshellState -d 4 2>/dev/null | grep -q '"AppleClamshellState" = Yes'; then
+  echo "dual-loadgen: lid is closed (AppleClamshellState = Yes)" >&2
+  exit 1
+fi
 
 SHARDS="${SHARDS:-4}"
 BASE_PORT="${BASE_PORT:-50051}"
@@ -18,6 +24,24 @@ ACCOUNTS="${ACCOUNTS_PER_SHARD:-1000}"
 BALANCE="${STARTING_BALANCE:-10000000}"
 DURATION="${DURATION:-15s}"
 MAX_DRAIN="${MAX_DRAIN:-20s}"
+SEED="${SEED:-1}"
+# Two generators must not share an idempotency-key prefix (`<seed>-<n>`).
+if [[ -n "${SEEDS:-}" ]]; then
+  # shellcheck disable=SC2206
+  SEEDS_ARR=($SEEDS)
+else
+  SEEDS_ARR=("$SEED" "$((SEED + 1))")
+fi
+if [[ ${#SEEDS_ARR[@]} -ne 2 ]]; then
+  echo "dual-loadgen: SEEDS must name exactly two generator seeds" >&2
+  exit 1
+fi
+if [[ "${SEEDS_ARR[0]}" == "${SEEDS_ARR[1]}" ]]; then
+  echo "dual-loadgen: generator seeds must differ so idempotency keys cannot collide" >&2
+  exit 1
+fi
+SEED_A="${SEEDS_ARR[0]}"
+SEED_B="${SEEDS_ARR[1]}"
 OUT="${OUT:-$ROOT/bench/results/dual-loadgen-$(date -u +%Y%m%dT%H%M%SZ)}"
 mkdir -p "$OUT"
 SUMMARY="$OUT/points.jsonl"
@@ -108,10 +132,10 @@ run_dual() {
   mkdir -p "$log_dir"
   export MODE=sequencer FSYNC=sim FSYNC_SIM_LATENCY=1ms INJECT_DELAY=500us \
     RETRY_WINDOW=0s WAIT_MODE=account ESCROW="$escrow" HOT_ACCOUNTS=10 \
-    HOT_PLACEMENT=hashed SEED=1 ZIPF_S=1.2 CROSS_SHARD_PCT=50
+    HOT_PLACEMENT=hashed SEED="$SEED" ZIPF_S=1.2 CROSS_SHARD_PCT=50
   HOT_BALANCES="$("$ROOT/bin/hotbalances" \
     -hot-accounts 10 -num-shards "$SHARDS" -accounts-per-shard "$ACCOUNTS" \
-    -payer zipf -zipf-s 1.2 -hot-placement hashed -seed 1 \
+    -payer zipf -zipf-s 1.2 -hot-placement hashed -seed "$SEED" \
     -rate "$rate" -duration "$DURATION")"
   export HOT_BALANCES
 
@@ -124,12 +148,12 @@ run_dual() {
   start_cpu_sample "$cpu_file"
   local ts
   ts="$(date -u +%Y%m%dT%H%M%SZ)"
-  echo "=== $label @ ${rate}/s (${split}+${split}) escrow=$escrow ==="
+  echo "=== $label @ ${rate}/s (${split}+${split}) escrow=$escrow seed=$SEED generators=${SEED_A}+${SEED_B} ==="
 
   "$ROOT/bin/loadgen" \
     -addrs "$BENCH_ADDRS_CSV" -num-shards "$SHARDS" \
     -accounts-per-shard "$ACCOUNTS" -starting-balance "$BALANCE" \
-    -rate "$split" -duration "$DURATION" -seed 1 -payer zipf -zipf-s 1.2 \
+    -rate "$split" -duration "$DURATION" -seed "$SEED_A" -payer zipf -zipf-s 1.2 \
     -hot-placement hashed -mode sequencer -cross-shard-pct 50 -inject-delay 500us \
     -fsync sim -fsync-sim-latency 1ms -wait-mode account -max-drain "$MAX_DRAIN" \
     -retry-window 0s -escrow "$escrow" -hot-accounts 10 -hot-balances "$HOT_BALANCES" \
@@ -141,7 +165,7 @@ run_dual() {
   "$ROOT/bin/loadgen" \
     -addrs "$BENCH_ADDRS_CSV" -num-shards "$SHARDS" \
     -accounts-per-shard "$ACCOUNTS" -starting-balance "$BALANCE" \
-    -rate "$split" -duration "$DURATION" -seed 2 -payer zipf -zipf-s 1.2 \
+    -rate "$split" -duration "$DURATION" -seed "$SEED_B" -payer zipf -zipf-s 1.2 \
     -hot-placement hashed -mode sequencer -cross-shard-pct 50 -inject-delay 500us \
     -fsync sim -fsync-sim-latency 1ms -wait-mode account -max-drain "$MAX_DRAIN" \
     -retry-window 0s -escrow "$escrow" -hot-accounts 10 -hot-balances "$HOT_BALANCES" \
@@ -178,9 +202,10 @@ run_dual() {
   summarize_cpu "$cpu_file" "$OUT/cpu-${label// /_}-summary.txt"
 
   python3 - "$label" "$rate" "$escrow" "$OUT/${ts}a.json" "$OUT/${ts}b.json" \
-    "$OUT/cpu-${label// /_}-summary.txt" "$seq_cpu" "$SUMMARY" <<'PY'
+    "$OUT/cpu-${label// /_}-summary.txt" "$seq_cpu" "$SUMMARY" \
+    "$SEED" "$SEED_A" "$SEED_B" <<'PY'
 import json, sys
-label, rate, escrow, ja, jb, cpu_summary, seq_cpu, summary = sys.argv[1:9]
+label, rate, escrow, ja, jb, cpu_summary, seq_cpu, summary, seed, seed_a, seed_b = sys.argv[1:12]
 rows = []
 for p in (ja, jb):
     try:
@@ -215,6 +240,8 @@ out = {
     "label": label,
     "rate_offered": int(rate),
     "escrow": escrow,
+    "hot_balance_seed": int(seed),
+    "loadgen_seeds": [int(seed_a), int(seed_b)],
     "loadgen_a": a,
     "loadgen_b": b,
     "combined_ok": ok,
@@ -235,9 +262,10 @@ PY
 }
 
 RATES_ARR=(${RATES:-50000 60000 80000})
+ESCROWS_ARR=(${ESCROWS:-off on})
 for rate in "${RATES_ARR[@]}"; do
-  for esc in off on; do
-    run_dual "dual-loadgen calvin wait-account escrow-${esc} zipf cross50 fsync-sim-1ms" \
+  for esc in "${ESCROWS_ARR[@]}"; do
+    run_dual "dual-loadgen calvin wait-account escrow-${esc} zipf cross50 fsync-sim-1ms seed${SEED}" \
       "$rate" "$esc"
   done
 done
