@@ -36,6 +36,10 @@ type Server struct {
 
 	sequencerAddrs []string
 	injectDelay    time.Duration
+	nextQueued     int64
+	seqMu          sync.Mutex
+	seqConns       map[string]*grpc.ClientConn
+	seqClients     map[string]pb.SequencerClient
 
 	termMu      sync.Mutex
 	highestTerm uint64
@@ -45,6 +49,7 @@ type Server struct {
 
 	peerAddrs []string
 	replicas  int
+	replicaID int
 	shardID   int
 	decMu     sync.Mutex
 	decisions []Decision

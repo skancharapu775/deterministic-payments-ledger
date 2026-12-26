@@ -363,7 +363,7 @@ while (( SECONDS <= deadline )); do
   fi
   # Retry only while shards are still settling or a dump RPC failed.
   # A stable I3/I5 mismatch will not heal, and retrying it exhausts ports.
-  if ! printf '%s\n' "$check_out" | grep -Eq 'connection error|Unavailable|i/o timeout|missing from dump'; then
+  if ! printf '%s\n' "$check_out" | grep -Eq 'connection error|Unavailable|i/o timeout|DeadlineExceeded|missing from dump'; then
     break
   fi
   sleep 0.2

@@ -12,7 +12,6 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 
 	pb "github.com/skancharapu775/deterministic-payments-ledger/internal/proto"
-	"github.com/skancharapu775/deterministic-payments-ledger/internal/rpcdelay"
 )
 
 func (s *Server) recordDecision(d Decision) {
@@ -101,6 +100,12 @@ func (s *Server) catchUp(eng *Engine) {
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
+	if len(epochs) > 0 {
+		// A peer may still be applying the last fetched epoch. Decisions
+		// sent while this replica was down are not resent, so catch-up
+		// waits until a live peer has applied through that epoch.
+		s.waitPeerApplied(epochs[len(epochs)-1].Number)
+	}
 	decisions := s.fetchPeerDecisions()
 	for _, d := range decisions {
 		s.recordDecision(d)
@@ -111,41 +116,56 @@ func (s *Server) catchUp(eng *Engine) {
 		eng.ApplyEpoch(ep)
 		s.publishDigest(ep.Number, eng)
 	}
+	for _, d := range s.fetchPeerDecisions() {
+		s.recordDecision(d)
+		eng.DeliverDecision(d)
+	}
+}
+
+func (s *Server) waitPeerApplied(epoch int64) {
+	if s.replicas <= 1 || len(s.peerAddrs) == 0 {
+		return
+	}
+	start := s.shardID * s.replicas
+	for {
+		for r := 0; r < s.replicas; r++ {
+			idx := start + r
+			if idx >= len(s.peerAddrs) || r == s.replicaID {
+				continue
+			}
+			conn, err := grpc.NewClient(s.peerAddrs[idx], grpc.WithTransportCredentials(insecure.NewCredentials()))
+			if err != nil {
+				continue
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+			st, err := pb.NewLedgerClient(conn).DumpState(ctx, &pb.Empty{})
+			cancel()
+			_ = conn.Close()
+			if err == nil && st.GetDigestEpoch() >= epoch {
+				return
+			}
+		}
+		select {
+		case <-s.stop:
+			return
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
 }
 
 func (s *Server) fetchAllEpochs() ([]Epoch, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	for _, addr := range s.sequencerAddrs {
-		opts := []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
-		opts = append(opts, rpcdelay.DialOptions(s.injectDelay)...)
-		conn, err := grpc.NewClient(addr, opts...)
-		if err != nil {
-			continue
-		}
-		client := pb.NewSequencerClient(conn)
-		resp, err := client.FetchEpochs(ctx, &pb.FetchEpochsRequest{FromSeq: 1})
-		if err != nil {
-			if redir, ok := parseRedirect(err); ok {
-				_ = conn.Close()
-				conn, err = grpc.NewClient(redir, opts...)
-				if err != nil {
-					continue
-				}
-				resp, err = pb.NewSequencerClient(conn).FetchEpochs(ctx, &pb.FetchEpochsRequest{FromSeq: 1})
-			}
-		}
-		_ = conn.Close()
-		if err != nil || resp == nil {
-			continue
-		}
-		var out []Epoch
-		for _, ep := range resp.GetEpochs() {
-			out = append(out, EpochFromProto(ep))
-		}
-		return out, true
+	resp, err := s.fetchEpochs(ctx, 1)
+	if err != nil || resp == nil {
+		return nil, false
 	}
-	return nil, false
+	var out []Epoch
+	for _, ep := range resp.GetEpochs() {
+		out = append(out, EpochFromProto(ep))
+		s.noteQueued(ep.GetNumber())
+	}
+	return out, true
 }
 
 func (s *Server) fetchPeerDecisions() []Decision {

@@ -107,6 +107,20 @@ func (b *decisionBox) wait(epoch int64, index int32) Decision {
 	return <-b.watch(epoch, index)
 }
 
+func (e *Engine) waitDecision(ch <-chan Decision) Decision {
+	if e.FetchMissing == nil {
+		return <-ch
+	}
+	for {
+		select {
+		case d := <-ch:
+			return d
+		case <-time.After(20 * time.Millisecond):
+			e.FetchMissing()
+		}
+	}
+}
+
 // watch registers for one decision and returns a channel that receives it.
 // Several watches can be outstanding at once, so an epoch can wait for every
 // pending decision together instead of one after another.
@@ -196,6 +210,9 @@ type Engine struct {
 	// SendBatch delivers every buffered decision for one destination shard.
 	// It must not perform the RPC itself; the executor does no network I/O.
 	SendBatch func(toShard int, decisions []Decision)
+	// FetchMissing reloads decisions from a live replica when a wait does not
+	// finish. A restarted replica can miss ExchangeChecks sent while it was down.
+	FetchMissing func()
 }
 
 // Options tunes an Engine beyond the seed arguments.
@@ -413,7 +430,7 @@ func (e *Engine) resolve(account string) {
 	e.flushDecisions()
 	for _, op := range queue {
 		start := time.Now()
-		d := e.decisions.wait(op.epoch, op.index)
+		d := e.waitDecision(e.decisions.watch(op.epoch, op.index))
 		e.noteWait(start)
 		e.applyHeld(op, d)
 	}
@@ -444,7 +461,7 @@ func (e *Engine) resolveAll() {
 	got := make(map[decisionKey]Decision, len(watches))
 	start := time.Now()
 	for _, w := range watches {
-		got[decisionKey{epoch: w.op.epoch, index: w.op.index}] = <-w.ch
+		got[decisionKey{epoch: w.op.epoch, index: w.op.index}] = e.waitDecision(w.ch)
 	}
 	if len(watches) > 0 {
 		e.noteWait(start)

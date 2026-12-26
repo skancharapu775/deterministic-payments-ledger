@@ -43,6 +43,9 @@ func (r *Runtime) Close() {
 	for _, c := range r.conns {
 		_ = c.Close()
 	}
+	if r.Server != nil {
+		r.Server.closeSeqConns()
+	}
 }
 
 // StartSequencer seeds the shard and runs the epoch executor.
@@ -137,16 +140,25 @@ func StartSequencerWith(shardID, numShards, accountsPerShard int, startingBalanc
 		ingress:        rt.cmds,
 		engine:         eng,
 		epochs:         make(chan Epoch, 64),
-		results:        make(chan *pb.EpochResult, 64),
+		results:        make(chan *pb.EpochResult, 4096),
 		stop:           rt.stop,
 		sequencerAddrs: append([]string(nil), opts.SequencerAddrs...),
 		injectDelay:    injectDelay,
 		peerAddrs:      append([]string(nil), shardAddrs...),
 		replicas:       replicas,
+		replicaID:      opts.ReplicaID,
 		shardID:        shardID,
 	}
 	rt.Server = srv
 
+	if replicas > 1 {
+		eng.FetchMissing = func() {
+			for _, d := range srv.fetchPeerDecisions() {
+				srv.recordDecision(d)
+				eng.DeliverDecision(d)
+			}
+		}
+	}
 	go func() {
 		defer close(rt.done)
 		if opts.CatchUp {
@@ -159,6 +171,11 @@ func StartSequencerWith(shardID, numShards, accountsPerShard int, startingBalanc
 
 func (s *Server) runEpochs(eng *Engine) {
 	gate := newEpochGate()
+	// Catch-up already applied the committed prefix. The stream may have
+	// queued those same epochs while catch-up ran.
+	if eng.lastEpoch+1 > gate.next {
+		gate.next = eng.lastEpoch + 1
+	}
 	for {
 		select {
 		case <-s.stop:
@@ -194,6 +211,10 @@ func (s *Server) runEpochs(eng *Engine) {
 				case s.results <- batch:
 				case <-s.stop:
 					return
+				default:
+					// A restarted replica may apply epochs before the
+					// sequencer reconnects. Do not stall the executor, or
+					// DumpState and later epochs wait behind a full buffer.
 				}
 			}
 		case cmd := <-s.ingress:
@@ -232,12 +253,22 @@ func (s *Server) EpochStream(stream pb.Ledger_EpochStreamServer) error {
 				errCh <- status.Errorf(codes.FailedPrecondition, "shard: stale term %d", ep.GetTerm())
 				return
 			}
-			if ep.GetNumber() > s.nextExpected() {
+			// Fetch only when this stream skipped a number. Apply lag is
+			// not a gap: epochs already queued still have to run in order.
+			if ep.GetNumber() > s.nextQueuedSeq() {
 				s.fetchFrom(ep.GetNumber())
+			}
+			if ep.GetNumber() < s.nextQueuedSeq() {
+				continue
+			}
+			if ep.GetNumber() > s.nextQueuedSeq() {
+				// The gap is still open. Do not apply past it.
+				continue
 			}
 			converted := EpochFromProto(ep)
 			select {
 			case s.epochs <- converted:
+				s.noteQueued(converted.Number)
 			case <-s.stop:
 				errCh <- nil
 				return

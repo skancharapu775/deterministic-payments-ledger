@@ -279,8 +279,28 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Symptom: Replicated Calvin at 8k/s with escrow on and no fault, `bench/results/e4-calvin8k-nofault-20261226T172751Z/`, failed I3: `shard 0 slice acct-000333 dump 665 replay 333; shard 1 slice acct-000333 dump 4735 replay 5067`. A later 8s run left every shard at `digest_epoch` 953 while the collected epoch log held 954 records. Follower 2's epoch log had 954 records; the leader's had 953.
 - How it was found: I3 after an otherwise drained 8k/s run. The last logged operation was `REBALANCE` of `acct-000333` from shard 0 to shard 1. Replay applied it; the dumps did not.
 - Root cause: `raftseq.Node.Stop` stopped the Raft loop before `Sequencer.Close`. A commit that followers had already applied could still be waiting on the leader. The leader then timed out the propose, never sent that epoch, and the checker collected the longer follower log.
-- Fix: HASH. `Node.Stop` closes the sequencer first, while Raft is still applying, then stops the Raft loop. I3 also fails when a shard `digest_epoch` does not match the end of the log. `TestStopDeliversTheLastCommittedEpoch`.
+- Fix: acf9732. `Node.Stop` closes the sequencer first, while Raft is still applying, then stops the Raft loop. I3 also fails when a shard `digest_epoch` does not match the end of the log. `TestStopDeliversTheLastCommittedEpoch`.
 - Invariant protected: I3
+- What I learned:
+- Status: resolved
+
+## BUG-028: apply lag looked like a missing epoch, and FetchEpochs blocked on a frozen leader
+- Date / milestone: 2026-12-26 / raft-failover
+- Symptom: After a sequencer leader kill, replicated Calvin at 2k/s drained slowly or not at the offered rate. `bench/results/e4-20261226T173814Z/` completed with checker PASS but only 1629 ok/s and 9.3s drain on zipf seed 1. A later escrow-off kill `bench/results/e4-diag-escrowoff-20261226T174339Z/` drained in 5.5s with p99 5.9s. SIGSTOP of the leader left FetchEpochs hung on that process.
+- How it was found: E4 Calvin leader-kill runs after BUG-027. Shard traces fetched whenever `epoch.Number > lastApplied+1`, including when later epochs were already queued and apply was behind. `fetchFrom` used one 3s deadline across every sequencer address, so a SIGSTOP leader that still held TCP consumed the deadline before the new leader was asked. A 40s epoch log also exceeded the default 4 MiB gRPC message size.
+- Root cause: Gap detection used apply progress instead of the next queued epoch number. Fetch opened a new connection per attempt and did not bound each sequencer separately. The sequencer process still used the default gRPC message size, so catch-up FetchEpochs of a long log failed.
+- Fix: HASH. `Server.nextQueuedSeq` / `noteQueued` track the stream queue. `EpochStream` fetches only when the stream skipped a number and does not apply past an open gap. `fetchEpochs` reuses connections, gives each sequencer 400 ms, and skips a frozen peer. `cmd/sequencer` raises send/recv limits to 256 MiB. `TestInOrderEpochsDoNotFetchWhenApplyLags`, `TestFetchEpochsSkipsAFrozenSequencer`.
+- Invariant protected: I3
+- What I learned:
+- Status: resolved
+
+## BUG-029: a restarted replica missed decisions and stalled DumpState
+- Date / milestone: 2026-12-26 / raft-failover
+- Symptom: Calvin shard-replica kill `bench/results/e4-20261226T182052Z/` completed 788 ok/s at 39% success. The checker then failed I1/I2: `shard 0 (127.0.0.1:50051): rpc error: code = DeadlineExceeded`. Later replica-kill diagnostics through `bench/results/e4-diag-replicakill6-20261226T183116Z/` still timed out dumping shard 0 even when loadgen itself drained.
+- How it was found: `PHASE=calvin-faults` replica kill after the fetch fix. Restarted shard 0 logged a second listen, then DumpState never returned. Cross-shard payments on the restarted replica waited forever for ExchangeChecks sent while it was down.
+- Root cause: Catch-up fetched peer decisions once, before live peers had applied the last fetched epoch, and never fetched again. The restarted replica applied the committed prefix while no sequencer stream was reading results; the 64-slot result buffer filled and the executor stopped, so DumpState queued behind apply. Catch-up also replayed epochs the stream had already queued. The checker treated DeadlineExceeded as a permanent failure and stopped retrying.
+- Fix: HASH. `catchUp` waits until a live peer's `digest_epoch` covers the fetched prefix, then fetches decisions again after replay. `Engine.waitDecision` calls `FetchMissing` while a decision wait is outstanding. `runEpochs` starts the gate after `lastEpoch` and drops a result rather than blocking when no stream is reading. `bench/run.sh` retries the checker on DeadlineExceeded. `TestReplicasMatchDigestsAndCatchUp`.
+- Invariant protected: I3, I4
 - What I learned:
 - Status: resolved
 

@@ -94,7 +94,10 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	gs := grpc.NewServer()
+	gs := grpc.NewServer(
+		grpc.MaxRecvMsgSize(256<<20),
+		grpc.MaxSendMsgSize(256<<20),
+	)
 
 	if *raftID != 0 {
 		if *raftLog == "" {
