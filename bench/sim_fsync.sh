@@ -6,6 +6,11 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
+if [[ -z "${BENCH_CAFFEINATED:-}" ]]; then
+  export BENCH_CAFFEINATED=1
+  exec caffeinate -dims "$0" "$@"
+fi
+
 if ! pmset -g batt 2>/dev/null | grep -q "AC Power"; then
   echo "sim-fsync: pmset does not report AC Power" >&2
   pmset -g batt >&2 || true
@@ -142,6 +147,19 @@ run_point() {
     echo "no result for $label rc=$rc" >&2
     return 1
   fi
+  if python3 - "$result" <<'PY'
+import json, sys
+status = json.load(open(sys.argv[1]))["metrics"].get("status") or ""
+sys.exit(0 if status.startswith("aborted") else 1)
+PY
+  then
+    echo "aborted $label; not recording a sweep point" >&2
+    if ! pmset -g batt 2>/dev/null | grep -q "AC Power"; then
+      echo "sim-fsync: left AC Power after abort" >&2
+      exit 1
+    fi
+    return 0
+  fi
   collect "$label" "$result"
 }
 
@@ -176,4 +194,26 @@ if [[ "${PHASE:-sweep}" == "sweep" || "${PHASE:-sweep}" == "all" ]]; then
   done
 fi
 
-echo "SIM SWEEP DONE out=$OUT"
+# False-rejection comparison: static vs static-periodic vs escrow on at one rate
+# below every sim-1ms capacity knee (same rule as phase C c5).
+if [[ "${PHASE:-sweep}" == "e2" || "${PHASE:-sweep}" == "all" ]]; then
+  LAT=1ms
+  E2_RATE="${E2_RATE:-$("$ROOT/bench/compute_sim_e2_rate.py" "$SUMMARY")}"
+  echo "E2 sim 1ms rate=$E2_RATE (below knee)"
+  PAYER=zipf
+  MODE=sequencer
+  TWOPC_ESCROW=off
+  TWOPC_PREPARE=sequential
+  TWOPC_POLICY=wait-sorted
+  WAIT_MODE=account
+  RATE="$E2_RATE"
+  for esc in static static-periodic on; do
+    for seed in 1 2 3; do
+      SEED="$seed"
+      ESCROW="$esc"
+      run_point "sim 1ms e2 ${esc} zipf cross50 seed${seed} ${E2_RATE}"
+    done
+  done
+fi
+
+echo "SIM SWEEP DONE out=$OUT phase=${PHASE:-sweep}"
