@@ -249,7 +249,17 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Symptom: Preflight `bench/results/e4-preflight-20261226T171330Z/` killed `127.0.0.1:50082`, but sequencer 2's epoch log still held the full run and no other node logged `became leader`. The 2PC half completed 3137 of 29980 payments, 26843 unknown outcomes, then I5 failed `key "1-2" applied twice` even though each shard log had that key once. The checker retry loop then exhausted local ports (`can't assign requested address`).
 - How it was found: 15s failover preflight after the replicated Calvin smoke. `lsof -ti :port` lists clients as well as the listener. Loadgen 2PC dialer captured one coordinator per payment, so retries never left a killed coordinator. `check.Check2PCI5` used one seen-map for every shard.
 - Root cause: Three separate faults. The kill helper did not require `LISTEN`. A 2PC payment kept the coordinator chosen on the first attempt. I5 treated a cross-shard commit, which writes the client key on both participants, as a double apply.
-- Fix: `bench_pid_on_port` selects the listener. 2PC loadgen rotates coordinator after an RPC error. `Check2PCI5` keys on `(shard, key)`. Recover resends and presumed-aborts in parallel so a restarted coordinator listens sooner. The checker settle loop retries only connection or settle failures.
+- Fix: fcdc712. `bench_pid_on_port` selects the listener. 2PC loadgen rotates coordinator after an RPC error. `Check2PCI5` keys on `(shard, key)`. Recover resends and presumed-aborts in parallel so a restarted coordinator listens sooner. The checker settle loop retries only connection or settle failures.
+- Invariant protected: I5
+- What I learned:
+- Status: resolved
+
+## BUG-025: 2PC failover sent every payment to coordinator 0, and Recover never finished listening
+- Date / milestone: 2026-12-26 / raft-failover
+- Symptom: Preflight `bench/results/e4-preflight2-20261226T171851Z/` Calvin leader kill passed I1–I6 with 29978/29980 ok. The 2PC half completed 1021 of 29980 payments, 28959 unknown outcomes, and 211188 retries. Coordinator 1's decision log held 126 txns against coordinator 0's 1297. Restart of coordinator 0 timed out waiting for `127.0.0.1:50071`. The restarted process later logged `listening` only after Recover, and Recover kept retrying commits while local ports were exhausted (`can't assign requested address`).
+- How it was found: 15s 2PC coordinator-kill preflight after BUG-024. `internal/loadgen.dialTargets` kept one global coordinator index starting at 0, so every payment used coordinator 0 until an error, and concurrent errors ping-ponged the index back onto the dead process. `commitUntilDone` ignored context cancellation, so Recover's 30s deadline never returned and `cmd/coordinator` listened only after Recover.
+- Root cause: The BUG-024 rotation used a shared index instead of the original per-payment round robin, and it advanced that index on every error, including errors from a coordinator the generator had already left. Recover reused the live commit retry loop, which is intentionally unbounded.
+- Fix: HASH. Each 2PC payment round-robins to a coordinator and, on RPC error, that payment alone moves to the next coordinator. `commitUntilDone` stops when Recover's context ends. Recover returns that error, and the coordinator still listens so shards holding PREPARED can inquire. The bench fails the run if the restarted coordinator does not listen.
 - Invariant protected: I5
 - What I learned:
 - Status: resolved

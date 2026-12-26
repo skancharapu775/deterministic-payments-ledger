@@ -135,3 +135,50 @@ func TestRetriesDisabledKeepsSingleAttempt(t *testing.T) {
 		t.Fatalf("rejections = %v, want rpc_error for every payment", st.RejectionsByReason)
 	}
 }
+
+type countingCoordinator struct {
+	pb.UnimplementedCoordinatorServer
+	fail  bool
+	total atomic.Int64
+}
+
+func (c *countingCoordinator) Transfer(ctx context.Context, req *pb.TransferRequest) (*pb.TransferResult, error) {
+	c.total.Add(1)
+	if c.fail {
+		return nil, status.Error(codes.Unavailable, "coordinator down")
+	}
+	return &pb.TransferResult{Ok: true}, nil
+}
+
+func startCoordinator(t *testing.T, fail bool) (*countingCoordinator, string) {
+	t.Helper()
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &countingCoordinator{fail: fail}
+	gs := grpc.NewServer()
+	pb.RegisterCoordinatorServer(gs, c)
+	go func() { _ = gs.Serve(lis) }()
+	t.Cleanup(gs.Stop)
+	return c, lis.Addr().String()
+}
+
+func Test2PCRetriesMoveToTheOtherCoordinator(t *testing.T) {
+	down, downAddr := startCoordinator(t, true)
+	up, upAddr := startCoordinator(t, false)
+	cfg := retryCfg(downAddr, 2*time.Second)
+	cfg.Mode = Mode2PC
+	cfg.Targets = []string{downAddr, upAddr}
+	cfg.Duration = 200 * time.Millisecond
+	st, err := Run(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Scheduled == 0 || st.OK != st.Scheduled || st.UnknownOutcomes != 0 {
+		t.Fatalf("scheduled=%d ok=%d unknown=%d down=%d up=%d", st.Scheduled, st.OK, st.UnknownOutcomes, down.total.Load(), up.total.Load())
+	}
+	if down.total.Load() == 0 || up.total.Load() == 0 {
+		t.Fatalf("traffic down=%d up=%d, want both coordinators used", down.total.Load(), up.total.Load())
+	}
+}

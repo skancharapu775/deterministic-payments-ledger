@@ -374,11 +374,16 @@ var (
 	commitBackoffMax     = time.Second
 )
 
-// commitUntilDone retries Commit until the shard answers. There is no
-// overall deadline: a decided transaction may only move forward.
+// commitUntilDone retries Commit until the shard answers or ctx ends.
+// Live commits pass a context that is never canceled, so a decided
+// transaction still moves forward after the client gives up. Recover
+// passes a deadline so a restarted coordinator can listen.
 func commitUntilDone(ctx context.Context, shard pb.LedgerClient, txn, account string) *pb.TxnAck {
 	backoff := commitBackoffMin
 	for attempt := 1; ; attempt++ {
+		if ctx.Err() != nil {
+			return &pb.TxnAck{Ok: false, Reason: "canceled"}
+		}
 		attemptCtx, cancel := context.WithTimeout(ctx, commitAttemptTimeout)
 		ack, err := shard.Commit(attemptCtx, &pb.TxnAccount{TxnId: txn, Account: account})
 		cancel()
@@ -388,7 +393,13 @@ func commitUntilDone(ctx context.Context, shard pb.LedgerClient, txn, account st
 		if attempt == 1 || attempt%10 == 0 {
 			log.Printf("coordinator: txn %s commit on %s attempt %d failed, retrying: %v", txn, account, attempt, err)
 		}
-		time.Sleep(backoff)
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return &pb.TxnAck{Ok: false, Reason: "canceled"}
+		case <-timer.C:
+		}
 		backoff = min(2*backoff, commitBackoffMax)
 	}
 }

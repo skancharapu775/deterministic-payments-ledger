@@ -2,6 +2,7 @@ package coordinator
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -74,5 +75,32 @@ func TestRecoverResendsUnackedCommit(t *testing.T) {
 	ack, err := c2.QueryTxn(ctx, &pb.TxnAccount{TxnId: "c0-1"})
 	if err != nil || !ack.GetOk() {
 		t.Fatalf("query: %v %+v", err, ack)
+	}
+}
+
+func TestRecoverReturnsWhenShardsStayDown(t *testing.T) {
+	old := recoverTimeout
+	recoverTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { recoverTimeout = old })
+	oldTimeout, oldMin, oldMax := commitAttemptTimeout, commitBackoffMin, commitBackoffMax
+	commitAttemptTimeout, commitBackoffMin, commitBackoffMax = 30*time.Millisecond, time.Millisecond, 5*time.Millisecond
+	t.Cleanup(func() { commitAttemptTimeout, commitBackoffMin, commitBackoffMax = oldTimeout, oldMin, oldMax })
+
+	path := filepath.Join(t.TempDir(), "decision.log")
+	if err := os.WriteFile(path, []byte("{\"kind\":\"prepare\",\"txn\":\"c0-1\",\"from\":\"acct-000000\",\"to\":\"acct-000001\"}\n{\"kind\":\"commit\",\"txn\":\"c0-1\",\"from\":\"acct-000000\",\"to\":\"acct-000001\"}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Dial("c0", []string{"127.0.0.1:1", "127.0.0.1:2"}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	start := time.Now()
+	err = c.Recover(path, false, 0, 0)
+	if err == nil {
+		t.Fatal("recover succeeded with unreachable shards")
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatalf("recover took %s", time.Since(start))
 	}
 }

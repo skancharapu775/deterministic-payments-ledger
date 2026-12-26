@@ -641,18 +641,16 @@ func dialTargets(cfg Config) (func(shardID int) transferFunc, func(), error) {
 			conns[i] = conn
 			clients[i] = pb.NewCoordinatorClient(conn)
 		}
-		var mu sync.Mutex
-		cur := 0
+		var next atomic.Uint64
 		return func(int) transferFunc {
+			// Each payment keeps its own coordinator. A retry after an RPC
+			// error moves that payment to the next coordinator, so a killed
+			// process does not pin every later attempt.
+			idx := int(next.Add(1)-1) % len(clients)
 			return func(ctx context.Context, req *pb.TransferRequest) (*pb.TransferResult, error) {
-				mu.Lock()
-				idx := cur
-				mu.Unlock()
 				res, err := clients[idx].Transfer(ctx, req)
 				if err != nil {
-					mu.Lock()
-					cur = (idx + 1) % len(clients)
-					mu.Unlock()
+					idx = (idx + 1) % len(clients)
 				}
 				return res, err
 			}

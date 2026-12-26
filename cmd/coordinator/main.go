@@ -52,7 +52,8 @@ func main() {
 	if *decisionLog != "" {
 		if _, err := os.Stat(*decisionLog); err == nil {
 			if err := co.Recover(*decisionLog, fsyncOn, *groupDelay, simLatency); err != nil {
-				log.Fatal(err)
+				// Listen anyway so shards holding PREPARED can inquire.
+				log.Printf("coordinator recover: %v", err)
 			}
 		} else if err := co.OpenDecisionLogSimulated(*decisionLog, fsyncOn, *groupDelay, simLatency); err != nil {
 			log.Fatal(err)

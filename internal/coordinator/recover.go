@@ -15,6 +15,10 @@ import (
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/shardmap"
 )
 
+// recoverTimeout bounds resend and presumed-abort during Recover.
+// Tests shorten it.
+var recoverTimeout = 30 * time.Second
+
 type decisionRec struct {
 	kind string
 	txn  string
@@ -75,7 +79,7 @@ func (c *Coordinator) Recover(path string, sync bool, maxDelay, simLatency time.
 		return err
 	}
 	c.decision = w
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), recoverTimeout)
 	defer cancel()
 	var wg stdsync.WaitGroup
 	sem := make(chan struct{}, 32)
@@ -103,14 +107,17 @@ func (c *Coordinator) Recover(path string, sync bool, maxDelay, simLatency time.
 		}(d)
 	}
 	wg.Wait()
-	return nil
+	return ctx.Err()
 }
 
 func (c *Coordinator) resendCommit(ctx context.Context, d *decisionRec) {
 	fromShard := shardmap.ShardOf(d.from, c.numShards)
 	toShard := shardmap.ShardOf(d.to, c.numShards)
-	commitUntilDone(ctx, c.shards[fromShard], d.txn, d.from)
-	commitUntilDone(ctx, c.shards[toShard], d.txn, d.to)
+	a1 := commitUntilDone(ctx, c.shards[fromShard], d.txn, d.from)
+	a2 := commitUntilDone(ctx, c.shards[toShard], d.txn, d.to)
+	if !a1.GetOk() || !a2.GetOk() {
+		return
+	}
 	c.remember(d.txn, "commit")
 	if c.decision != nil {
 		_ = c.decision.Append(map[string]any{"kind": "ack", "txn": d.txn, "from": d.from, "to": d.to})

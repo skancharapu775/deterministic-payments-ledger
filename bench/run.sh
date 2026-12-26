@@ -270,7 +270,10 @@ LOADGEN_RC=$?
 set -e
 BENCH_LOADGEN_PIDS=()
 if [[ -n "${FAULT_PID:-}" ]]; then
-  wait "$FAULT_PID" 2>/dev/null || true
+  if ! wait "$FAULT_PID"; then
+    echo "bench: fault injection failed" >&2
+    exit 1
+  fi
 fi
 if (( ABORTED == 0 && LOADGEN_RC != 0 )); then
   exit "$LOADGEN_RC"

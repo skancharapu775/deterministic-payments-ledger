@@ -96,10 +96,11 @@ bench_cleanup() {
 
 bench_wait_tcp() {
   local addr="$1"
+  local tries="${2:-100}"
   local host="${addr%:*}"
   local port="${addr##*:}"
   local i
-  for ((i = 0; i < 100; i++)); do
+  for ((i = 0; i < tries; i++)); do
     if nc -z "$host" "$port" >/dev/null 2>&1; then
       return 0
     fi
@@ -318,7 +319,11 @@ bench_restart_coordinator() {
     -group-commit-max-delay "${GROUP_COMMIT_MAX_DELAY:-0}" \
     >>"${log_dir}/coordinator-${i}.log" 2>&1 &
   BENCH_EXTRA_PIDS[$i]="$!"
-  bench_wait_tcp "$addr"
+  # Recover may resend unacked commits before the process listens.
+  if ! bench_wait_tcp "$addr" 400; then
+    echo "bench: restarted coordinator $addr did not listen" >&2
+    return 1
+  fi
 }
 
 # Restarts one sequencer replica on the same Raft log.
