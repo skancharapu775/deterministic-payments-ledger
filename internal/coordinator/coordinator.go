@@ -7,6 +7,8 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"math/rand/v2"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -14,9 +16,22 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/durablelog"
 	pb "github.com/skancharapu775/deterministic-payments-ledger/internal/proto"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/rpcdelay"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/shardmap"
+)
+
+// Prepare modes and lock policies.
+const (
+	PrepareSequential = "sequential"
+	PrepareParallel   = "parallel"
+	PolicyWaitSorted  = "wait-sorted"
+	PolicyNoWait      = "no-wait"
+	PolicyWaitDie     = "wait-die"
+
+	ReasonLockConflict = "lock_conflict"
+	ReasonWaitDie      = "wait_die"
 )
 
 // Coordinator implements the Coordinator gRPC service.
@@ -27,14 +42,55 @@ type Coordinator struct {
 	shards    []pb.LedgerClient
 	conns     []*grpc.ClientConn
 	seq       atomic.Uint64
+	clock     atomic.Uint64
+	prepare   string
+	policy    string
+	stampBase int64
+	decision  *durablelog.Writer
+	restarts  atomic.Uint64
+	attempts  atomic.Uint64
 }
 
-// Dial connects to every shard.
+// OpenDecisionLog records each commit decision before commits are sent.
+// fsync true waits for the disk before the commit decision is sent.
+func (c *Coordinator) OpenDecisionLog(path string, fsync bool) error {
+	return c.OpenDecisionLogDelayed(path, fsync, 0)
+}
+
+// OpenDecisionLogDelayed is OpenDecisionLog with a group-commit gathering delay.
+func (c *Coordinator) OpenDecisionLogDelayed(path string, fsync bool, maxDelay time.Duration) error {
+	if path == "" {
+		return nil
+	}
+	w, err := durablelog.CreateDelayed(path, fsync, maxDelay)
+	if err != nil {
+		return err
+	}
+	c.decision = w
+	return nil
+}
+
+// Dial connects to every shard. The default 2PC mode is sequential prepares
+// in account-ID order, waiting for a held lock.
 func Dial(id string, shardAddrs []string, injectDelay time.Duration) (*Coordinator, error) {
+	return DialWith(id, shardAddrs, injectDelay, PrepareSequential, PolicyWaitSorted)
+}
+
+// DialWith connects to every shard and sets the prepare mode and lock policy.
+func DialWith(id string, shardAddrs []string, injectDelay time.Duration, prepare, policy string) (*Coordinator, error) {
 	if len(shardAddrs) == 0 {
 		return nil, fmt.Errorf("coordinator: shard addresses required")
 	}
-	c := &Coordinator{id: id, numShards: len(shardAddrs)}
+	if err := checkMode(prepare, policy); err != nil {
+		return nil, err
+	}
+	c := &Coordinator{
+		id:        id,
+		numShards: len(shardAddrs),
+		prepare:   prepare,
+		policy:    policy,
+		stampBase: coordinatorStamp(id),
+	}
 	for i, addr := range shardAddrs {
 		opts := []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
 		opts = append(opts, rpcdelay.DialOptions(injectDelay)...)
@@ -49,11 +105,61 @@ func Dial(id string, shardAddrs []string, injectDelay time.Duration) (*Coordinat
 	return c, nil
 }
 
-// Close closes shard connections.
+func checkMode(prepare, policy string) error {
+	switch prepare {
+	case PrepareSequential:
+		if policy != PolicyWaitSorted {
+			return fmt.Errorf("coordinator: sequential prepares require policy %s", PolicyWaitSorted)
+		}
+	case PrepareParallel:
+		if policy != PolicyNoWait && policy != PolicyWaitDie {
+			return fmt.Errorf("coordinator: parallel prepares require policy %s or %s", PolicyNoWait, PolicyWaitDie)
+		}
+	default:
+		return fmt.Errorf("coordinator: prepare mode must be %s or %s", PrepareSequential, PrepareParallel)
+	}
+	return nil
+}
+
+// coordinatorStamp puts each coordinator in its own timestamp band so two
+// processes can issue wait-die timestamps without sharing a clock.
+func coordinatorStamp(id string) int64 {
+	var h uint64 = 1469598103934665603
+	for i := 0; i < len(id); i++ {
+		h ^= uint64(id[i])
+		h *= 1099511628211
+	}
+	// Keep the sign bit clear so timestamp order matches numeric order.
+	return int64((h>>17)<<32) & 0x7fffffffffffffff
+}
+
+func (c *Coordinator) nextTimestamp() int64 {
+	return c.stampBase | int64(c.clock.Add(1))
+}
+
+func (c *Coordinator) lockPolicy() string {
+	switch c.policy {
+	case PolicyNoWait:
+		return "no-wait"
+	case PolicyWaitDie:
+		return "wait-die"
+	default:
+		return "wait"
+	}
+}
+
+// Close closes shard connections and the decision log.
 func (c *Coordinator) Close() {
 	for _, conn := range c.conns {
 		_ = conn.Close()
 	}
+	_ = c.decision.Close()
+}
+
+// RestartStats reports wait-die restarts. Attempts counts client transfers
+// that entered the wait-die retry loop.
+func (c *Coordinator) RestartStats() (attempts, restarts uint64) {
+	return c.attempts.Load(), c.restarts.Load()
 }
 
 // Transfer executes one payment.
@@ -66,12 +172,35 @@ func (c *Coordinator) Transfer(ctx context.Context, req *pb.TransferRequest) (*p
 	if fromShard == toShard {
 		return c.shards[fromShard].Transfer(ctx, req)
 	}
-	return c.crossShard(ctx, req, fromShard, toShard)
+	if c.policy != PolicyWaitDie {
+		res, _, err := c.crossShard(ctx, req, fromShard, toShard, c.nextTimestamp())
+		return res, err
+	}
+	// Wait-die keeps the timestamp assigned to this client request. A younger
+	// prepare that is refused retries the whole transaction after a short
+	// randomized backoff, until the request deadline.
+	ts := c.nextTimestamp()
+	c.attempts.Add(1)
+	for {
+		res, retry, err := c.crossShard(ctx, req, fromShard, toShard, ts)
+		if err != nil || !retry {
+			return res, err
+		}
+		c.restarts.Add(1)
+		backoff := time.Duration(500+rand.IntN(1500)) * time.Microsecond
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, status.FromContextError(ctx.Err()).Err()
+		case <-timer.C:
+		}
+	}
 }
 
-func (c *Coordinator) crossShard(ctx context.Context, req *pb.TransferRequest, fromShard, toShard int) (*pb.TransferResult, error) {
+func (c *Coordinator) crossShard(ctx context.Context, req *pb.TransferRequest, fromShard, toShard int, ts int64) (*pb.TransferResult, bool, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, status.FromContextError(err).Err()
+		return nil, false, status.FromContextError(err).Err()
 	}
 	txn := fmt.Sprintf("%s-%d", c.id, c.seq.Add(1))
 	// Until the commit phase starts, any exit (failed prepare, RPC error,
@@ -79,10 +208,21 @@ func (c *Coordinator) crossShard(ctx context.Context, req *pb.TransferRequest, f
 	committing := false
 	defer func() {
 		if !committing {
+			// Presumed abort: the decision is not logged. Both participants
+			// are aborted together, and each abort is retried until the shard answers.
 			abortCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 			defer cancel()
-			_, _ = c.shards[fromShard].Abort(abortCtx, &pb.TxnAccount{TxnId: txn, Account: req.GetFrom()})
-			_, _ = c.shards[toShard].Abort(abortCtx, &pb.TxnAccount{TxnId: txn, Account: req.GetTo()})
+			var aborts sync.WaitGroup
+			aborts.Add(2)
+			go func() {
+				defer aborts.Done()
+				abortUntilDone(abortCtx, c.shards[fromShard], txn, req.GetFrom())
+			}()
+			go func() {
+				defer aborts.Done()
+				abortUntilDone(abortCtx, c.shards[toShard], txn, req.GetTo())
+			}()
+			aborts.Wait()
 		}
 	}()
 	first, second := req.GetFrom(), req.GetTo()
@@ -100,36 +240,82 @@ func (c *Coordinator) crossShard(ctx context.Context, req *pb.TransferRequest, f
 			Account:     account,
 			AmountCents: req.GetAmountCents(),
 			Debit:       debit,
+			LockPolicy:  c.lockPolicy(),
+			Timestamp:   ts,
 		})
 	}
-	r1, err := prep(first, firstShard, firstDebit)
-	if err != nil {
-		return nil, err
+	var r1, r2 *pb.PrepareResult
+	var err1, err2 error
+	if c.prepare == PrepareParallel {
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			r1, err1 = prep(req.GetFrom(), fromShard, true)
+		}()
+		go func() {
+			defer wg.Done()
+			r2, err2 = prep(req.GetTo(), toShard, false)
+		}()
+		wg.Wait()
+	} else {
+		r1, err1 = prep(first, firstShard, firstDebit)
+		if err1 == nil && r1.GetOk() {
+			r2, err2 = prep(second, secondShard, secondDebit)
+		}
 	}
-	if !r1.GetOk() {
-		return &pb.TransferResult{Ok: false, Reason: r1.GetReason()}, nil
+	if err1 != nil {
+		return nil, false, err1
 	}
-	r2, err := prep(second, secondShard, secondDebit)
-	if err != nil {
-		return nil, err
+	if err2 != nil {
+		return nil, false, err2
 	}
-	if !r2.GetOk() {
-		return &pb.TransferResult{Ok: false, Reason: r2.GetReason()}, nil
+	if r1 != nil && !r1.GetOk() {
+		return c.prepareFailed(r1.GetReason())
+	}
+	if r2 != nil && !r2.GetOk() {
+		return c.prepareFailed(r2.GetReason())
+	}
+	if r1 == nil || r2 == nil {
+		return &pb.TransferResult{Ok: false, Reason: "prepare_failed"}, false, nil
 	}
 	if err := ctx.Err(); err != nil {
 		// The client gave up while we held both locks. Release them
 		// rather than commit a transfer nobody is waiting for.
-		return nil, status.FromContextError(err).Err()
+		return nil, false, status.FromContextError(err).Err()
 	}
 
 	// Both prepares succeeded, so the transfer is decided. Finish both
 	// commits no matter how long it takes or whether the client is still
 	// waiting: Abort cannot undo a debit that already committed, and a
 	// commit that might have applied cannot be treated as failed.
+	if c.decision != nil {
+		err := c.decision.Append(map[string]any{
+			"kind": "commit",
+			"txn":  txn,
+			"from": req.GetFrom(),
+			"to":   req.GetTo(),
+		})
+		if err != nil {
+			return nil, false, err
+		}
+	}
 	committing = true
 	commitCtx := context.WithoutCancel(ctx)
-	c1 := commitUntilDone(commitCtx, c.shards[fromShard], txn, req.GetFrom())
-	c2 := commitUntilDone(commitCtx, c.shards[toShard], txn, req.GetTo())
+	// Both shards already voted yes. Send the two commits together; each
+	// one is still retried until that shard answers.
+	var c1, c2 *pb.TxnAck
+	var commits sync.WaitGroup
+	commits.Add(2)
+	go func() {
+		defer commits.Done()
+		c1 = commitUntilDone(commitCtx, c.shards[fromShard], txn, req.GetFrom())
+	}()
+	go func() {
+		defer commits.Done()
+		c2 = commitUntilDone(commitCtx, c.shards[toShard], txn, req.GetTo())
+	}()
+	commits.Wait()
 	if !c1.GetOk() || !c2.GetOk() {
 		// Commit is idempotent and both sides hold the lock, so this
 		// should not happen; if it does, I2 is at risk.
@@ -138,9 +324,19 @@ func (c *Coordinator) crossShard(ctx context.Context, req *pb.TransferRequest, f
 		if reason == "" {
 			reason = c2.GetReason()
 		}
-		return &pb.TransferResult{Ok: false, Reason: reason}, nil
+		return &pb.TransferResult{Ok: false, Reason: reason}, false, nil
 	}
-	return &pb.TransferResult{Ok: true}, nil
+	return &pb.TransferResult{Ok: true}, false, nil
+}
+
+func (c *Coordinator) prepareFailed(reason string) (*pb.TransferResult, bool, error) {
+	if c.policy == PolicyWaitDie && reason == ReasonWaitDie {
+		return nil, true, nil
+	}
+	if reason == "" {
+		reason = "prepare_failed"
+	}
+	return &pb.TransferResult{Ok: false, Reason: reason}, false, nil
 }
 
 // Commit retry timing. Variables so tests can shorten them.
@@ -165,6 +361,28 @@ func commitUntilDone(ctx context.Context, shard pb.LedgerClient, txn, account st
 			log.Printf("coordinator: txn %s commit on %s attempt %d failed, retrying: %v", txn, account, attempt, err)
 		}
 		time.Sleep(backoff)
+		backoff = min(2*backoff, commitBackoffMax)
+	}
+}
+
+// abortUntilDone retries Abort until the shard answers or ctx ends.
+// A lost abort would leave a lock held, so the coordinator keeps trying.
+func abortUntilDone(ctx context.Context, shard pb.LedgerClient, txn, account string) {
+	backoff := commitBackoffMin
+	for {
+		attemptCtx, cancel := context.WithTimeout(ctx, commitAttemptTimeout)
+		_, err := shard.Abort(attemptCtx, &pb.TxnAccount{TxnId: txn, Account: account})
+		cancel()
+		if err == nil || ctx.Err() != nil {
+			return
+		}
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
 		backoff = min(2*backoff, commitBackoffMax)
 	}
 }

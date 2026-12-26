@@ -1,0 +1,97 @@
+{
+  "timestamp": "20261225T211519Z",
+  "label": "twopc-fairness 2pc parallel wait-die escrow-off s1 6000",
+  "git": {
+    "commit": "04a746327584df37ca475118bf9d6850e704ed05",
+    "dirty": true
+  },
+  "machine": {
+    "os": "darwin",
+    "arch": "arm64",
+    "cpu_model": "Apple M5",
+    "num_cpu": 10,
+    "go_version": "go1.27.3"
+  },
+  "config": {
+    "num_shards": 4,
+    "accounts_per_shard": 1000,
+    "starting_balance_cents": 10000000,
+    "rate_per_sec": 6000,
+    "duration_sec": 15,
+    "seed": 1,
+    "payer_mode": "zipf",
+    "zipf_s": 1.2,
+    "hot_placement": "hashed",
+    "min_amount_cents": 1,
+    "max_amount_cents": 100,
+    "shard_addrs": [
+      "127.0.0.1:50051",
+      "127.0.0.1:50052",
+      "127.0.0.1:50053",
+      "127.0.0.1:50054"
+    ],
+    "mode": "2pc",
+    "cross_shard_pct": 50,
+    "epoch_ms": 5,
+    "inject_delay": "500µs",
+    "request_timeout": "2m0s",
+    "max_drain": "1m0s",
+    "dedupe_epochs": 4000,
+    "escrow": "off",
+    "hot_accounts": 10,
+    "rebalance_threshold": 0.25,
+    "rebalance_every_epochs": 40,
+    "hot_balances": "acct-000872=1175487,acct-001877=511661,acct-002090=314538,acct-000592=222714,acct-000309=170394,acct-002459=136911,acct-003889=113789,acct-003463=96942,acct-001645=84165,acct-000333=74169",
+    "twopc_prepare": "parallel",
+    "twopc_policy": "wait-die",
+    "fsync": "on",
+    "twopc_escrow": "off"
+  },
+  "metrics": {
+    "status": "saturated: did not drain",
+    "in_flight": 81272,
+    "throughput_ok_per_sec": 573.4666666666667,
+    "drain_seconds": 60.002135208,
+    "p50_micros": 60030975,
+    "p99_micros": 60030975,
+    "p999_micros": 60030975,
+    "ok_p50_micros": 14671871,
+    "ok_p99_micros": 60030975,
+    "ok_p999_micros": 60030975,
+    "scheduled": 89874,
+    "completed": 8602,
+    "ok": 8602,
+    "rejections_by_reason": {},
+    "cpu_seconds": {
+      "coordinator0": 39.47,
+      "coordinator1": 44.93,
+      "shard0": 21.29,
+      "shard1": 18.52,
+      "shard2": 19.5,
+      "shard3": 16.84
+    }
+  },
+  "checker": {
+    "pass": true,
+    "invariants": [
+      {
+        "id": "I1",
+        "pass": true,
+        "detail": "all 4000 balances \u003e= 0"
+      },
+      {
+        "id": "I2",
+        "pass": true,
+        "detail": "total 39902900770 cents"
+      },
+      {
+        "id": "ACCOUNTS",
+        "pass": true,
+        "detail": "4000 accounts"
+      }
+    ],
+    "expected_total_cents": 39902900770,
+    "actual_total_cents": 39902900770,
+    "accounts": 4000
+  }
+}

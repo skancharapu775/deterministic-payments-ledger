@@ -1,0 +1,75 @@
+// Package durablelog appends JSON records for the 2PC prepare and decision logs.
+// Every write goes through groupcommit.
+package durablelog
+
+import (
+	"encoding/json"
+	"time"
+
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/groupcommit"
+)
+
+// Writer appends one JSON record per line.
+type Writer struct {
+	log *groupcommit.Log
+}
+
+// Stats summarizes one log's durability cost.
+type Stats = groupcommit.Stats
+
+// Create truncates path. When sync is true, each forced append is durable before it returns.
+func Create(path string, sync bool) (*Writer, error) {
+	return CreateDelayed(path, sync, 0)
+}
+
+// CreateDelayed is Create with a group-commit gathering delay.
+func CreateDelayed(path string, sync bool, maxDelay time.Duration) (*Writer, error) {
+	l, err := groupcommit.Create(path, groupcommit.Options{Sync: sync, MaxDelay: maxDelay})
+	if err != nil {
+		return nil, err
+	}
+	return &Writer{log: l}, nil
+}
+
+// Append writes one record and waits until it is durable.
+func (w *Writer) Append(v any) error {
+	if w == nil {
+		return nil
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return w.log.Append(append(b, '\n'))
+}
+
+// AppendNoSync writes one record and waits until it is in the file.
+// It does not wait for fsync.
+func (w *Writer) AppendNoSync(v any) error {
+	if w == nil {
+		return nil
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return w.log.AppendWritten(append(b, '\n'))
+}
+
+// Snapshot returns the durability counters collected so far.
+func (w *Writer) Snapshot() Stats {
+	if w == nil {
+		return Stats{}
+	}
+	return w.log.Snapshot()
+}
+
+// Close writes durability stats and closes the log.
+func (w *Writer) Close() error {
+	if w == nil || w.log == nil {
+		return nil
+	}
+	err := w.log.Close()
+	w.log = nil
+	return err
+}

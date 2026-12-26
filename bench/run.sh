@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Start the chosen mode, run open-loop load, drain, verify invariants, record results.
 set -euo pipefail
+# Keep the machine awake for the whole run. The parent is caffeinate.
+if [[ -z "${BENCH_CAFFEINATED:-}" ]]; then
+  export BENCH_CAFFEINATED=1
+  exec caffeinate -dims "$0" "$@"
+fi
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -24,6 +29,11 @@ CROSS_SHARD_PCT="${CROSS_SHARD_PCT:-0}"
 EPOCH_MS="${EPOCH_MS:-5}"
 EPOCH_MAX="${EPOCH_MAX:-4096}"
 INJECT_DELAY="${INJECT_DELAY:-0}"
+HOT_PLACEMENT="${HOT_PLACEMENT:-hashed}"
+TWOPC_PREPARE="${TWOPC_PREPARE:-sequential}"
+TWOPC_POLICY="${TWOPC_POLICY:-wait-sorted}"
+FSYNC="${FSYNC:-on}"
+TWOPC_ESCROW="${TWOPC_ESCROW:-off}"
 COORDINATORS="${COORDINATORS:-2}"
 LABEL="${LABEL:-day1 baseline}"
 # MAX_DRAIN bounds how long loadgen waits for in-flight requests after the
@@ -110,6 +120,11 @@ LOADGEN_ARGS=(
   -cross-shard-pct "$CROSS_SHARD_PCT"
   -inject-delay "$INJECT_DELAY"
   -epoch-ms "$EPOCH_MS"
+  -hot-placement "$HOT_PLACEMENT"
+  -twopc-prepare "$TWOPC_PREPARE"
+  -twopc-policy "$TWOPC_POLICY"
+  -fsync "$FSYNC"
+  -twopc-escrow "$TWOPC_ESCROW"
   -max-drain "$MAX_DRAIN"
   -retry-window "$RETRY_WINDOW"
   -attempt-timeout "$ATTEMPT_TIMEOUT"

@@ -11,6 +11,7 @@ import (
 	_ "net/http/pprof"
 	"os"
 	"os/signal"
+	goruntime "runtime"
 	"strings"
 	"syscall"
 
@@ -39,9 +40,22 @@ func main() {
 	hotBalances := flag.String("hot-balances", "", "comma-separated starting balances for the hottest accounts (account=cents or rank order)")
 	hotPlacement := flag.String("hot-placement", shardmap.PlacementHashed, "Zipf rank-to-account mapping for bare --hot-balances: hashed or shard0")
 	seed := flag.Uint64("seed", 1, "RNG seed used when --hot-placement=hashed")
+	twopcLog := flag.String("twopc-log", "", "2PC prepare log path")
+	fsyncFlag := flag.String("fsync", "on", "fsync each 2PC prepare log write: on or off")
+	twopcEscrow := flag.String("twopc-escrow", "off", "2PC hot-account escrow: off or on")
+	groupDelay := flag.Duration("group-commit-max-delay", 0, "extra wait to gather records into one fsync; 0 lets fsync be the batching window")
 	flag.Parse()
+	fsyncOn, err := parseFsync(*fsyncFlag)
+	if err != nil {
+		log.Fatal(err)
+	}
+	escrowOn, err := parseEscrow(*twopcEscrow)
+	if err != nil {
+		log.Fatal(err)
+	}
 
 	if *pprofAddr != "" {
+		goruntime.SetBlockProfileRate(1)
 		host, _, err := net.SplitHostPort(*pprofAddr)
 		if err != nil {
 			log.Fatalf("pprof: invalid address %q: %v", *pprofAddr, err)
@@ -71,7 +85,7 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		runtime, err = shard.Start2PCWith(*shardID, *numShards, *accounts, *balance, overrides)
+		runtime, err = shard.Start2PCEscrowDelayed(*shardID, *numShards, *accounts, *balance, overrides, *twopcLog, fsyncOn, escrowOn, *groupDelay)
 		if err != nil {
 			log.Fatal(err)
 		}
@@ -111,6 +125,28 @@ func main() {
 		*shardID, *numShards, lis.Addr(), *accounts, *balance)
 	if err := gs.Serve(lis); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 		log.Fatal(err)
+	}
+}
+
+func parseEscrow(v string) (bool, error) {
+	switch v {
+	case "off", "":
+		return false, nil
+	case "on":
+		return true, nil
+	default:
+		return false, errors.New("shard: --twopc-escrow must be on or off")
+	}
+}
+
+func parseFsync(v string) (bool, error) {
+	switch v {
+	case "on", "":
+		return true, nil
+	case "off":
+		return false, nil
+	default:
+		return false, errors.New("shard: --fsync must be on or off")
 	}
 }
 

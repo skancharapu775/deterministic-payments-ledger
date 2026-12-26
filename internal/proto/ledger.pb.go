@@ -967,8 +967,12 @@ type PrepareRequest struct {
 	Account string                 `protobuf:"bytes,2,opt,name=account,proto3" json:"account,omitempty"`
 	// amount_cents is the debit amount when debit is true. Payee prepares
 	// lock the account and ignore the amount.
-	AmountCents   int64 `protobuf:"varint,3,opt,name=amount_cents,json=amountCents,proto3" json:"amount_cents,omitempty"`
-	Debit         bool  `protobuf:"varint,4,opt,name=debit,proto3" json:"debit,omitempty"`
+	AmountCents int64 `protobuf:"varint,3,opt,name=amount_cents,json=amountCents,proto3" json:"amount_cents,omitempty"`
+	Debit       bool  `protobuf:"varint,4,opt,name=debit,proto3" json:"debit,omitempty"`
+	// lock_policy is wait, no-wait, or wait-die. Empty means wait.
+	LockPolicy string `protobuf:"bytes,5,opt,name=lock_policy,json=lockPolicy,proto3" json:"lock_policy,omitempty"`
+	// timestamp orders wait-die decisions. Smaller is older. Ignored otherwise.
+	Timestamp     int64 `protobuf:"varint,6,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1029,6 +1033,20 @@ func (x *PrepareRequest) GetDebit() bool {
 		return x.Debit
 	}
 	return false
+}
+
+func (x *PrepareRequest) GetLockPolicy() string {
+	if x != nil {
+		return x.LockPolicy
+	}
+	return ""
+}
+
+func (x *PrepareRequest) GetTimestamp() int64 {
+	if x != nil {
+		return x.Timestamp
+	}
+	return 0
 }
 
 type PrepareResult struct {
@@ -1261,12 +1279,15 @@ const file_internal_proto_ledger_proto_rawDesc = "" +
 	"\famount_cents\x18\a \x01(\x03R\vamountCents\x12\x1c\n" +
 	"\tduplicate\x18\b \x01(\bR\tduplicate\"B\n" +
 	"\rDecisionBatch\x121\n" +
-	"\tdecisions\x18\x01 \x03(\v2\x13.ledger.v1.DecisionR\tdecisions\"z\n" +
+	"\tdecisions\x18\x01 \x03(\v2\x13.ledger.v1.DecisionR\tdecisions\"\xb9\x01\n" +
 	"\x0ePrepareRequest\x12\x15\n" +
 	"\x06txn_id\x18\x01 \x01(\tR\x05txnId\x12\x18\n" +
 	"\aaccount\x18\x02 \x01(\tR\aaccount\x12!\n" +
 	"\famount_cents\x18\x03 \x01(\x03R\vamountCents\x12\x14\n" +
-	"\x05debit\x18\x04 \x01(\bR\x05debit\"7\n" +
+	"\x05debit\x18\x04 \x01(\bR\x05debit\x12\x1f\n" +
+	"\vlock_policy\x18\x05 \x01(\tR\n" +
+	"lockPolicy\x12\x1c\n" +
+	"\ttimestamp\x18\x06 \x01(\x03R\ttimestamp\"7\n" +
 	"\rPrepareResult\x12\x0e\n" +
 	"\x02ok\x18\x01 \x01(\bR\x02ok\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\"=\n" +

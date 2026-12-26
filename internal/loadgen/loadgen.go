@@ -51,9 +51,9 @@ type Config struct {
 	// ranks 0..AccountsPerShard-1 on shard 0.
 	HotPlacement   string
 	MinAmountCents int64
-	MaxAmountCents   int64
-	Mode             string
-	CrossShardPct    int
+	MaxAmountCents int64
+	Mode           string
+	CrossShardPct  int
 	// Targets are sequencer or coordinator addresses. Direct mode ignores them
 	// and sends each transfer to the payer's shard.
 	Targets        []string
@@ -69,6 +69,11 @@ type Config struct {
 	RetryWindow time.Duration
 	// AttemptTimeout is the per-attempt deadline when retrying; zero uses 2s.
 	AttemptTimeout time.Duration
+	// Recorded only. The coordinator processes own the 2PC mode.
+	TwoPCPrepare string
+	TwoPCPolicy  string
+	Fsync        string
+	TwoPCEscrow  string
 }
 
 // Stats summarizes a completed run.
@@ -101,6 +106,10 @@ type Stats struct {
 	// UnknownOutcomes counts payments whose retry window ended with no
 	// response, so the client cannot tell whether they were applied.
 	UnknownOutcomes int64
+	// SuccessRate is (ok + insufficient_funds) / scheduled. Lock conflicts
+	// and aborts are client-visible failures and are not successes.
+	SuccessRate   float64
+	LockConflicts int64
 }
 
 // Run executes an open-loop load test. Requests are scheduled on a Poisson
@@ -313,6 +322,10 @@ waitInflight:
 		Retries:            retries.Load(),
 		DuplicatesDetected: duplicates.Load(),
 		UnknownOutcomes:    unknown.Load(),
+		LockConflicts:      rejCopy["lock_conflict"],
+	}
+	if st.Scheduled > 0 {
+		st.SuccessRate = float64(st.OK+rejCopy["insufficient_funds"]) / float64(st.Scheduled)
 	}
 	return st, nil
 }
@@ -369,6 +382,11 @@ func validate(cfg Config) error {
 	}
 	if cfg.CrossShardPct > 0 && cfg.NumShards < 2 {
 		return fmt.Errorf("loadgen: cross-shard transfers need at least 2 shards")
+	}
+	switch cfg.HotPlacement {
+	case "", "hashed", "shard0":
+	default:
+		return fmt.Errorf("loadgen: hot-placement %q", cfg.HotPlacement)
 	}
 	switch cfg.PayerMode {
 	case PayerUniform:
@@ -632,8 +650,8 @@ func (p *payerPlan) pick(rng *rand.Rand, crossPct int) (from, to string, shardID
 // FormatStats prints human-readable summary lines.
 func FormatStats(st Stats, duration time.Duration) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "duration=%s scheduled=%d completed=%d ok=%d throughput_ok_per_sec=%.2f drain_seconds=%.2f\n",
-		duration, st.Scheduled, st.Completed, st.OK, st.ThroughputOKPerSec, st.DrainSeconds)
+	fmt.Fprintf(&b, "duration=%s scheduled=%d completed=%d ok=%d throughput_ok_per_sec=%.2f drain_seconds=%.2f success_rate=%.4f lock_conflicts=%d\n",
+		duration, st.Scheduled, st.Completed, st.OK, st.ThroughputOKPerSec, st.DrainSeconds, st.SuccessRate, st.LockConflicts)
 	if st.Saturated {
 		fmt.Fprintf(&b, "%s: %d requests still in flight at the drain cutoff\n", StatusSaturated, st.InFlight)
 	}

@@ -2,6 +2,8 @@
 
 A sharded in-memory payments ledger in Go. Milestone 1 is same-shard transfers. Milestone 2 adds cross-shard transfers two ways: a Calvin-style sequencer with deterministic shard execution, and a two-phase commit (2PC) baseline. Both modes share one open-loop load generator and checker.
 
+**Headline.** With hashed Zipf 1.2, sized hot balances, 50% cross-shard, 500us delay, retries off, and fsync on, sequencer escrow-on holds p99 at 21.6ms through 16k/s. The strongest 2PC variant without escrow is parallel no-wait, and it saturates at 6k/s. 2PC escrow-on with that policy also saturates at 6k/s, at 1,579 ok/s against 2,927 ok/s with escrow off.
+
 Money is `int64` cents. Each shard has one executor. `Apply`, debit, and credit are pure: no clock, no randomness, no map-order dependence. Account `id` lives on shard `fnv64a(id) % numShards`.
 
 ## Build
@@ -27,7 +29,7 @@ go build -o bin/check ./cmd/check
 
 `--mode=sequencer` sends every transfer to the sequencer. The sequencer batches payments into epochs, appends each epoch to a log, and streams the epoch to every shard. Shards apply epochs in number order. Cross-shard decisions are buffered per destination shard and sent as one `ExchangeChecks` batch. Before a shard waits for an incoming decision, and again at the end of each epoch, it flushes every buffered outgoing decision.
 
-In sequencer mode a payment can be retried safely (see [Idempotent retries](#idempotent-retries)) and hot accounts can be split into slices (see [Escrow for hot accounts](#escrow-for-hot-accounts)). 2PC does not implement retries or escrow. `bench/run.sh` still gives 2PC shards the same sized `--hot-balances` as sequencer runs, so a Zipf hot account does not run dry and the two modes are compared on the same money.
+In sequencer mode a payment can be retried safely (see [Idempotent retries](#idempotent-retries)) and hot accounts can be split into slices (see [Escrow for hot accounts](#escrow-for-hot-accounts)). 2PC does not implement client retries. `--twopc-escrow=on` gives 2PC shards hot-account reservations for the accounts named by `--hot-balances`. `bench/run.sh` still gives 2PC shards the same sized `--hot-balances` as sequencer runs, so a Zipf hot account does not run dry and the two modes are compared on the same money.
 
 `--mode=2pc` sends every transfer to a coordinator. Same-shard transfers take one hop to that shard. Cross-shard transfers prepare both accounts in account-ID order, then commit or abort both. Coordinator crash recovery is out of scope for this milestone.
 
@@ -357,7 +359,42 @@ Across 20k-45k/s both `off` and `on` drain immediately (`<= 0.03s`). At the **50
 
 **Retry run** (`escrow-idempotency on zipf1.2 drop5 s1`: escrow on, Zipf 1.2, shard0 placement, `--drop-reply-pct 5`, `--retry-window 10s`): 599,898 payments scheduled and 599,898 ok, **31,807 retries**, 30,155 distinct keys seen again and answered as duplicates (`31,807` duplicate occurrences in the log), **0 unknown outcomes**, 0 rejections. **I5 PASS** and **I3 PASS** (4000 balances, 30 slices and 350,653 idempotency keys match the replay). Median latency stayed **8.11ms** (`19,997 ok/s`); the dropped 5% show up at the 2s attempt timeout in `p99` (`2.08s`) and `p99.9` (`4.18s`).
 
+### 2PC fairness sweep (hashed Zipf 1.2, sized hot balances, 50% cross-shard, 500us, fsync on, retries off, 15s, seed 1)
+
+`--twopc-prepare` and `--twopc-policy` select the prepare order. Cross-shard commits are sent to both shards together. `--fsync` defaults to on for the sequencer epoch log and for the 2PC prepare and decision logs. `--twopc-escrow=on` makes a hot debit Prepare reserve funds when the balance minus outstanding reservations covers it. Commit applies the reservation, Abort releases it, and a hot credit does not lock. Non-hot accounts keep strict 2PL. Balance minus reservations stays non-negative.
+
+Every 2PC series saturated at 6k/s, so each stopped there:
+
+| 2PC variant | escrow | 6k ok/s | rejections |
+|---|---|---|---|
+| sequential, wait-sorted | off | 1077 | none |
+| parallel, no-wait | off | 2927 | 44311 lock_conflict |
+| parallel, wait-die | off | 573 | none |
+| parallel, no-wait | on | 1579 | 25523 lock_conflict |
+
+No-wait is the strongest 2PC variant without escrow. With escrow on, the same policy completes fewer transfers at 6k/s: hot prepares are admitted, and commits then wait behind the shard queue until the 10s attempt timeout and retry. A 200/s check drained for both settings. Escrow on cut lock conflicts from 171 to 11 and raised ok transfers from 2830 to 2990, with p99 91.7ms off and 116ms on.
+
+| rate | sequencer escrow off drain, p99 | sequencer escrow on drain, p99 |
+|---|---|---|
+| 6k | 0.01s, 14.6ms | 0.01s, 12.0ms |
+| 8k | 0.01s, 21.7ms | 0.01s, 12.4ms |
+| 10k | 1.33s, 1.29s | 0.01s, 13.1ms |
+| 12k | 5.14s, 5.27s | 0.01s, 14.0ms |
+| 16k | 12.9s, 12.9s | 0.01s, 21.6ms |
+
+Sequencer escrow-on had one `slice_insufficient` rejection at 6k/s, counted as a false rejection. Every other sequencer point in this table had zero rejections.
+
 ### Scope of the claim
+
+On this host, with hashed hot accounts, sized hot balances, Zipf 1.2, 50% cross-shard, 500us delay, retries off, and fsync on, the comparisons at the requested rates are:
+
+- Neither protocol uses escrow: sequencer escrow-off drains 8k/s at p99 21.7ms and is already past p99 100ms at 10k/s. Parallel no-wait 2PC saturates at 6k/s.
+- Both use escrow: sequencer escrow-on drains 16k/s at p99 21.6ms. 2PC escrow-on with parallel no-wait saturates at 6k/s.
+- Escrow on versus off: sequencer escrow-on holds p99 near 12-22ms through 16k/s, while escrow-off p99 is 1.29s at 10k/s. 2PC escrow-on helps at 200/s, where it removes most lock conflicts, and hurts at 6k/s, where admitted hot prepares leave commits queued.
+
+The earlier scope paragraph below this sweep was measured before 2PC wrote prepare and decision logs. Those 2PC numbers are not the fsync-on comparison.
+
+### Earlier scope, before 2PC durability
 
 With hashed hot accounts, Zipf 1.2, 50% cross-shard and 500us injected delay, sequencer mode with escrow off knees at 10k/s and then serves about 9.1k/s, close to its uniform ceiling, because every shard blocks on cross-shard decisions in log order. Escrow on keeps p50 under 9ms through 12k/s. 2PC, given the same sized hot balances, stays at p50 about 3ms through 8k/s and falls behind at 10k/s. The earlier claim that sequencer mode beats 2PC by several times under hot-account skew was measured with shard0 placement, which put about 93% of cross-shard debits on one shard. Under uniform payers with 500us delay, 2PC still sustains over 18k/s while sequencer mode tops out near 9k/s.
 
@@ -366,7 +403,7 @@ With hashed hot accounts, Zipf 1.2, 50% cross-shard and 500us injected delay, se
 - One host, Apple M5, four shard processes, loopback RPCs.
 - Network delay is a client-side sleep before each RPC, not a packet delay on the wire.
 - Windowed ok/s is `ok / duration` and can stay high while wall ok/s (`ok / (duration + drain)`) shows the real service rate. Quote both when a run drains after the scheduling window.
-- Sequencer mode fsyncs each epoch to `epochs.log`. 2PC writes nothing to disk. The comparison is not an equal durability comparison.
+- Sequencer mode fsyncs each epoch to `epochs.log`. The fairness sweep also fsyncs each 2PC prepare and commit decision. `--fsync=off` keeps the writes and skips the wait.
 - `BUG-018`: a clamshell sleep froze one hashed 45k run for about 34 minutes. The awake rerun is the number to use. The harness now aborts a run that exceeds `duration + max-drain + 120s`.
 
 ### BUG-014 to BUG-018

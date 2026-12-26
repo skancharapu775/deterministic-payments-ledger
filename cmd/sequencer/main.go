@@ -35,7 +35,13 @@ func main() {
 	seed := flag.Uint64("seed", 1, "RNG seed used when --hot-placement=hashed")
 	escrowSlices := flag.Int("escrow-slices", 0, "slices per hot account; 0 means one per shard")
 	rebalanceEvery := flag.Int("rebalance-every-epochs", sequencer.DefaultRebalanceEveryEpochs, "static-periodic mode: even out hot-account slices every this many epochs")
+	fsyncFlag := flag.String("fsync", "on", "fsync each epoch log write: on or off")
+	groupDelay := flag.Duration("group-commit-max-delay", 0, "extra wait to gather records into one fsync; 0 lets fsync be the batching window")
 	flag.Parse()
+	noFsync, err := parseFsync(*fsyncFlag)
+	if err != nil {
+		log.Fatal(err)
+	}
 
 	addrs := splitAddrs(*shardAddrs)
 	if len(addrs) == 0 {
@@ -56,13 +62,12 @@ func main() {
 		}
 	}
 	seq, err := sequencer.Start(sequencer.Config{
-		ShardAddrs:  addrs,
-		NumShards:   *numShards,
-		EpochMs:     *epochMs,
-		EpochMax:    *epochMax,
-		LogPath:     *logPath,
-		InjectDelay: *injectDelay,
-
+		ShardAddrs:   addrs,
+		NumShards:    *numShards,
+		EpochMs:      *epochMs,
+		EpochMax:     *epochMax,
+		LogPath:      *logPath,
+		InjectDelay:  *injectDelay,
 		DropReplyPct: *dropReplyPct,
 		DropSeed:     *dropSeed,
 
@@ -71,6 +76,8 @@ func main() {
 		EscrowSlices: *escrowSlices,
 
 		RebalanceEveryEpochs: *rebalanceEvery,
+		NoFsync:              noFsync,
+		GroupCommitMaxDelay:  *groupDelay,
 	})
 	if err != nil {
 		log.Fatal(err)
@@ -95,6 +102,19 @@ func main() {
 		log.Fatal(err)
 	}
 }
+
+func parseFsync(v string) (bool, error) {
+	switch v {
+	case "on", "":
+		return false, nil
+	case "off":
+		return true, nil
+	default:
+		return false, errFsync
+	}
+}
+
+var errFsync = errors.New("sequencer: --fsync must be on or off")
 
 func splitAddrs(s string) []string {
 	parts := strings.Split(s, ",")

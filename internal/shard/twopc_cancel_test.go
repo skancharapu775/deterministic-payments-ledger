@@ -26,6 +26,7 @@ func newTwopcState(t *testing.T) (*twopcState, string) {
 		preps:     make(map[string]prepared),
 		committed: make(map[string]struct{}),
 		aborted:   make(map[string]struct{}),
+		stamp:     make(map[string]int64),
 	}, acct
 }
 
