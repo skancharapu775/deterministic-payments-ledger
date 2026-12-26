@@ -270,6 +270,14 @@ CHECK_ARGS=(
 if [[ "$MODE" == "sequencer" ]]; then
   CHECK_ARGS+=(-epoch-log "$EPOCH_LOG" -dedupe-epochs "$DEDUPE_EPOCHS" -shard-replicas "${SHARD_REPLICAS:-3}")
 fi
+if [[ "$MODE" == "2pc" ]]; then
+  twopc_logs=""
+  for ((i = 0; i < SHARDS; i++)); do
+    if [[ -n "$twopc_logs" ]]; then twopc_logs+=","; fi
+    twopc_logs+="${LOG_DIR}/shard-${i}.2pc.log"
+  done
+  CHECK_ARGS+=(-twopc-logs "$twopc_logs")
+fi
 if [[ -n "$HOT_BALANCES" ]]; then
   CHECK_ARGS+=(-hot-balances "$HOT_BALANCES" -hot-placement "$HOT_PLACEMENT" -seed "$SEED")
 fi

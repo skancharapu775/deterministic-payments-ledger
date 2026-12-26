@@ -3,7 +3,9 @@
 package durablelog
 
 import (
+	"bytes"
 	"encoding/json"
+	"os"
 	"time"
 
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/groupcommit"
@@ -68,6 +70,39 @@ func (w *Writer) Snapshot() Stats {
 		return Stats{}
 	}
 	return w.log.Snapshot()
+}
+
+// Open appends to an existing log. Callers that recover earlier records read
+// the file before Open.
+func Open(path string, sync bool, maxDelay, simLatency time.Duration) (*Writer, error) {
+	l, err := groupcommit.Open(path, groupcommit.Options{Sync: sync, MaxDelay: maxDelay, SimLatency: simLatency})
+	if err != nil {
+		return nil, err
+	}
+	return &Writer{log: l}, nil
+}
+
+// ReadAll loads every JSON object from a durable log.
+func ReadAll(path string) ([]map[string]any, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var out []map[string]any
+	for _, line := range bytes.Split(b, []byte("\n")) {
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		var rec map[string]any
+		if err := json.Unmarshal(line, &rec); err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	return out, nil
 }
 
 // Close writes durability stats and closes the log.

@@ -1321,9 +1321,10 @@ type PrepareRequest struct {
 	// lock_policy is wait, no-wait, or wait-die. Empty means wait.
 	LockPolicy string `protobuf:"bytes,5,opt,name=lock_policy,json=lockPolicy,proto3" json:"lock_policy,omitempty"`
 	// timestamp orders wait-die decisions. Smaller is older. Ignored otherwise.
-	Timestamp     int64 `protobuf:"varint,6,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Timestamp      int64  `protobuf:"varint,6,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
+	IdempotencyKey string `protobuf:"bytes,7,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *PrepareRequest) Reset() {
@@ -1398,10 +1399,19 @@ func (x *PrepareRequest) GetTimestamp() int64 {
 	return 0
 }
 
+func (x *PrepareRequest) GetIdempotencyKey() string {
+	if x != nil {
+		return x.IdempotencyKey
+	}
+	return ""
+}
+
 type PrepareResult struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Ok            bool                   `protobuf:"varint,1,opt,name=ok,proto3" json:"ok,omitempty"`
-	Reason        string                 `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	Ok     bool                   `protobuf:"varint,1,opt,name=ok,proto3" json:"ok,omitempty"`
+	Reason string                 `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
+	// duplicate is true when this idempotency key was already committed.
+	Duplicate     bool `protobuf:"varint,3,opt,name=duplicate,proto3" json:"duplicate,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1448,6 +1458,13 @@ func (x *PrepareResult) GetReason() string {
 		return x.Reason
 	}
 	return ""
+}
+
+func (x *PrepareResult) GetDuplicate() bool {
+	if x != nil {
+		return x.Duplicate
+	}
+	return false
 }
 
 type TxnAccount struct {
@@ -1653,7 +1670,7 @@ const file_internal_proto_ledger_proto_rawDesc = "" +
 	"\famount_cents\x18\a \x01(\x03R\vamountCents\x12\x1c\n" +
 	"\tduplicate\x18\b \x01(\bR\tduplicate\"B\n" +
 	"\rDecisionBatch\x121\n" +
-	"\tdecisions\x18\x01 \x03(\v2\x13.ledger.v1.DecisionR\tdecisions\"\xb9\x01\n" +
+	"\tdecisions\x18\x01 \x03(\v2\x13.ledger.v1.DecisionR\tdecisions\"\xe2\x01\n" +
 	"\x0ePrepareRequest\x12\x15\n" +
 	"\x06txn_id\x18\x01 \x01(\tR\x05txnId\x12\x18\n" +
 	"\aaccount\x18\x02 \x01(\tR\aaccount\x12!\n" +
@@ -1661,10 +1678,12 @@ const file_internal_proto_ledger_proto_rawDesc = "" +
 	"\x05debit\x18\x04 \x01(\bR\x05debit\x12\x1f\n" +
 	"\vlock_policy\x18\x05 \x01(\tR\n" +
 	"lockPolicy\x12\x1c\n" +
-	"\ttimestamp\x18\x06 \x01(\x03R\ttimestamp\"7\n" +
+	"\ttimestamp\x18\x06 \x01(\x03R\ttimestamp\x12'\n" +
+	"\x0fidempotency_key\x18\a \x01(\tR\x0eidempotencyKey\"U\n" +
 	"\rPrepareResult\x12\x0e\n" +
 	"\x02ok\x18\x01 \x01(\bR\x02ok\x12\x16\n" +
-	"\x06reason\x18\x02 \x01(\tR\x06reason\"=\n" +
+	"\x06reason\x18\x02 \x01(\tR\x06reason\x12\x1c\n" +
+	"\tduplicate\x18\x03 \x01(\bR\tduplicate\"=\n" +
 	"\n" +
 	"TxnAccount\x12\x15\n" +
 	"\x06txn_id\x18\x01 \x01(\tR\x05txnId\x12\x18\n" +
@@ -1694,9 +1713,10 @@ const file_internal_proto_ledger_proto_rawDesc = "" +
 	"\vFetchEpochs\x12\x1d.ledger.v1.FetchEpochsRequest\x1a\x1e.ledger.v1.FetchEpochsResponse\x121\n" +
 	"\x06Leader\x12\x10.ledger.v1.Empty\x1a\x15.ledger.v1.LeaderInfo2E\n" +
 	"\rRaftTransport\x124\n" +
-	"\aDeliver\x12\x17.ledger.v1.RaftEnvelope\x1a\x10.ledger.v1.Empty2P\n" +
+	"\aDeliver\x12\x17.ledger.v1.RaftEnvelope\x1a\x10.ledger.v1.Empty2\x86\x01\n" +
 	"\vCoordinator\x12A\n" +
-	"\bTransfer\x12\x1a.ledger.v1.TransferRequest\x1a\x19.ledger.v1.TransferResultBHZFgithub.com/skancharapu775/deterministic-payments-ledger/internal/protob\x06proto3"
+	"\bTransfer\x12\x1a.ledger.v1.TransferRequest\x1a\x19.ledger.v1.TransferResult\x124\n" +
+	"\bQueryTxn\x12\x15.ledger.v1.TxnAccount\x1a\x11.ledger.v1.TxnAckBHZFgithub.com/skancharapu775/deterministic-payments-ledger/internal/protob\x06proto3"
 
 var (
 	file_internal_proto_ledger_proto_rawDescOnce sync.Once
@@ -1769,23 +1789,25 @@ var file_internal_proto_ledger_proto_depIdxs = []int32{
 	5,  // 23: ledger.v1.Sequencer.Leader:input_type -> ledger.v1.Empty
 	15, // 24: ledger.v1.RaftTransport.Deliver:input_type -> ledger.v1.RaftEnvelope
 	1,  // 25: ledger.v1.Coordinator.Transfer:input_type -> ledger.v1.TransferRequest
-	2,  // 26: ledger.v1.Ledger.Transfer:output_type -> ledger.v1.TransferResult
-	4,  // 27: ledger.v1.Ledger.Balance:output_type -> ledger.v1.BalanceResult
-	7,  // 28: ledger.v1.Ledger.DumpState:output_type -> ledger.v1.State
-	18, // 29: ledger.v1.Ledger.EpochStream:output_type -> ledger.v1.EpochResult
-	5,  // 30: ledger.v1.Ledger.ExchangeChecks:output_type -> ledger.v1.Empty
-	20, // 31: ledger.v1.Ledger.FetchDecisions:output_type -> ledger.v1.DecisionBatch
-	22, // 32: ledger.v1.Ledger.Prepare:output_type -> ledger.v1.PrepareResult
-	24, // 33: ledger.v1.Ledger.Commit:output_type -> ledger.v1.TxnAck
-	24, // 34: ledger.v1.Ledger.Abort:output_type -> ledger.v1.TxnAck
-	2,  // 35: ledger.v1.Sequencer.Submit:output_type -> ledger.v1.TransferResult
-	4,  // 36: ledger.v1.Sequencer.Read:output_type -> ledger.v1.BalanceResult
-	13, // 37: ledger.v1.Sequencer.FetchEpochs:output_type -> ledger.v1.FetchEpochsResponse
-	14, // 38: ledger.v1.Sequencer.Leader:output_type -> ledger.v1.LeaderInfo
-	5,  // 39: ledger.v1.RaftTransport.Deliver:output_type -> ledger.v1.Empty
-	2,  // 40: ledger.v1.Coordinator.Transfer:output_type -> ledger.v1.TransferResult
-	26, // [26:41] is the sub-list for method output_type
-	11, // [11:26] is the sub-list for method input_type
+	23, // 26: ledger.v1.Coordinator.QueryTxn:input_type -> ledger.v1.TxnAccount
+	2,  // 27: ledger.v1.Ledger.Transfer:output_type -> ledger.v1.TransferResult
+	4,  // 28: ledger.v1.Ledger.Balance:output_type -> ledger.v1.BalanceResult
+	7,  // 29: ledger.v1.Ledger.DumpState:output_type -> ledger.v1.State
+	18, // 30: ledger.v1.Ledger.EpochStream:output_type -> ledger.v1.EpochResult
+	5,  // 31: ledger.v1.Ledger.ExchangeChecks:output_type -> ledger.v1.Empty
+	20, // 32: ledger.v1.Ledger.FetchDecisions:output_type -> ledger.v1.DecisionBatch
+	22, // 33: ledger.v1.Ledger.Prepare:output_type -> ledger.v1.PrepareResult
+	24, // 34: ledger.v1.Ledger.Commit:output_type -> ledger.v1.TxnAck
+	24, // 35: ledger.v1.Ledger.Abort:output_type -> ledger.v1.TxnAck
+	2,  // 36: ledger.v1.Sequencer.Submit:output_type -> ledger.v1.TransferResult
+	4,  // 37: ledger.v1.Sequencer.Read:output_type -> ledger.v1.BalanceResult
+	13, // 38: ledger.v1.Sequencer.FetchEpochs:output_type -> ledger.v1.FetchEpochsResponse
+	14, // 39: ledger.v1.Sequencer.Leader:output_type -> ledger.v1.LeaderInfo
+	5,  // 40: ledger.v1.RaftTransport.Deliver:output_type -> ledger.v1.Empty
+	2,  // 41: ledger.v1.Coordinator.Transfer:output_type -> ledger.v1.TransferResult
+	24, // 42: ledger.v1.Coordinator.QueryTxn:output_type -> ledger.v1.TxnAck
+	27, // [27:43] is the sub-list for method output_type
+	11, // [11:27] is the sub-list for method input_type
 	11, // [11:11] is the sub-list for extension type_name
 	11, // [11:11] is the sub-list for extension extendee
 	0,  // [0:11] is the sub-list for field type_name

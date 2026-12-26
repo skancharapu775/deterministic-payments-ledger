@@ -51,6 +51,7 @@ func main() {
 	shardReplicas := flag.Int("shard-replicas", 1, "sequencer mode: processes per shard")
 	replicaID := flag.Int("replica-id", 0, "sequencer mode: this process's replica index")
 	catchUp := flag.Bool("catch-up", false, "sequencer mode: replay the committed log from epoch 1 before joining")
+	coordinatorAddrs := flag.String("coordinator-addrs", "", "2PC mode: coordinator addresses used to resolve prepared locks")
 	groupDelay := flag.Duration("group-commit-max-delay", 0, "extra wait to gather records into one fsync; 0 lets fsync be the batching window")
 	flag.Parse()
 	fsyncOn, simLatency, err := parseFsync(*fsyncFlag, *fsyncSim)
@@ -101,6 +102,7 @@ func main() {
 			log.Fatal(err)
 		}
 		srv = runtime.Server
+		srv.SetCoordinators(splitAddrs(*coordinatorAddrs))
 		defer runtime.Close()
 	case "sequencer":
 		addrs := splitAddrs(*shardAddrs)

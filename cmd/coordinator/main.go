@@ -49,8 +49,14 @@ func main() {
 		log.Fatal(err)
 	}
 	defer co.Close()
-	if err := co.OpenDecisionLogSimulated(*decisionLog, fsyncOn, *groupDelay, simLatency); err != nil {
-		log.Fatal(err)
+	if *decisionLog != "" {
+		if _, err := os.Stat(*decisionLog); err == nil {
+			if err := co.Recover(*decisionLog, fsyncOn, *groupDelay, simLatency); err != nil {
+				log.Fatal(err)
+			}
+		} else if err := co.OpenDecisionLogSimulated(*decisionLog, fsyncOn, *groupDelay, simLatency); err != nil {
+			log.Fatal(err)
+		}
 	}
 	if *pprofAddr != "" {
 		runtime.SetBlockProfileRate(1)

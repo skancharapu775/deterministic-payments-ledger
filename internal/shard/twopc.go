@@ -54,6 +54,7 @@ type twopcOp struct {
 	to        string
 	policy    string
 	timestamp int64
+	key       string
 	read      exec.Command
 	reply     chan exec.Result
 }
@@ -65,6 +66,14 @@ type prepared struct {
 	// escrow means this prepare used a hot-account reservation or an
 	// unlocked hot credit, and did not take the exclusive lock.
 	escrow bool
+	key    string
+	since  time.Time
+}
+
+type committedKey struct {
+	ok     bool
+	reason string
+	seq    int64
 }
 
 type twopcState struct {
@@ -89,9 +98,13 @@ type twopcState struct {
 	// durable receives log completions. The executor replies only after a
 	// forced record is durable, and keeps serving other accounts meanwhile
 	// so the log writer can group those records into one fsync.
-	durable  chan durableReply
-	inflight int
-	awaiting bool
+	durable   chan durableReply
+	inflight  int
+	awaiting  bool
+	keys      map[string]committedKey
+	commitSeq int64
+	dedupe    int64
+	holds     []int64
 }
 
 type durableReply struct {
@@ -186,6 +199,8 @@ func run2PC(stop <-chan struct{}, state *exec.State, ops <-chan twopcOp, reads <
 		commitWait: make(map[string][]twopcOp),
 		aborted:    make(map[string]struct{}),
 		stamp:      make(map[string]int64),
+		keys:       make(map[string]committedKey),
+		dedupe:     exec.DefaultDedupeEpochs,
 		log:        log,
 		escrow:     escrow,
 		hot:        hot,
@@ -346,6 +361,9 @@ func (ex *twopcState) prepare(op twopcOp) exec.Result {
 	if _, ok := ex.state.Balances[op.account]; !ok {
 		return exec.Result{OK: false, Reason: exec.ReasonWrongShard}
 	}
+	if rec, ok := ex.lookupKey(op.key); ok {
+		return exec.Result{OK: rec.ok, Reason: rec.reason, Duplicate: true}
+	}
 	if _, gone := ex.aborted[op.txn]; gone {
 		delete(ex.aborted, op.txn)
 		return exec.Result{OK: false, Reason: ReasonAborted}
@@ -373,7 +391,7 @@ func (ex *twopcState) prepare(op twopcOp) exec.Result {
 	} else if !ex.locks.Acquire(op.account, op.txn) {
 		return exec.Result{OK: false, Reason: "locked"}
 	}
-	ex.preps[op.txn] = prepared{account: op.account, debit: op.debit, amount: op.amount, escrow: useEscrow}
+	ex.preps[op.txn] = prepared{account: op.account, debit: op.debit, amount: op.amount, escrow: useEscrow, key: op.key, since: time.Now()}
 	ex.stamp[op.txn] = op.timestamp
 	// A waiter that parked while this account was free to wait for the
 	// previous holder must be reconsidered now. Otherwise a younger
@@ -506,9 +524,11 @@ func (ex *twopcState) commit(op twopcOp) exec.Result {
 	if prep.escrow && prep.debit {
 		ex.reserved[prep.account] -= prep.amount
 	}
+	ex.noteHold(prep)
 	delete(ex.preps, op.txn)
 	delete(ex.stamp, op.txn)
 	ex.committed[op.txn] = struct{}{}
+	ex.recordKey(prep.key, res.OK, res.Reason)
 	if ex.log != nil {
 		ex.commitWait[op.txn] = nil
 		// COMMITTED is not forced. The coordinator already made the
@@ -520,6 +540,9 @@ func (ex *twopcState) commit(op twopcOp) exec.Result {
 			"kind":    "committed",
 			"txn":     op.txn,
 			"account": op.account,
+			"key":     prep.key,
+			"ok":      res.OK,
+			"reason":  res.Reason,
 		}, false)
 		return exec.Result{}
 	}
@@ -540,6 +563,7 @@ func (ex *twopcState) abort(op twopcOp) exec.Result {
 	if prep.escrow && prep.debit {
 		ex.reserved[prep.account] -= prep.amount
 	}
+	ex.noteHold(prep)
 	delete(ex.preps, op.txn)
 	delete(ex.stamp, op.txn)
 	if !prep.escrow {
@@ -549,6 +573,9 @@ func (ex *twopcState) abort(op twopcOp) exec.Result {
 }
 
 func (ex *twopcState) transfer(op twopcOp) exec.Result {
+	if rec, ok := ex.lookupKey(op.txn); ok {
+		return exec.Result{OK: rec.ok, Reason: rec.reason, Duplicate: true}
+	}
 	if op.amount <= 0 {
 		return exec.Result{OK: false, Reason: exec.ReasonInvalidAmount}
 	}
@@ -576,8 +603,10 @@ func (ex *twopcState) transfer(op twopcOp) exec.Result {
 	})
 	if !res.OK {
 		ex.unlockTransfer(op)
+		ex.recordKey(op.txn, res.OK, res.Reason)
 		return res
 	}
+	ex.recordKey(op.txn, res.OK, res.Reason)
 	if ex.log != nil {
 		// Single-shard transfers reply only after COMMITTED is durable,
 		// the same durability the sequencer gives one payment.
@@ -587,6 +616,8 @@ func (ex *twopcState) transfer(op twopcOp) exec.Result {
 			"from":   op.from,
 			"to":     op.to,
 			"amount": op.amount,
+			"key":    op.txn,
+			"ok":     res.OK,
 		}, true)
 		return exec.Result{}
 	}
@@ -665,11 +696,15 @@ func (s *Server) Prepare(ctx context.Context, req *pb.PrepareRequest) (*pb.Prepa
 		debit:     req.GetDebit(),
 		policy:    req.GetLockPolicy(),
 		timestamp: req.GetTimestamp(),
+		key:       req.GetIdempotencyKey(),
 	})
 	if err != nil {
 		return nil, err
 	}
-	return &pb.PrepareResult{Ok: res.OK, Reason: res.Reason}, nil
+	if res.OK && !res.Duplicate {
+		s.watchPrepared(req.GetTxnId(), req.GetAccount())
+	}
+	return &pb.PrepareResult{Ok: res.OK, Reason: res.Reason, Duplicate: res.Duplicate}, nil
 }
 
 // Commit applies a prepared debit or credit and releases the lock.
@@ -715,5 +750,50 @@ func (s *Server) transfer2PC(ctx context.Context, req *pb.TransferRequest) (*pb.
 	if err != nil {
 		return nil, err
 	}
-	return &pb.TransferResult{Ok: res.OK, Reason: res.Reason}, nil
+	return &pb.TransferResult{Ok: res.OK, Reason: res.Reason, Duplicate: res.Duplicate}, nil
+}
+
+func (ex *twopcState) lookupKey(key string) (committedKey, bool) {
+	if key == "" || ex.keys == nil {
+		return committedKey{}, false
+	}
+	rec, ok := ex.keys[key]
+	if !ok {
+		return committedKey{}, false
+	}
+	if ex.dedupe > 0 && ex.commitSeq-rec.seq > ex.dedupe {
+		return committedKey{}, false
+	}
+	return rec, true
+}
+
+func (ex *twopcState) recordKey(key string, ok bool, reason string) {
+	if key == "" {
+		return
+	}
+	ex.commitSeq++
+	ex.keys[key] = committedKey{ok: ok, reason: reason, seq: ex.commitSeq}
+	if ex.dedupe <= 0 {
+		return
+	}
+	for k, rec := range ex.keys {
+		if ex.commitSeq-rec.seq > ex.dedupe {
+			delete(ex.keys, k)
+		}
+	}
+}
+
+func (ex *twopcState) noteHold(prep prepared) {
+	if prep.since.IsZero() {
+		return
+	}
+	ms := time.Since(prep.since).Milliseconds()
+	ex.holds = append(ex.holds, ms)
+}
+
+// HoldStats returns the longest and total prepared-lock hold times in ms.
+func (s *Server) HoldStats() (maxHold, total int64) {
+	// Holds are recorded on the executor; Dump is not required for the
+	// experiment scripts, which read the sidecar written at Close.
+	return s.maxHold, s.totalHold
 }

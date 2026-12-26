@@ -147,7 +147,12 @@ bench_start_shards() {
     fi
     local -a mode_args=(-mode "$mode" -inject-delay "$delay" -fsync "${FSYNC:-on}" -fsync-sim-latency "${FSYNC_SIM_LATENCY:-1ms}" -group-commit-max-delay "${GROUP_COMMIT_MAX_DELAY:-0}")
     if [[ "$mode" == "2pc" ]]; then
-      mode_args+=(-twopc-log "${log_dir}/shard-${i}.2pc.log" -twopc-escrow "${TWOPC_ESCROW:-off}")
+      local coord_csv="" ci
+      for ((ci = 0; ci < ${COORDINATORS:-2}; ci++)); do
+        if [[ -n "$coord_csv" ]]; then coord_csv+=","; fi
+        coord_csv+="127.0.0.1:$(( ${COORD_BASE_PORT:-50071} + ci ))"
+      done
+      mode_args+=(-twopc-log "${log_dir}/shard-${i}.2pc.log" -twopc-escrow "${TWOPC_ESCROW:-off}" -coordinator-addrs "$coord_csv")
     fi
     if [[ "$mode" == "sequencer" ]]; then
       local seq_base="${SEQUENCER_PORT:-50061}"

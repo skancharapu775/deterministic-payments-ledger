@@ -787,6 +787,7 @@ var RaftTransport_ServiceDesc = grpc.ServiceDesc{
 
 const (
 	Coordinator_Transfer_FullMethodName = "/ledger.v1.Coordinator/Transfer"
+	Coordinator_QueryTxn_FullMethodName = "/ledger.v1.Coordinator/QueryTxn"
 )
 
 // CoordinatorClient is the client API for Coordinator service.
@@ -797,6 +798,8 @@ const (
 // transfers with two-phase commit.
 type CoordinatorClient interface {
 	Transfer(ctx context.Context, in *TransferRequest, opts ...grpc.CallOption) (*TransferResult, error)
+	// QueryTxn reports the coordinator's decision for a prepared transaction.
+	QueryTxn(ctx context.Context, in *TxnAccount, opts ...grpc.CallOption) (*TxnAck, error)
 }
 
 type coordinatorClient struct {
@@ -817,6 +820,16 @@ func (c *coordinatorClient) Transfer(ctx context.Context, in *TransferRequest, o
 	return out, nil
 }
 
+func (c *coordinatorClient) QueryTxn(ctx context.Context, in *TxnAccount, opts ...grpc.CallOption) (*TxnAck, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TxnAck)
+	err := c.cc.Invoke(ctx, Coordinator_QueryTxn_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // CoordinatorServer is the server API for Coordinator service.
 // All implementations must embed UnimplementedCoordinatorServer
 // for forward compatibility.
@@ -825,6 +838,8 @@ func (c *coordinatorClient) Transfer(ctx context.Context, in *TransferRequest, o
 // transfers with two-phase commit.
 type CoordinatorServer interface {
 	Transfer(context.Context, *TransferRequest) (*TransferResult, error)
+	// QueryTxn reports the coordinator's decision for a prepared transaction.
+	QueryTxn(context.Context, *TxnAccount) (*TxnAck, error)
 	mustEmbedUnimplementedCoordinatorServer()
 }
 
@@ -837,6 +852,9 @@ type UnimplementedCoordinatorServer struct{}
 
 func (UnimplementedCoordinatorServer) Transfer(context.Context, *TransferRequest) (*TransferResult, error) {
 	return nil, status.Error(codes.Unimplemented, "method Transfer not implemented")
+}
+func (UnimplementedCoordinatorServer) QueryTxn(context.Context, *TxnAccount) (*TxnAck, error) {
+	return nil, status.Error(codes.Unimplemented, "method QueryTxn not implemented")
 }
 func (UnimplementedCoordinatorServer) mustEmbedUnimplementedCoordinatorServer() {}
 func (UnimplementedCoordinatorServer) testEmbeddedByValue()                     {}
@@ -877,6 +895,24 @@ func _Coordinator_Transfer_Handler(srv interface{}, ctx context.Context, dec fun
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Coordinator_QueryTxn_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(TxnAccount)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CoordinatorServer).QueryTxn(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Coordinator_QueryTxn_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CoordinatorServer).QueryTxn(ctx, req.(*TxnAccount))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // Coordinator_ServiceDesc is the grpc.ServiceDesc for Coordinator service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -887,6 +923,10 @@ var Coordinator_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Transfer",
 			Handler:    _Coordinator_Transfer_Handler,
+		},
+		{
+			MethodName: "QueryTxn",
+			Handler:    _Coordinator_QueryTxn_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

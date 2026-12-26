@@ -56,6 +56,8 @@ service RaftTransport {
 // transfers with two-phase commit.
 service Coordinator {
   rpc Transfer(TransferRequest) returns (TransferResult);
+  // QueryTxn reports the coordinator's decision for a prepared transaction.
+  rpc QueryTxn(TxnAccount) returns (TxnAck);
 }
 
 message TransferRequest {
@@ -218,11 +220,14 @@ message PrepareRequest {
   string lock_policy = 5;
   // timestamp orders wait-die decisions. Smaller is older. Ignored otherwise.
   int64 timestamp = 6;
+  string idempotency_key = 7;
 }
 
 message PrepareResult {
   bool ok = 1;
   string reason = 2;
+  // duplicate is true when this idempotency key was already committed.
+  bool duplicate = 3;
 }
 
 message TxnAccount {

@@ -161,7 +161,7 @@ func Run(ctx context.Context, cfg Config) (Stats, error) {
 	cutoff := false
 	var scheduled, completed, okCount atomic.Int64
 	var retries, duplicates, unknown atomic.Int64
-	retrying := cfg.Mode == ModeSequencer && cfg.RetryWindow > 0
+	retrying := (cfg.Mode == ModeSequencer || cfg.Mode == Mode2PC) && cfg.RetryWindow > 0
 	rej := make(map[string]int64)
 	var rejMu sync.Mutex
 	var seq atomic.Uint64

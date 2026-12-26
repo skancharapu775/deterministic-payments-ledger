@@ -16,6 +16,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 
 	"github.com/skancharapu775/deterministic-payments-ledger/check"
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/durablelog"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/epochlog"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/exec"
 	pb "github.com/skancharapu775/deterministic-payments-ledger/internal/proto"
@@ -36,6 +37,7 @@ func main() {
 	hotPlacement := flag.String("hot-placement", shardmap.PlacementHashed, "Zipf rank-to-account mapping for bare --hot-balances: hashed or shard0")
 	seed := flag.Uint64("seed", 1, "RNG seed used when --hot-placement=hashed")
 	replicas := flag.Int("shard-replicas", 1, "processes per shard; --addrs lists every replica, shard-major")
+	twopcLogs := flag.String("twopc-logs", "", "2PC mode: comma-separated shard prepare/commit logs for I5")
 	flag.Parse()
 
 	addrs := splitAddrs(*addrsFlag)
@@ -77,6 +79,29 @@ func main() {
 		}
 	case *mode == "sequencer":
 		rep = withLogReplicas(dumps, *epochLog, params)
+	case *mode == "2pc":
+		rep = check.EvaluateDumps(dumps, params)
+		if *twopcLogs != "" {
+			var logs [][]map[string]any
+			for _, path := range splitAddrs(*twopcLogs) {
+				recs, err := durablelog.ReadAll(path)
+				if err != nil {
+					rep.Pass = false
+					rep.Invariants = append(rep.Invariants, check.Invariant{ID: "I5", Detail: err.Error()})
+					logs = nil
+					break
+				}
+				logs = append(logs, recs)
+			}
+			if logs != nil {
+				inv := check.Check2PCI5(logs)
+				rep.Invariants = append(rep.Invariants, inv)
+				rep.Pass = rep.Pass && inv.Pass
+			}
+		} else {
+			rep.Invariants = append(rep.Invariants, check.Invariant{ID: "I5", Detail: "2PC mode requires --twopc-logs"})
+			rep.Pass = false
+		}
 	default:
 		rep = check.EvaluateDumps(replicaSlice(dumps, params, 0), params)
 	}

@@ -47,6 +47,10 @@ type Server struct {
 	decisions []Decision
 	digest    string
 	digestEp  int64
+
+	coordAddrs []string
+	maxHold    int64
+	totalHold  int64
 }
 
 // New wraps an executor command stream. The caller starts exec.Run.
