@@ -12,7 +12,7 @@ BENCH_COORD_CSV=""
 
 bench_kill_stale() {
   local port base_port="${BASE_PORT:-50051}" shards="${SHARDS:-4}"
-  local seq_port="${SEQUENCER_PORT:-50061}"
+  local seq_port="${SEQUENCER_PORT:-50081}"
   local coord_port="${COORD_BASE_PORT:-50071}"
   local coords="${COORDINATORS:-2}"
   local max_coords=$(( coords > 16 ? coords : 16 ))
@@ -155,7 +155,7 @@ bench_start_shards() {
       mode_args+=(-twopc-log "${log_dir}/shard-${i}.2pc.log" -twopc-escrow "${TWOPC_ESCROW:-off}" -coordinator-addrs "$coord_csv" -hold-stats "${log_dir}/shard-${i}.holds.json")
     fi
     if [[ "$mode" == "sequencer" ]]; then
-      local seq_base="${SEQUENCER_PORT:-50061}"
+      local seq_base="${SEQUENCER_PORT:-50081}"
       mode_args+=(-shard-addrs "$BENCH_ADDRS_CSV" -dedupe-epochs "${DEDUPE_EPOCHS:-4000}" -wait-mode "${WAIT_MODE:-account}" -shard-replicas "$replicas" -replica-id "$replica" -sequencer-addrs "127.0.0.1:${seq_base},127.0.0.1:$((seq_base + 1)),127.0.0.1:$((seq_base + 2))")
       if [[ "${WAIT_STATS:-off}" == "on" ]]; then
         mode_args+=(-wait-stats)
@@ -210,7 +210,7 @@ bench_start_shards() {
 bench_start_sequencer() {
   local log_dir="$1"
   local log_path="$2"
-  local base="${SEQUENCER_PORT:-50061}"
+  local base="${SEQUENCER_PORT:-50081}"
   local peers="1=127.0.0.1:${base},2=127.0.0.1:$((base + 1)),3=127.0.0.1:$((base + 2))"
   local i id addr
   BENCH_SEQUENCER_ADDR=""
@@ -324,7 +324,7 @@ bench_restart_coordinator() {
 # Restarts one sequencer replica on the same Raft log.
 bench_restart_sequencer() {
   local log_dir="$1" log_path="$2" i="$3"
-  local base="${SEQUENCER_PORT:-50061}"
+  local base="${SEQUENCER_PORT:-50081}"
   local peers="1=127.0.0.1:${base},2=127.0.0.1:$((base + 1)),3=127.0.0.1:$((base + 2))"
   local id=$((i + 1))
   local addr="127.0.0.1:$((base + i))"
@@ -363,7 +363,7 @@ bench_restart_shard_replica() {
   local addr="${BENCH_ADDRS[$idx]}"
   local shard=$((idx / replicas))
   local replica=$((idx % replicas))
-  local seq_base="${SEQUENCER_PORT:-50061}"
+  local seq_base="${SEQUENCER_PORT:-50081}"
   local -a mode_args=(-mode sequencer -inject-delay "${INJECT_DELAY:-0}" -fsync "${FSYNC:-on}" -fsync-sim-latency "${FSYNC_SIM_LATENCY:-1ms}" -group-commit-max-delay "${GROUP_COMMIT_MAX_DELAY:-0}")
   mode_args+=(-shard-addrs "$BENCH_ADDRS_CSV" -dedupe-epochs "${DEDUPE_EPOCHS:-4000}" -wait-mode "${WAIT_MODE:-account}" -shard-replicas "$replicas" -replica-id "$replica" -sequencer-addrs "127.0.0.1:${seq_base},127.0.0.1:$((seq_base + 1)),127.0.0.1:$((seq_base + 2))" -catch-up)
   if [[ -n "${HOT_BALANCES:-}" ]]; then

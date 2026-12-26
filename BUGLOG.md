@@ -219,7 +219,17 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Symptom: The first replicated Calvin smoke (`bench/results/e4-20261226T170914Z/`) started 12 shard processes and then loadgen exited with `num-shards must match address count`. No result JSON was written.
 - How it was found: `PHASE=smoke ./bench/e4.sh` after Phase 4 harness work. `cmd/loadgen` already allowed `len(addrs) % numShards == 0`, but `loadgen.validate` still required `NumShards == len(ShardAddrs)`.
 - Root cause: Phase 2 listed every replica in `--addrs` (shard-major). Sequencer-mode loadgen does not send transfers to those addresses, but `validate` still treated the list as one process per shard.
-- Fix: `loadgen.validate` accepts a replica multiple of `--num-shards` outside direct mode. Direct mode still requires one address per shard. `TestValidateAllowsReplicaShardAddresses`.
+- Fix: e42f8b3. `loadgen.validate` accepts a replica multiple of `--num-shards` outside direct mode. Direct mode still requires one address per shard. `TestValidateAllowsReplicaShardAddresses`.
+- Invariant protected: none (benchmark startup)
+- What I learned:
+- Status: resolved
+
+## BUG-022: shard replicas occupied the Raft sequencer ports
+- Date / milestone: 2026-12-26 / raft-failover
+- Symptom: Replicated Calvin smoke `bench/results/e4-20261226T171002Z/` scheduled 2501 payments and recorded 2501 `rpc_error`s, 0 ok. Sequencer logs for ids 1 and 2: `listen tcp 127.0.0.1:50061: bind: address already in use` and the same for 50062. Only sequencer 3 listened, so the Raft group never elected a leader. The checker then failed I3 because no epoch log was collected.
+- How it was found: `PHASE=smoke ./bench/e4.sh` after BUG-021. Shard logs showed replicas listening on 50051–50062.
+- Root cause: Four shards with three replicas bind `BASE_PORT` 50051 through 50062. Sequencer replicas still defaulted to 50061–50063, so two of the three Raft processes could not bind. `bench_wait_tcp` succeeded against the shard already on those ports.
+- Fix: Default `SEQUENCER_PORT` is 50081, above the 12 replica shard ports and the coordinator range. Sequencer health also requires the process that was just started to still be alive.
 - Invariant protected: none (benchmark startup)
 - What I learned:
 - Status: resolved

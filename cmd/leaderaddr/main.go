@@ -16,7 +16,7 @@ import (
 )
 
 func main() {
-	addrsFlag := flag.String("addrs", "127.0.0.1:50061,127.0.0.1:50062,127.0.0.1:50063", "sequencer addresses")
+	addrsFlag := flag.String("addrs", "127.0.0.1:50081,127.0.0.1:50082,127.0.0.1:50083", "sequencer addresses")
 	flag.Parse()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()

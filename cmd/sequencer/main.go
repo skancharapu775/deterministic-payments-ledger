@@ -22,7 +22,7 @@ import (
 )
 
 func main() {
-	addr := flag.String("addr", "127.0.0.1:50061", "listen address")
+	addr := flag.String("addr", "127.0.0.1:50081", "listen address")
 	shardAddrs := flag.String("shard-addrs", "", "comma-separated shard addresses in shard-id order")
 	numShards := flag.Int("num-shards", 0, "number of shards; defaults to address count")
 	epochMs := flag.Int("epoch-ms", 5, "close an epoch after this many milliseconds")

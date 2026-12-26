@@ -55,6 +55,8 @@ PY
   fi
   if (( rc != 0 )); then
     echo "run failed for $label rc=$rc result=$result" >&2
+    python3 "$ROOT/bench/e4_summarize.py" "$result" >>"$SUMMARY" || true
+    return 1
   fi
   python3 "$ROOT/bench/e4_summarize.py" "$result" >>"$SUMMARY"
   python3 - "$result" <<'PY'
