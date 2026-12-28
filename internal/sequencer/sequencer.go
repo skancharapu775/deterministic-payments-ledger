@@ -246,6 +246,12 @@ type Sequencer struct {
 	outstanding atomic.Int64
 	waitingN    atomic.Int64
 
+	// offers records every Submit arrival, including payments admission
+	// rejects. The size target uses this rate so a burst of overloaded
+	// replies cannot shrink the next epoch.
+	offerMu sync.Mutex
+	offers  []time.Time
+
 	sendMu   sync.Mutex
 	senders  []chan *pb.Epoch
 	sendWG   sync.WaitGroup
@@ -760,6 +766,7 @@ func (s *Sequencer) release(admitted bool) {
 
 // await sequences one operation and waits for its outcome.
 func (s *Sequencer) await(ctx context.Context, op *pb.Payment) (outcome, error) {
+	s.noteOffer(time.Now())
 	if s.overloaded() || !s.admit() {
 		return outcome{reason: "overloaded"}, nil
 	}
@@ -804,7 +811,6 @@ func (s *Sequencer) loop() {
 	defer timer.Stop()
 	var batch []pending
 	var opened, lastArrival, lastClose time.Time
-	arrivals := make([]time.Time, 0, 256)
 	flush := func() {
 		live := batch[:0]
 		for _, item := range batch {
@@ -840,7 +846,7 @@ func (s *Sequencer) loop() {
 		s.diagBatch.Store(0)
 	}
 	arm := func() {
-		d := s.nextCloseWait(batch, opened, lastArrival, lastClose, arrivals, capDur)
+		d := s.nextCloseWait(batch, opened, lastArrival, lastClose, s.offeredArrivals(), capDur)
 		if !timer.Stop() {
 			select {
 			case <-timer.C:
@@ -875,19 +881,32 @@ func (s *Sequencer) loop() {
 			}
 			batch = append(batch, item)
 			lastArrival = now
-			arrivals = appendArrival(arrivals, now)
+			arrivals := s.offeredArrivals()
 			s.diagBatch.Store(int64(len(batch)))
 			if s.shouldClose(batch, opened, lastArrival, lastClose, arrivals, capDur, now) || s.sysOnlyReady(batch, lastClose, now) {
 				flush()
 			}
 			arm()
 		case now := <-timer.C:
+			arrivals := s.offeredArrivals()
 			if s.shouldClose(batch, opened, lastArrival, lastClose, arrivals, capDur, now) || s.sysOnlyReady(batch, lastClose, now) {
 				flush()
 			}
 			arm()
 		}
 	}
+}
+
+func (s *Sequencer) noteOffer(now time.Time) {
+	s.offerMu.Lock()
+	s.offers = appendArrival(s.offers, now)
+	s.offerMu.Unlock()
+}
+
+func (s *Sequencer) offeredArrivals() []time.Time {
+	s.offerMu.Lock()
+	defer s.offerMu.Unlock()
+	return append([]time.Time(nil), s.offers...)
 }
 
 func appendArrival(arrivals []time.Time, now time.Time) []time.Time {

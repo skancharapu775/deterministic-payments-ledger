@@ -449,8 +449,18 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Symptom: E4 at 2k/s still drained and passed the checker on most runs, but Calvin uniform seed 2 finished at success 0.766 with 18668 `overloaded` rejections, and the Calvin-only shard-replica kill finished at success 0.623 with 15069 `overloaded` rejections and 11 unknown outcomes. Zipf seed 1 logged 30292 epochs in 40s, about 1.3 ms each, against 7573 epochs on the previous fixed-epoch E4 run.
 - How it was found: `PHASE=all ./bench/e4.sh` on commit `ada0692`, results in `bench/results/m5-e4-20261228T195309Z`.
 - Root cause: Admission still rejected at 12 in-flight epochs and 8 apply-backlog epochs, which covered about 60 ms and 40 ms at a 5 ms epoch and only about 16 ms and 11 ms once epochs closed near the 1 ms minimum gap. The default dedupe window of 4000 epochs likewise fell from 20s to about 5s, below the 10s retry window. The load generator still checked that window against `--epoch-ms=5`.
-- Fix:
+- Fix: d6932ba6f6b5c5c3ce2a2911f1497db79ffa2785. In-flight and apply-backlog caps now cover 60 ms and 40 ms at the minimum epoch gap. The default dedupe window is 20000 epochs, and the load generator checks it against a 1 ms epoch.
 - Invariant protected: I5
+- What I learned:
+- Status: resolved
+
+## BUG-045: size-target close followed accepted arrivals and shrank under overload
+- Date / milestone: 2026-12-28 / adaptive-epochs
+- Symptom: Replicated Zipf seed 1 at 27k/s finished at 22212 ok/s, success 0.823, p99 107 ms, with 47849 `overloaded` rejections. The run logged 3208 epochs in 10s, about 69 payments each. The milestone 4 fixed-epoch run at the same point logged 1881 epochs and sustained 26978 ok/s.
+- How it was found: Replicated sustain check on commit `d6932ba`, `bench/results/m5-repl-sustain-20261228T205537Z`.
+- Root cause: The size target used the rate of payments that entered the epoch loop. Admission rejects never entered that loop, so a burst of `overloaded` replies lowered the estimated rate, shrank the next batches, and raised epochs per second. The smaller epochs kept the replicated path overloaded.
+- Fix:
+- Invariant protected: none
 - What I learned:
 - Status: open
 

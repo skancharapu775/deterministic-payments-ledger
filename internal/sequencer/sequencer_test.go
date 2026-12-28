@@ -483,6 +483,18 @@ func TestIdleCloseBeatsFixedCap(t *testing.T) {
 	}
 }
 
+func TestOfferedRateIgnoresRejectedArrivals(t *testing.T) {
+	s := &Sequencer{}
+	now := time.Now()
+	for i := 0; i < 20; i++ {
+		s.noteOffer(now.Add(time.Duration(i) * 500 * time.Microsecond))
+	}
+	rate := arrivalRate(s.offeredArrivals(), now.Add(10*time.Millisecond))
+	if rate < 1500 || rate > 2500 {
+		t.Fatalf("offered rate = %.0f, want about 2000", rate)
+	}
+}
+
 func TestAdmissionCapsCoverTheMinimumEpochGap(t *testing.T) {
 	if got := scaledEpochCap(inflightWindow, time.Millisecond, maxInflightEpochs); got != 60 {
 		t.Fatalf("1ms inflight cap = %d, want 60", got)
