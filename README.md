@@ -29,7 +29,7 @@ go build -o bin/check ./cmd/check
 
 `--mode=direct` is the milestone 1 path: the load generator sends each same-shard transfer to the payer's shard.
 
-`--mode=sequencer` sends every transfer to the sequencer. The sequencer batches payments into epochs, appends each epoch to a log, and streams the epoch to every shard. Shards apply epochs in number order. Cross-shard decisions are buffered per destination shard and sent as one `ExchangeChecks` batch. Before a shard waits for an incoming decision, and again at the end of each epoch, it flushes every buffered outgoing decision.
+`--mode=sequencer` sends every transfer to the sequencer. The sequencer batches payments into epochs, appends each epoch to a log, and streams the epoch to every shard. An epoch closes when the batch reaches a size target that grows with the offered arrival rate, when no payment has arrived for a short idle gap, or when the 5ms cap is hit, and never sooner than the epoch-log sync gap. The sequencer chooses the boundary and records it in the log, so shards still apply a fixed epoch. Shards apply epochs in number order. Cross-shard decisions are buffered per destination shard and sent as one `ExchangeChecks` batch. Before a shard waits for an incoming decision, and again at the end of each epoch, it flushes every buffered outgoing decision.
 
 In sequencer mode a payment can be retried safely (see [Idempotent retries](#idempotent-retries)) and hot accounts can be split into slices (see [Escrow for hot accounts](#escrow-for-hot-accounts)). 2PC does not implement client retries. `--twopc-escrow=on` gives 2PC shards hot-account reservations for the accounts named by `--hot-balances`. `bench/run.sh` still gives 2PC shards the same sized `--hot-balances` as sequencer runs, so a Zipf hot account does not run dry and the two modes are compared on the same money.
 
@@ -141,7 +141,7 @@ A client that times out cannot tell whether its payment was applied, so it retri
 
 - **The debit shard is the authority.** Each shard keeps an applied-key table (key to stored result and the epoch it was applied in). Before debiting, the debit shard looks the key up. A known key returns the stored result with `duplicate=true`, applies nothing, and sends the credit shard a duplicate decision so the credit is skipped. A rejected result is stored too, and a retry of a rejected payment returns the same rejection.
 - **Expiry is by epoch number, never by clock.** A key applied in epoch `e` is remembered through epoch `e + window` inclusive and is gone in `e + window + 1`. Every replica of the log therefore agrees on exactly which keys exist at every point, and the checker can replay it.
-- **The window rule:** `window_epochs > retry_window / epoch_length`. A retry reaches the sequencer at most `retry_window` after the original, and at most one epoch closes per `epoch_length`, so it lands within `ceil(retry_window / epoch_length)` epochs of the original. `exec.MinDedupeEpochs` adds a 50% margin for epochs that close early when a batch fills: `ceil(rw/el) * 1.5 + 1`. The load generator refuses to start with a smaller `--dedupe-epochs`. The default is 4000 epochs (20s at 5ms epochs), twice the default 10s retry window. A window below the rule can let a late retry apply twice; checker invariant I5 exists to catch that.
+- **The window rule:** `window_epochs > retry_window / epoch_length`. A retry reaches the sequencer at most `retry_window` after the original, and at most one epoch closes per `epoch_length`, so it lands within `ceil(retry_window / epoch_length)` epochs of the original. `exec.MinDedupeEpochs` adds a 50% margin for epochs that close early when a batch fills: `ceil(rw/el) * 1.5 + 1`. The load generator refuses to start with a smaller `--dedupe-epochs`. The default is 20000 epochs (20s at the 1ms minimum epoch gap), twice the default 10s retry window. A window below the rule can let a late retry apply twice; checker invariant I5 exists to catch that.
 - **Load generator retries** (`--retry-window`, default 10s; `--attempt-timeout`, default 2s): a failed attempt is resent with the same key after `50ms * 2^k` (capped at 2s) times a random factor in [0.5, 1.5), and only if the retry would start inside the window. A payment still unanswered when the window ends is recorded as `outcome_unknown`, not as a rejection.
 - **`--drop-reply-pct`** (sequencer): after the payment has been applied, drop the client's reply with this probability. The client sees only its own deadline and retries. That is the only way to exercise the duplicate path with a real lost reply.
 
@@ -541,6 +541,72 @@ Pilot directories: `bench/results/repl-overload-postfix-27000-20261228T174051Z`,
 PHASE=calvin-faults ./bench/e4.sh   # replica kill and SIGSTOP leader
 ```
 
+
+### Milestone 5 (adaptive-epochs): low-load latency
+
+**Close rule.** The sequencer closes an epoch when the batch reaches `offered rate × 5ms` (and that target is at least 2), when no Submit has arrived for 200µs, or when the epoch has been open for 5ms. Above 15k offered arrivals per second the idle gap grows to 2ms, so a short pause under load does not split the batch. A close never happens sooner than the simulated fsync latency, or 1ms when that latency is unset. Admission caps and the dedupe window are sized for that 1ms minimum gap: 60 epochs in flight, 40 epochs of apply backlog, and 20000 dedupe epochs.
+
+**Baseline, fixed 5ms epochs** (`bench/results/m5-baseline-20261228T185656Z`, commit `6e873dc`, dirty false). Unreplicated, sim 1ms fsync, wait-account, hashed Zipf 1.2 or uniform, 50% cross-shard, 500µs delay, retries off, 10s. Latencies are successful-payment p50/p99 in milliseconds. 2PC is parallel wait-die with escrow on. 2PC was left unchanged.
+
+| payer | rate | seed | Calvin fixed p50/p99 | 2PC p50/p99 |
+|---|---:|---:|---:|---:|
+| Zipf | 1k/s | 1 | 6.16 / 9.94 | 5.20 / 11.02 |
+| Zipf | 1k/s | 2 | 5.98 / 9.57 | 6.22 / 11.41 |
+| Zipf | 1k/s | 3 | 6.21 / 9.49 | 4.68 / 10.98 |
+| Zipf | 5k/s | 1 | 5.21 / 7.77 | 10.30 / 204.54 |
+| Zipf | 5k/s | 2 | 5.18 / 7.79 | 10.29 / 196.99 |
+| Zipf | 5k/s | 3 | 5.18 / 7.74 | 10.81 / 285.69 |
+| Zipf | 10k/s | 1 | 5.29 / 7.98 | 180.74 / 13901.82 |
+| Zipf | 10k/s | 2 | 5.29 / 7.85 | 235.13 / 14639.10 |
+| Zipf | 10k/s | 3 | 5.29 / 7.85 | 274.69 / 12738.56 |
+| uniform | 1k/s | 1 | 6.19 / 9.77 | 6.39 / 12.86 |
+| uniform | 1k/s | 2 | 6.18 / 9.49 | 6.40 / 10.51 |
+| uniform | 1k/s | 3 | 6.01 / 9.69 | 5.24 / 11.02 |
+| uniform | 5k/s | 1 | 5.18 / 7.71 | 9.97 / 134.14 |
+| uniform | 5k/s | 2 | 5.17 / 7.71 | 9.99 / 141.95 |
+| uniform | 5k/s | 3 | 5.17 / 7.72 | 9.90 / 114.75 |
+| uniform | 10k/s | 1 | 5.28 / 7.87 | 93.06 / 2445.31 |
+| uniform | 10k/s | 2 | 5.37 / 8.11 | 194.18 / 4317.18 |
+| uniform | 10k/s | 3 | 5.29 / 7.85 | 44.35 / 1232.89 |
+
+At 1k/s the three-seed mean Calvin p50 was 6.12ms Zipf and 6.13ms uniform. 2PC mean p50 was 5.37ms Zipf and 6.01ms uniform. Zipf seeds 1 and 3, and uniform seed 3, had a lower 2PC p50. Every 2PC p99 at 1k/s was higher than Calvin. Zipf 10k/s 2PC runs saturated and did not drain. Uniform 10k/s 2PC drained, with p99 from 1.23s to 4.32s.
+
+**Adaptive Calvin, same low-load points** (`bench/results/m5-adaptive-lowload-20261228T213943Z`, commit `57e7471`, dirty false). Every run drained, success 1, checker pass.
+
+| payer | rate | seed 1 p50/p99 | seed 2 p50/p99 | seed 3 p50/p99 |
+|---|---:|---:|---:|---:|
+| Zipf | 1k/s | 3.93 / 5.78 | 3.93 / 5.82 | 3.96 / 5.76 |
+| Zipf | 5k/s | 3.66 / 5.39 | 3.66 / 5.38 | 3.63 / 5.38 |
+| Zipf | 10k/s | 4.03 / 6.64 | 4.04 / 6.64 | 4.02 / 6.64 |
+| uniform | 1k/s | 3.94 / 5.81 | 3.95 / 5.82 | 3.94 / 5.79 |
+| uniform | 5k/s | 3.67 / 5.41 | 3.67 / 5.42 | 3.67 / 5.42 |
+| uniform | 10k/s | 4.04 / 6.65 | 4.04 / 6.63 | 4.05 / 6.71 |
+
+Adaptive Calvin p50 and p99 are below both fixed-epoch Calvin and 2PC at every one of these 18 points. At 1k/s the mean p50 is 3.94ms for both payers, against 2PC means of 5.37ms Zipf and 6.01ms uniform.
+
+**Unreplicated sustained rate.** Sustain bar: drained, drain < 1s, p99 < 100ms, success ≥ 0.99. Fixed 5ms epochs on `main` (`bench/results/m5-fixed-sustain-20261228T222208Z`, commit `6e873dc`, dirty false) sustained 40k/s on every seed for Zipf and uniform. Adaptive epochs (`bench/results/m5-adaptive-sustain-20261228T214554Z`, commit `57e7471`, dirty false) also sustained 40k/s on every seed. 40k/s is the single load-generator rate used here. Adaptive ok/s stayed within 0.1% of the fixed-epoch ok/s on every seed, inside the 5% floor.
+
+| payer | seed | fixed ok/s | fixed p99 | adaptive ok/s | adaptive p99 |
+|---|---:|---:|---:|---:|---:|
+| Zipf | 1 | 39975.7 | 9.46ms | 39975.9 | 9.52ms |
+| Zipf | 2 | 40115.5 | 9.38ms | 40115.5 | 9.55ms |
+| Zipf | 3 | 40034.3 | 9.35ms | 40034.3 | 9.48ms |
+| uniform | 1 | 40010.0 | 9.71ms | 40010.2 | 9.86ms |
+| uniform | 2 | 40039.8 | 10.29ms | 40043.4 | 9.80ms |
+| uniform | 3 | 39991.7 | 9.77ms | 39991.5 | 9.83ms |
+
+**Replicated sustained rate** (`bench/results/m5-repl-sustain-20261228T215101Z`, commit `57e7471`, dirty false). The milestone 4 all-seed rates still pass: Zipf 27k/s and uniform 24k/s, seeds 1–3, 10s, retries off.
+
+| payer | rate | seed | ok/s | p99 | success | overloaded |
+|---|---:|---:|---:|---:|---:|---:|
+| Zipf | 27k/s | 1 | 26950.3 | 47.6ms | 0.9983 | 455 |
+| Zipf | 27k/s | 2 | 26997.9 | 43.2ms | 0.9969 | 826 |
+| Zipf | 27k/s | 3 | 27064.9 | 32.4ms | 1.0000 | 0 |
+| uniform | 24k/s | 1 | 23871.6 | 60.2ms | 0.9949 | 1229 |
+| uniform | 24k/s | 2 | 23950.1 | 42.5ms | 0.9987 | 305 |
+| uniform | 24k/s | 3 | 24037.8 | 39.4ms | 0.9997 | 62 |
+
+**E4** (`bench/results/m5-e4-20261228T220205Z`, commit `57e7471`, dirty false). The same 2k/s leader-kill suite as milestone 4, plus the two Calvin-only faults. All 12 E4 runs and both Calvin-only faults drained, checker pass, unknown outcomes none. Calvin ok p99 on the kill runs was 0.91–1.95s. 2PC ok p99 was 0.09–0.17s. Shard-replica kill ok p99 was 11.54ms. Stop-leader for 5s ok p99 was 2406.40ms.
 
 ## Manual smoke test
 
