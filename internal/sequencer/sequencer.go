@@ -1036,7 +1036,10 @@ func (s *Sequencer) shouldClose(batch []pending, opened, lastArrival, lastClose 
 	if target := sizeTarget(rate, capDur, s.cfg.EpochMax); target >= 2 && len(batch) >= target {
 		return true
 	}
-	if !lastArrival.IsZero() && now.Sub(lastArrival) >= s.cfg.IdleGap {
+	// Idle means no new arrival and nothing still waiting in the inbox.
+	// The loop can spend longer than IdleGap proposing an epoch, and a
+	// payment that arrived during that wait is not an idle gap.
+	if !lastArrival.IsZero() && now.Sub(lastArrival) >= s.cfg.IdleGap && len(s.inbox) == 0 {
 		return true
 	}
 	if !opened.IsZero() && now.Sub(opened) >= capDur {

@@ -405,6 +405,12 @@ func TestAdaptiveCloseRules(t *testing.T) {
 	if !s.shouldClose(one, now.Add(-300*time.Microsecond), now.Add(-300*time.Microsecond), now.Add(-2*time.Millisecond), 0, capDur, now) {
 		t.Fatal("idle gap did not close a quiet epoch")
 	}
+	s.inbox = make(chan pending, 1)
+	s.inbox <- pending{op: &pb.Payment{}}
+	if s.shouldClose(one, now.Add(-300*time.Microsecond), now.Add(-300*time.Microsecond), now.Add(-2*time.Millisecond), 0, capDur, now) {
+		t.Fatal("idle close fired while a payment was still queued")
+	}
+	s.inbox = nil
 	if s.shouldClose(one, now, now, now.Add(-2*time.Millisecond), 0, capDur, now) {
 		t.Fatal("closed before idle gap, size target, or cap")
 	}

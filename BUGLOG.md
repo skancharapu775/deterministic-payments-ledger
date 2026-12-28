@@ -479,6 +479,16 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Symptom: After BUG-046, replicated Zipf seed 1 at 27k/s logged 1981 epochs, close to the milestone 4 count of 1881, but still finished at 25225 ok/s, success 0.935, p99 72 ms, with 17583 `overloaded` rejections.
 - How it was found: Recheck `bench/results/m5-repl-sustain-recheck-20261228T210154Z` on commit `a7dedbf`.
 - Root cause: Every inbox arrival copied the 20 ms offer window under a mutex so the size target could read the offered rate. At 27k/s that copy ran on the epoch loop for every payment and contended with Submit.
+- Fix: 586448e7816a4c4d0269d3da8e12fb63366766b3. The offered rate is stored in an atomic and read without copying the window.
+- Invariant protected: none
+- What I learned:
+- Status: resolved
+
+## BUG-048: idle close fired while payments were still queued
+- Date / milestone: 2026-12-28 / adaptive-epochs
+- Symptom: Replicated Zipf seed 1 at 27k/s logged 2969 epochs and finished at 24542 ok/s, success 0.909, p99 76 ms, with 24533 `overloaded` rejections. The same machine on `main` sustained that point at 26995 ok/s, p99 35 ms, success 1.0, with 1900 epochs.
+- How it was found: Adaptive recheck `bench/results/m5-repl-sustain-recheck-20261228T210706Z` and main control `bench/results/m5-repl-control-main-20261228T210903Z`.
+- Root cause: Idle close used the time since the epoch loop last dequeued a payment. Under load the loop can spend more than 200 µs proposing an epoch while new payments sit in the inbox, so the next dequeue treated a busy epoch as idle and closed a short batch.
 - Fix:
 - Invariant protected: none
 - What I learned:
