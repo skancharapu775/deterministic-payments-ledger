@@ -43,6 +43,9 @@ func (r *Runtime) Close() {
 	for _, c := range r.conns {
 		_ = c.Close()
 	}
+	if r.Server != nil {
+		r.Server.closeSeqConns()
+	}
 }
 
 // StartSequencer seeds the shard and runs the epoch executor.
@@ -53,8 +56,15 @@ func StartSequencer(shardID, numShards, accountsPerShard int, startingBalance in
 
 // StartSequencerWith is StartSequencer with engine options.
 func StartSequencerWith(shardID, numShards, accountsPerShard int, startingBalance int64, shardAddrs []string, injectDelay time.Duration, opts Options) (*Runtime, error) {
-	if len(shardAddrs) != numShards {
-		return nil, fmt.Errorf("shard: need %d shard addresses, got %d", numShards, len(shardAddrs))
+	replicas := opts.Replicas
+	if replicas <= 0 {
+		replicas = 1
+	}
+	if len(shardAddrs) != numShards && len(shardAddrs) != numShards*replicas {
+		return nil, fmt.Errorf("shard: need %d or %d shard addresses, got %d", numShards, numShards*replicas, len(shardAddrs))
+	}
+	if len(shardAddrs) == numShards {
+		replicas = 1
 	}
 	eng, err := NewEngineWith(shardID, numShards, accountsPerShard, startingBalance, opts)
 	if err != nil {
@@ -65,20 +75,24 @@ func StartSequencerWith(shardID, numShards, accountsPerShard int, startingBalanc
 		done: make(chan struct{}),
 		cmds: make(chan exec.Command, 1024),
 	}
-	clients := make([]pb.LedgerClient, numShards)
+	clients := make([][]pb.LedgerClient, numShards)
 	for i, addr := range shardAddrs {
-		if i == shardID {
+		dest := i
+		if replicas > 1 {
+			dest = i / replicas
+		}
+		if dest == shardID {
 			continue
 		}
-		opts := []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
-		opts = append(opts, rpcdelay.DialOptions(injectDelay)...)
-		conn, err := grpc.NewClient(addr, opts...)
+		dial := []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
+		dial = append(dial, rpcdelay.DialOptions(injectDelay)...)
+		conn, err := grpc.NewClient(addr, dial...)
 		if err != nil {
 			rt.Close()
 			return nil, fmt.Errorf("shard: dial %s: %w", addr, err)
 		}
 		rt.conns = append(rt.conns, conn)
-		clients[i] = pb.NewLedgerClient(conn)
+		clients[dest] = append(clients[dest], pb.NewLedgerClient(conn))
 	}
 	outbound := make([]chan []Decision, numShards)
 	for i := 0; i < numShards; i++ {
@@ -87,16 +101,13 @@ func StartSequencerWith(shardID, numShards, accountsPerShard int, startingBalanc
 		}
 		ch := make(chan []Decision, 4096)
 		outbound[i] = ch
-		client := clients[i]
-		go func(ch <-chan []Decision, client pb.LedgerClient) {
+		destClients := clients[i]
+		go func(ch <-chan []Decision, destClients []pb.LedgerClient) {
 			for {
 				select {
 				case <-rt.stop:
 					return
 				case decisions := <-ch:
-					if client == nil {
-						continue
-					}
 					msg := &pb.DecisionBatch{Decisions: make([]*pb.Decision, 0, len(decisions))}
 					for _, d := range decisions {
 						msg.Decisions = append(msg.Decisions, &pb.Decision{
@@ -110,10 +121,12 @@ func StartSequencerWith(shardID, numShards, accountsPerShard int, startingBalanc
 							AmountCents: d.Amount,
 						})
 					}
-					_, _ = client.ExchangeChecks(context.Background(), msg)
+					for _, client := range destClients {
+						_, _ = client.ExchangeChecks(context.Background(), msg)
+					}
 				}
 			}
-		}(ch, client)
+		}(ch, destClients)
 	}
 	eng.SendBatch = func(dest int, decisions []Decision) {
 		if dest < 0 || dest >= len(outbound) || outbound[dest] == nil {
@@ -123,17 +136,34 @@ func StartSequencerWith(shardID, numShards, accountsPerShard int, startingBalanc
 		outbound[dest] <- cp
 	}
 	srv := &Server{
-		mode:    "sequencer",
-		ingress: rt.cmds,
-		engine:  eng,
-		epochs:  make(chan Epoch, 64),
-		results: make(chan *pb.EpochResult, 64),
-		stop:    rt.stop,
+		mode:           "sequencer",
+		ingress:        rt.cmds,
+		engine:         eng,
+		epochs:         make(chan Epoch, 64),
+		results:        make(chan *pb.EpochResult, 4096),
+		stop:           rt.stop,
+		sequencerAddrs: append([]string(nil), opts.SequencerAddrs...),
+		injectDelay:    injectDelay,
+		peerAddrs:      append([]string(nil), shardAddrs...),
+		replicas:       replicas,
+		replicaID:      opts.ReplicaID,
+		shardID:        shardID,
 	}
 	rt.Server = srv
 
+	if replicas > 1 {
+		eng.FetchMissing = func() {
+			for _, d := range srv.fetchPeerDecisions() {
+				srv.recordDecision(d)
+				eng.DeliverDecision(d)
+			}
+		}
+	}
 	go func() {
 		defer close(rt.done)
+		if opts.CatchUp {
+			srv.catchUp(eng)
+		}
 		srv.runEpochs(eng)
 	}()
 	return rt, nil
@@ -141,13 +171,20 @@ func StartSequencerWith(shardID, numShards, accountsPerShard int, startingBalanc
 
 func (s *Server) runEpochs(eng *Engine) {
 	gate := newEpochGate()
+	// Catch-up already applied the committed prefix. The stream may have
+	// queued those same epochs while catch-up ran.
+	if eng.lastEpoch+1 > gate.next {
+		gate.next = eng.lastEpoch + 1
+	}
 	for {
 		select {
 		case <-s.stop:
 			return
 		case ep := <-s.epochs:
 			for _, ready := range gate.push(ep) {
+				s.noteTerm(ready)
 				results := eng.ApplyEpoch(ready)
+				s.publishDigest(ready.Number, eng)
 				if eng.WaitStats {
 					st := eng.LastWaitStats()
 					log.Printf("shard %d epoch %d wait-stats waits=%d blocked_ns=%d pending_accounts=%d direction_flips=%d",
@@ -174,6 +211,10 @@ func (s *Server) runEpochs(eng *Engine) {
 				case s.results <- batch:
 				case <-s.stop:
 					return
+				default:
+					// A restarted replica may apply epochs before the
+					// sequencer reconnects. Do not stall the executor, or
+					// DumpState and later epochs wait behind a full buffer.
 				}
 			}
 		case cmd := <-s.ingress:
@@ -192,6 +233,18 @@ func (s *Server) EpochStream(stream pb.Ledger_EpochStreamServer) error {
 	if s.mode != "sequencer" {
 		return status.Error(codes.FailedPrecondition, "EpochStream requires sequencer mode")
 	}
+	s.termMu.Lock()
+	if s.streamCancel != nil {
+		// A frozen leader can leave Send blocked. Cancel that stream so the
+		// new leader is not stuck behind a full result buffer.
+		s.streamCancel()
+	}
+	ctx, cancel := context.WithCancel(stream.Context())
+	s.streamCancel = cancel
+	s.streamGen++
+	gen := s.streamGen
+	s.termMu.Unlock()
+	defer cancel()
 	errCh := make(chan error, 1)
 	go func() {
 		for {
@@ -204,14 +257,31 @@ func (s *Server) EpochStream(stream pb.Ledger_EpochStreamServer) error {
 				errCh <- err
 				return
 			}
+			if !s.acceptTerm(ep.GetTerm()) {
+				errCh <- status.Errorf(codes.FailedPrecondition, "shard: stale term %d", ep.GetTerm())
+				return
+			}
+			// Fetch only when this stream skipped a number. Apply lag is
+			// not a gap: epochs already queued still have to run in order.
+			if ep.GetNumber() > s.nextQueuedSeq() {
+				s.fetchFrom(ep.GetNumber())
+			}
+			if ep.GetNumber() < s.nextQueuedSeq() {
+				continue
+			}
+			if ep.GetNumber() > s.nextQueuedSeq() {
+				// The gap is still open. Do not apply past it.
+				continue
+			}
 			converted := EpochFromProto(ep)
 			select {
 			case s.epochs <- converted:
+				s.noteQueued(converted.Number)
 			case <-s.stop:
 				errCh <- nil
 				return
-			case <-stream.Context().Done():
-				errCh <- stream.Context().Err()
+			case <-ctx.Done():
+				errCh <- ctx.Err()
 				return
 			}
 		}
@@ -223,11 +293,35 @@ func (s *Server) EpochStream(stream pb.Ledger_EpochStreamServer) error {
 		case err := <-errCh:
 			return err
 		case batch := <-s.results:
-			if err := stream.Send(batch); err != nil {
-				return err
+			s.termMu.Lock()
+			active := s.streamGen == gen
+			s.termMu.Unlock()
+			if !active {
+				// A newer leader owns the stream. Put the result back for it.
+				select {
+				case s.results <- batch:
+				default:
+				}
+				return nil
 			}
-		case <-stream.Context().Done():
-			return stream.Context().Err()
+			sent := make(chan error, 1)
+			go func() { sent <- stream.Send(batch) }()
+			select {
+			case err := <-sent:
+				if err != nil {
+					return err
+				}
+			case <-ctx.Done():
+				select {
+				case s.results <- batch:
+				default:
+				}
+				return ctx.Err()
+			case <-s.stop:
+				return nil
+			}
+		case <-ctx.Done():
+			return ctx.Err()
 		}
 	}
 }
@@ -245,7 +339,7 @@ func (s *Server) ExchangeChecks(ctx context.Context, batch *pb.DecisionBatch) (*
 		if d == nil {
 			continue
 		}
-		s.engine.DeliverDecision(Decision{
+		dec := Decision{
 			Epoch:     d.GetEpoch(),
 			Index:     d.GetIndex(),
 			OK:        d.GetOk(),
@@ -254,7 +348,9 @@ func (s *Server) ExchangeChecks(ctx context.Context, batch *pb.DecisionBatch) (*
 			From:      d.GetFrom(),
 			To:        d.GetTo(),
 			Amount:    d.GetAmountCents(),
-		})
+		}
+		s.recordDecision(dec)
+		s.engine.DeliverDecision(dec)
 	}
 	return &pb.Empty{}, nil
 }
@@ -262,7 +358,7 @@ func (s *Server) ExchangeChecks(ctx context.Context, batch *pb.DecisionBatch) (*
 // EpochFromProto converts a logged epoch into the engine's form. The shards
 // and any replay of the epoch log use this one conversion.
 func EpochFromProto(ep *pb.Epoch) Epoch {
-	converted := Epoch{Number: ep.GetNumber()}
+	converted := Epoch{Number: ep.GetNumber(), Term: ep.GetTerm()}
 	for _, p := range ep.GetPayments() {
 		converted.Payments = append(converted.Payments, Payment{
 			Key:       p.GetIdempotencyKey(),

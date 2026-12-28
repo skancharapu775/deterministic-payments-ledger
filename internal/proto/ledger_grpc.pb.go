@@ -24,6 +24,7 @@ const (
 	Ledger_DumpState_FullMethodName      = "/ledger.v1.Ledger/DumpState"
 	Ledger_EpochStream_FullMethodName    = "/ledger.v1.Ledger/EpochStream"
 	Ledger_ExchangeChecks_FullMethodName = "/ledger.v1.Ledger/ExchangeChecks"
+	Ledger_FetchDecisions_FullMethodName = "/ledger.v1.Ledger/FetchDecisions"
 	Ledger_Prepare_FullMethodName        = "/ledger.v1.Ledger/Prepare"
 	Ledger_Commit_FullMethodName         = "/ledger.v1.Ledger/Commit"
 	Ledger_Abort_FullMethodName          = "/ledger.v1.Ledger/Abort"
@@ -49,6 +50,9 @@ type LedgerClient interface {
 	// ExchangeChecks delivers a batch of cross-shard decisions from the payer
 	// shard to one payee shard.
 	ExchangeChecks(ctx context.Context, in *DecisionBatch, opts ...grpc.CallOption) (*Empty, error)
+	// FetchDecisions returns decisions this replica recorded from from_epoch
+	// onward, so a restarted peer can replay the committed log.
+	FetchDecisions(ctx context.Context, in *FetchDecisionsRequest, opts ...grpc.CallOption) (*DecisionBatch, error)
 	Prepare(ctx context.Context, in *PrepareRequest, opts ...grpc.CallOption) (*PrepareResult, error)
 	Commit(ctx context.Context, in *TxnAccount, opts ...grpc.CallOption) (*TxnAck, error)
 	Abort(ctx context.Context, in *TxnAccount, opts ...grpc.CallOption) (*TxnAck, error)
@@ -115,6 +119,16 @@ func (c *ledgerClient) ExchangeChecks(ctx context.Context, in *DecisionBatch, op
 	return out, nil
 }
 
+func (c *ledgerClient) FetchDecisions(ctx context.Context, in *FetchDecisionsRequest, opts ...grpc.CallOption) (*DecisionBatch, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DecisionBatch)
+	err := c.cc.Invoke(ctx, Ledger_FetchDecisions_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *ledgerClient) Prepare(ctx context.Context, in *PrepareRequest, opts ...grpc.CallOption) (*PrepareResult, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(PrepareResult)
@@ -165,6 +179,9 @@ type LedgerServer interface {
 	// ExchangeChecks delivers a batch of cross-shard decisions from the payer
 	// shard to one payee shard.
 	ExchangeChecks(context.Context, *DecisionBatch) (*Empty, error)
+	// FetchDecisions returns decisions this replica recorded from from_epoch
+	// onward, so a restarted peer can replay the committed log.
+	FetchDecisions(context.Context, *FetchDecisionsRequest) (*DecisionBatch, error)
 	Prepare(context.Context, *PrepareRequest) (*PrepareResult, error)
 	Commit(context.Context, *TxnAccount) (*TxnAck, error)
 	Abort(context.Context, *TxnAccount) (*TxnAck, error)
@@ -192,6 +209,9 @@ func (UnimplementedLedgerServer) EpochStream(grpc.BidiStreamingServer[Epoch, Epo
 }
 func (UnimplementedLedgerServer) ExchangeChecks(context.Context, *DecisionBatch) (*Empty, error) {
 	return nil, status.Error(codes.Unimplemented, "method ExchangeChecks not implemented")
+}
+func (UnimplementedLedgerServer) FetchDecisions(context.Context, *FetchDecisionsRequest) (*DecisionBatch, error) {
+	return nil, status.Error(codes.Unimplemented, "method FetchDecisions not implemented")
 }
 func (UnimplementedLedgerServer) Prepare(context.Context, *PrepareRequest) (*PrepareResult, error) {
 	return nil, status.Error(codes.Unimplemented, "method Prepare not implemented")
@@ -302,6 +322,24 @@ func _Ledger_ExchangeChecks_Handler(srv interface{}, ctx context.Context, dec fu
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Ledger_FetchDecisions_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(FetchDecisionsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(LedgerServer).FetchDecisions(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Ledger_FetchDecisions_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(LedgerServer).FetchDecisions(ctx, req.(*FetchDecisionsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _Ledger_Prepare_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(PrepareRequest)
 	if err := dec(in); err != nil {
@@ -380,6 +418,10 @@ var Ledger_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _Ledger_ExchangeChecks_Handler,
 		},
 		{
+			MethodName: "FetchDecisions",
+			Handler:    _Ledger_FetchDecisions_Handler,
+		},
+		{
 			MethodName: "Prepare",
 			Handler:    _Ledger_Prepare_Handler,
 		},
@@ -404,8 +446,10 @@ var Ledger_ServiceDesc = grpc.ServiceDesc{
 }
 
 const (
-	Sequencer_Submit_FullMethodName = "/ledger.v1.Sequencer/Submit"
-	Sequencer_Read_FullMethodName   = "/ledger.v1.Sequencer/Read"
+	Sequencer_Submit_FullMethodName      = "/ledger.v1.Sequencer/Submit"
+	Sequencer_Read_FullMethodName        = "/ledger.v1.Sequencer/Read"
+	Sequencer_FetchEpochs_FullMethodName = "/ledger.v1.Sequencer/FetchEpochs"
+	Sequencer_Leader_FullMethodName      = "/ledger.v1.Sequencer/Leader"
 )
 
 // SequencerClient is the client API for Sequencer service.
@@ -413,11 +457,18 @@ const (
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
 // Sequencer orders transfers into epochs and returns each payment's result.
+// With Raft, followers answer Submit, Read, and FetchEpochs with a redirect
+// to the current leader.
 type SequencerClient interface {
 	Submit(ctx context.Context, in *TransferRequest, opts ...grpc.CallOption) (*TransferResult, error)
 	// Read returns an account's balance as of a logged READ operation. For an
 	// escrowed account it is the sum of every slice at that point in the log.
 	Read(ctx context.Context, in *BalanceRequest, opts ...grpc.CallOption) (*BalanceResult, error)
+	// FetchEpochs returns committed epochs numbered from_seq and later, so a
+	// shard that missed a stream can fill a gap. A follower redirects.
+	FetchEpochs(ctx context.Context, in *FetchEpochsRequest, opts ...grpc.CallOption) (*FetchEpochsResponse, error)
+	// Leader reports the current Raft leader's client address.
+	Leader(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*LeaderInfo, error)
 }
 
 type sequencerClient struct {
@@ -448,16 +499,43 @@ func (c *sequencerClient) Read(ctx context.Context, in *BalanceRequest, opts ...
 	return out, nil
 }
 
+func (c *sequencerClient) FetchEpochs(ctx context.Context, in *FetchEpochsRequest, opts ...grpc.CallOption) (*FetchEpochsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(FetchEpochsResponse)
+	err := c.cc.Invoke(ctx, Sequencer_FetchEpochs_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *sequencerClient) Leader(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*LeaderInfo, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(LeaderInfo)
+	err := c.cc.Invoke(ctx, Sequencer_Leader_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // SequencerServer is the server API for Sequencer service.
 // All implementations must embed UnimplementedSequencerServer
 // for forward compatibility.
 //
 // Sequencer orders transfers into epochs and returns each payment's result.
+// With Raft, followers answer Submit, Read, and FetchEpochs with a redirect
+// to the current leader.
 type SequencerServer interface {
 	Submit(context.Context, *TransferRequest) (*TransferResult, error)
 	// Read returns an account's balance as of a logged READ operation. For an
 	// escrowed account it is the sum of every slice at that point in the log.
 	Read(context.Context, *BalanceRequest) (*BalanceResult, error)
+	// FetchEpochs returns committed epochs numbered from_seq and later, so a
+	// shard that missed a stream can fill a gap. A follower redirects.
+	FetchEpochs(context.Context, *FetchEpochsRequest) (*FetchEpochsResponse, error)
+	// Leader reports the current Raft leader's client address.
+	Leader(context.Context, *Empty) (*LeaderInfo, error)
 	mustEmbedUnimplementedSequencerServer()
 }
 
@@ -473,6 +551,12 @@ func (UnimplementedSequencerServer) Submit(context.Context, *TransferRequest) (*
 }
 func (UnimplementedSequencerServer) Read(context.Context, *BalanceRequest) (*BalanceResult, error) {
 	return nil, status.Error(codes.Unimplemented, "method Read not implemented")
+}
+func (UnimplementedSequencerServer) FetchEpochs(context.Context, *FetchEpochsRequest) (*FetchEpochsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method FetchEpochs not implemented")
+}
+func (UnimplementedSequencerServer) Leader(context.Context, *Empty) (*LeaderInfo, error) {
+	return nil, status.Error(codes.Unimplemented, "method Leader not implemented")
 }
 func (UnimplementedSequencerServer) mustEmbedUnimplementedSequencerServer() {}
 func (UnimplementedSequencerServer) testEmbeddedByValue()                   {}
@@ -531,6 +615,42 @@ func _Sequencer_Read_Handler(srv interface{}, ctx context.Context, dec func(inte
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Sequencer_FetchEpochs_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(FetchEpochsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SequencerServer).FetchEpochs(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Sequencer_FetchEpochs_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SequencerServer).FetchEpochs(ctx, req.(*FetchEpochsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Sequencer_Leader_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(Empty)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SequencerServer).Leader(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Sequencer_Leader_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SequencerServer).Leader(ctx, req.(*Empty))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // Sequencer_ServiceDesc is the grpc.ServiceDesc for Sequencer service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -546,6 +666,120 @@ var Sequencer_ServiceDesc = grpc.ServiceDesc{
 			MethodName: "Read",
 			Handler:    _Sequencer_Read_Handler,
 		},
+		{
+			MethodName: "FetchEpochs",
+			Handler:    _Sequencer_FetchEpochs_Handler,
+		},
+		{
+			MethodName: "Leader",
+			Handler:    _Sequencer_Leader_Handler,
+		},
+	},
+	Streams:  []grpc.StreamDesc{},
+	Metadata: "internal/proto/ledger.proto",
+}
+
+const (
+	RaftTransport_Deliver_FullMethodName = "/ledger.v1.RaftTransport/Deliver"
+)
+
+// RaftTransportClient is the client API for RaftTransport service.
+//
+// For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
+//
+// RaftTransport carries etcd raft messages between sequencer nodes.
+type RaftTransportClient interface {
+	Deliver(ctx context.Context, in *RaftEnvelope, opts ...grpc.CallOption) (*Empty, error)
+}
+
+type raftTransportClient struct {
+	cc grpc.ClientConnInterface
+}
+
+func NewRaftTransportClient(cc grpc.ClientConnInterface) RaftTransportClient {
+	return &raftTransportClient{cc}
+}
+
+func (c *raftTransportClient) Deliver(ctx context.Context, in *RaftEnvelope, opts ...grpc.CallOption) (*Empty, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(Empty)
+	err := c.cc.Invoke(ctx, RaftTransport_Deliver_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// RaftTransportServer is the server API for RaftTransport service.
+// All implementations must embed UnimplementedRaftTransportServer
+// for forward compatibility.
+//
+// RaftTransport carries etcd raft messages between sequencer nodes.
+type RaftTransportServer interface {
+	Deliver(context.Context, *RaftEnvelope) (*Empty, error)
+	mustEmbedUnimplementedRaftTransportServer()
+}
+
+// UnimplementedRaftTransportServer must be embedded to have
+// forward compatible implementations.
+//
+// NOTE: this should be embedded by value instead of pointer to avoid a nil
+// pointer dereference when methods are called.
+type UnimplementedRaftTransportServer struct{}
+
+func (UnimplementedRaftTransportServer) Deliver(context.Context, *RaftEnvelope) (*Empty, error) {
+	return nil, status.Error(codes.Unimplemented, "method Deliver not implemented")
+}
+func (UnimplementedRaftTransportServer) mustEmbedUnimplementedRaftTransportServer() {}
+func (UnimplementedRaftTransportServer) testEmbeddedByValue()                       {}
+
+// UnsafeRaftTransportServer may be embedded to opt out of forward compatibility for this service.
+// Use of this interface is not recommended, as added methods to RaftTransportServer will
+// result in compilation errors.
+type UnsafeRaftTransportServer interface {
+	mustEmbedUnimplementedRaftTransportServer()
+}
+
+func RegisterRaftTransportServer(s grpc.ServiceRegistrar, srv RaftTransportServer) {
+	// If the following call panics, it indicates UnimplementedRaftTransportServer was
+	// embedded by pointer and is nil.  This will cause panics if an
+	// unimplemented method is ever invoked, so we test this at initialization
+	// time to prevent it from happening at runtime later due to I/O.
+	if t, ok := srv.(interface{ testEmbeddedByValue() }); ok {
+		t.testEmbeddedByValue()
+	}
+	s.RegisterService(&RaftTransport_ServiceDesc, srv)
+}
+
+func _RaftTransport_Deliver_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RaftEnvelope)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RaftTransportServer).Deliver(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: RaftTransport_Deliver_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RaftTransportServer).Deliver(ctx, req.(*RaftEnvelope))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+// RaftTransport_ServiceDesc is the grpc.ServiceDesc for RaftTransport service.
+// It's only intended for direct use with grpc.RegisterService,
+// and not to be introspected or modified (even as a copy)
+var RaftTransport_ServiceDesc = grpc.ServiceDesc{
+	ServiceName: "ledger.v1.RaftTransport",
+	HandlerType: (*RaftTransportServer)(nil),
+	Methods: []grpc.MethodDesc{
+		{
+			MethodName: "Deliver",
+			Handler:    _RaftTransport_Deliver_Handler,
+		},
 	},
 	Streams:  []grpc.StreamDesc{},
 	Metadata: "internal/proto/ledger.proto",
@@ -553,6 +787,7 @@ var Sequencer_ServiceDesc = grpc.ServiceDesc{
 
 const (
 	Coordinator_Transfer_FullMethodName = "/ledger.v1.Coordinator/Transfer"
+	Coordinator_QueryTxn_FullMethodName = "/ledger.v1.Coordinator/QueryTxn"
 )
 
 // CoordinatorClient is the client API for Coordinator service.
@@ -563,6 +798,8 @@ const (
 // transfers with two-phase commit.
 type CoordinatorClient interface {
 	Transfer(ctx context.Context, in *TransferRequest, opts ...grpc.CallOption) (*TransferResult, error)
+	// QueryTxn reports the coordinator's decision for a prepared transaction.
+	QueryTxn(ctx context.Context, in *TxnAccount, opts ...grpc.CallOption) (*TxnAck, error)
 }
 
 type coordinatorClient struct {
@@ -583,6 +820,16 @@ func (c *coordinatorClient) Transfer(ctx context.Context, in *TransferRequest, o
 	return out, nil
 }
 
+func (c *coordinatorClient) QueryTxn(ctx context.Context, in *TxnAccount, opts ...grpc.CallOption) (*TxnAck, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TxnAck)
+	err := c.cc.Invoke(ctx, Coordinator_QueryTxn_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // CoordinatorServer is the server API for Coordinator service.
 // All implementations must embed UnimplementedCoordinatorServer
 // for forward compatibility.
@@ -591,6 +838,8 @@ func (c *coordinatorClient) Transfer(ctx context.Context, in *TransferRequest, o
 // transfers with two-phase commit.
 type CoordinatorServer interface {
 	Transfer(context.Context, *TransferRequest) (*TransferResult, error)
+	// QueryTxn reports the coordinator's decision for a prepared transaction.
+	QueryTxn(context.Context, *TxnAccount) (*TxnAck, error)
 	mustEmbedUnimplementedCoordinatorServer()
 }
 
@@ -603,6 +852,9 @@ type UnimplementedCoordinatorServer struct{}
 
 func (UnimplementedCoordinatorServer) Transfer(context.Context, *TransferRequest) (*TransferResult, error) {
 	return nil, status.Error(codes.Unimplemented, "method Transfer not implemented")
+}
+func (UnimplementedCoordinatorServer) QueryTxn(context.Context, *TxnAccount) (*TxnAck, error) {
+	return nil, status.Error(codes.Unimplemented, "method QueryTxn not implemented")
 }
 func (UnimplementedCoordinatorServer) mustEmbedUnimplementedCoordinatorServer() {}
 func (UnimplementedCoordinatorServer) testEmbeddedByValue()                     {}
@@ -643,6 +895,24 @@ func _Coordinator_Transfer_Handler(srv interface{}, ctx context.Context, dec fun
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Coordinator_QueryTxn_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(TxnAccount)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CoordinatorServer).QueryTxn(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Coordinator_QueryTxn_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CoordinatorServer).QueryTxn(ctx, req.(*TxnAccount))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // Coordinator_ServiceDesc is the grpc.ServiceDesc for Coordinator service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -653,6 +923,10 @@ var Coordinator_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Transfer",
 			Handler:    _Coordinator_Transfer_Handler,
+		},
+		{
+			MethodName: "QueryTxn",
+			Handler:    _Coordinator_QueryTxn_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

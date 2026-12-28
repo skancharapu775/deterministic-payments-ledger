@@ -21,6 +21,10 @@ if ! on_ac_power; then
   pmset -g batt >&2 || true
   exit 1
 fi
+if ioreg -r -k AppleClamshellState -d 4 2>/dev/null | grep -q '"AppleClamshellState" = Yes'; then
+  echo "bench: refusing to start; lid is closed (AppleClamshellState = Yes)" >&2
+  exit 1
+fi
 export BENCH_POWER_START="$(pmset -g batt | awk 'NR==1 { sub(/^Now drawing from '\''/, ""); sub(/'\''$/, ""); print }')"
 
 SHARDS="${SHARDS:-4}"
@@ -91,6 +95,7 @@ build() {
   go build -o "$ROOT/bin/sequencer" ./cmd/sequencer
   go build -o "$ROOT/bin/coordinator" ./cmd/coordinator
   go build -o "$ROOT/bin/hotbalances" ./cmd/hotbalances
+  go build -o "$ROOT/bin/leaderaddr" ./cmd/leaderaddr
 }
 
 build
@@ -189,9 +194,56 @@ ABORTED=0
 BATTERY_ABORT=0
 
 echo "Running loadgen mode=$MODE label=$LABEL rate=$RATE duration=$DURATION cross-shard-pct=$CROSS_SHARD_PCT inject-delay=$INJECT_DELAY cap=${RUN_CAP_SEC}s"
+LOADGEN_START_NS="$(python3 -c 'import time; print(time.time_ns())')"
+echo "$LOADGEN_START_NS" >"$LOG_DIR/loadgen-start.ns"
 "$ROOT/bin/loadgen" "${LOADGEN_ARGS[@]}" &
 LOADGEN_PID=$!
 BENCH_LOADGEN_PIDS+=("$LOADGEN_PID")
+FAULT_PID=""
+if [[ -n "${FAULT:-}" ]]; then
+  (
+    sleep "${KILL_AT:-10}"
+    event_ns="$(python3 -c 'import time; print(time.time_ns())')"
+    case "$FAULT" in
+      kill-seq-leader)
+        leader="$("$ROOT/bin/leaderaddr" -addrs "$BENCH_SEQUENCER_ADDR")"
+        pid="$(bench_pid_on_port "$leader")"
+        echo "fault kill-seq-leader addr=$leader pid=$pid unix_nano=$event_ns" | tee -a "$LOG_DIR/fault.log"
+        kill -9 "$pid" 2>/dev/null || true
+        ;;
+      kill-coord)
+        pid="${BENCH_EXTRA_PIDS[0]}"
+        echo "fault kill-coord pid=$pid unix_nano=$event_ns" | tee -a "$LOG_DIR/fault.log"
+        kill -9 "$pid" 2>/dev/null || true
+        sleep "${RESTART_AFTER:-5}"
+        bench_restart_coordinator "$LOG_DIR" 0
+        echo "fault restart-coord unix_nano=$(python3 -c 'import time; print(time.time_ns())')" | tee -a "$LOG_DIR/fault.log"
+        ;;
+      kill-shard-replica)
+        idx="${FAULT_REPLICA:-0}"
+        pid="${BENCH_SHARD_PIDS[$idx]}"
+        echo "fault kill-shard-replica idx=$idx pid=$pid unix_nano=$event_ns" | tee -a "$LOG_DIR/fault.log"
+        kill -9 "$pid" 2>/dev/null || true
+        sleep "${RESTART_AFTER:-1}"
+        bench_restart_shard_replica "$LOG_DIR" "$idx"
+        echo "fault restart-shard-replica idx=$idx unix_nano=$(python3 -c 'import time; print(time.time_ns())')" | tee -a "$LOG_DIR/fault.log"
+        ;;
+      stop-seq-leader)
+        leader="$("$ROOT/bin/leaderaddr" -addrs "$BENCH_SEQUENCER_ADDR")"
+        pid="$(bench_pid_on_port "$leader")"
+        echo "fault stop-seq-leader addr=$leader pid=$pid unix_nano=$event_ns" | tee -a "$LOG_DIR/fault.log"
+        kill -STOP "$pid" 2>/dev/null || true
+        sleep "${STOP_FOR:-5}"
+        kill -CONT "$pid" 2>/dev/null || true
+        echo "fault cont-seq-leader pid=$pid unix_nano=$(python3 -c 'import time; print(time.time_ns())')" | tee -a "$LOG_DIR/fault.log"
+        ;;
+      *)
+        echo "bench: unknown FAULT=$FAULT" >&2
+        ;;
+    esac
+  ) &
+  FAULT_PID=$!
+fi
 while kill -0 "$LOADGEN_PID" 2>/dev/null; do
   if (( SECONDS >= RUN_DEADLINE )); then
     echo "bench: exceeded time cap ${RUN_CAP_SEC}s; stopping loadgen" >&2
@@ -217,6 +269,12 @@ wait "$LOADGEN_PID"
 LOADGEN_RC=$?
 set -e
 BENCH_LOADGEN_PIDS=()
+if [[ -n "${FAULT_PID:-}" ]]; then
+  if ! wait "$FAULT_PID"; then
+    echo "bench: fault injection failed" >&2
+    exit 1
+  fi
+fi
 if (( ABORTED == 0 && LOADGEN_RC != 0 )); then
   exit "$LOADGEN_RC"
 fi
@@ -231,6 +289,9 @@ CPU_CSV="$(bench_cpu_csv)"
 # Stop everything except the shards before checking, so nothing is still
 # submitting or committing while the checker dumps state.
 bench_stop_extras
+if [[ "$MODE" == "sequencer" ]]; then
+  bench_collect_epoch_log "$EPOCH_LOG"
+fi
 
 if (( ABORTED )) || [[ ! -f "$RESULT_JSON" ]]; then
   ABORTED=1
@@ -265,7 +326,15 @@ CHECK_ARGS=(
   -json-out "$CHECK_JSON"
 )
 if [[ "$MODE" == "sequencer" ]]; then
-  CHECK_ARGS+=(-epoch-log "$EPOCH_LOG" -dedupe-epochs "$DEDUPE_EPOCHS")
+  CHECK_ARGS+=(-epoch-log "$EPOCH_LOG" -dedupe-epochs "$DEDUPE_EPOCHS" -shard-replicas "${SHARD_REPLICAS:-3}")
+fi
+if [[ "$MODE" == "2pc" ]]; then
+  twopc_logs=""
+  for ((i = 0; i < SHARDS; i++)); do
+    if [[ -n "$twopc_logs" ]]; then twopc_logs+=","; fi
+    twopc_logs+="${LOG_DIR}/shard-${i}.2pc.log"
+  done
+  CHECK_ARGS+=(-twopc-logs "$twopc_logs")
 fi
 if [[ -n "$HOT_BALANCES" ]]; then
   CHECK_ARGS+=(-hot-balances "$HOT_BALANCES" -hot-placement "$HOT_PLACEMENT" -seed "$SEED")
@@ -285,8 +354,16 @@ while (( SECONDS <= deadline )); do
     BATTERY_ABORT=1
     break
   fi
-  if "$ROOT/bin/check" "${CHECK_ARGS[@]}"; then
+  check_out="$("$ROOT/bin/check" "${CHECK_ARGS[@]}" 2>&1)"
+  check_rc=$?
+  printf '%s\n' "$check_out"
+  if [[ "$check_rc" -eq 0 ]]; then
     CHECK_FAIL=0
+    break
+  fi
+  # Retry only while shards are still settling or a dump RPC failed.
+  # A stable I3/I5 mismatch will not heal, and retrying it exhausts ports.
+  if ! printf '%s\n' "$check_out" | grep -Eq 'connection error|Unavailable|i/o timeout|DeadlineExceeded|missing from dump'; then
     break
   fi
   sleep 0.2

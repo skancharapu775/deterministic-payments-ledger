@@ -37,18 +37,22 @@ const (
 // Coordinator implements the Coordinator gRPC service.
 type Coordinator struct {
 	pb.UnimplementedCoordinatorServer
-	id        string
-	numShards int
-	shards    []pb.LedgerClient
-	conns     []*grpc.ClientConn
-	seq       atomic.Uint64
-	clock     atomic.Uint64
-	prepare   string
-	policy    string
-	stampBase int64
-	decision  *durablelog.Writer
-	restarts  atomic.Uint64
-	attempts  atomic.Uint64
+	id           string
+	numShards    int
+	shards       []pb.LedgerClient
+	conns        []*grpc.ClientConn
+	seq          atomic.Uint64
+	clock        atomic.Uint64
+	prepare      string
+	policy       string
+	stampBase    int64
+	decision     *durablelog.Writer
+	restarts     atomic.Uint64
+	attempts     atomic.Uint64
+	mu           sync.Mutex
+	decided      map[string]string
+	recoverOrder []string
+	recoverByTxn map[string]*decisionRec
 }
 
 // OpenDecisionLog records each commit decision before commits are sent.
@@ -208,6 +212,16 @@ func (c *Coordinator) crossShard(ctx context.Context, req *pb.TransferRequest, f
 		return nil, false, status.FromContextError(err).Err()
 	}
 	txn := fmt.Sprintf("%s-%d", c.id, c.seq.Add(1))
+	if c.decision != nil {
+		_ = c.decision.Append(map[string]any{
+			"kind": "prepare",
+			"txn":  txn,
+			"from": req.GetFrom(),
+			"to":   req.GetTo(),
+			"key":  req.GetIdempotencyKey(),
+		})
+	}
+	c.remember(txn, "prepare")
 	// Until the commit phase starts, any exit (failed prepare, RPC error,
 	// or the client giving up) aborts both sides so no lock is left held.
 	committing := false
@@ -241,12 +255,13 @@ func (c *Coordinator) crossShard(ctx context.Context, req *pb.TransferRequest, f
 
 	prep := func(account string, shard int, debit bool) (*pb.PrepareResult, error) {
 		return c.shards[shard].Prepare(ctx, &pb.PrepareRequest{
-			TxnId:       txn,
-			Account:     account,
-			AmountCents: req.GetAmountCents(),
-			Debit:       debit,
-			LockPolicy:  c.lockPolicy(),
-			Timestamp:   ts,
+			TxnId:          txn,
+			Account:        account,
+			AmountCents:    req.GetAmountCents(),
+			Debit:          debit,
+			LockPolicy:     c.lockPolicy(),
+			Timestamp:      ts,
+			IdempotencyKey: req.GetIdempotencyKey(),
 		})
 	}
 	var r1, r2 *pb.PrepareResult
@@ -274,6 +289,12 @@ func (c *Coordinator) crossShard(ctx context.Context, req *pb.TransferRequest, f
 	}
 	if err2 != nil {
 		return nil, false, err2
+	}
+	if r1 != nil && r1.GetDuplicate() {
+		return &pb.TransferResult{Ok: r1.GetOk(), Reason: r1.GetReason(), Duplicate: true}, false, nil
+	}
+	if r2 != nil && r2.GetDuplicate() {
+		return &pb.TransferResult{Ok: r2.GetOk(), Reason: r2.GetReason(), Duplicate: true}, false, nil
 	}
 	if r1 != nil && !r1.GetOk() {
 		return c.prepareFailed(r1.GetReason())
@@ -305,6 +326,7 @@ func (c *Coordinator) crossShard(ctx context.Context, req *pb.TransferRequest, f
 			return nil, false, err
 		}
 	}
+	c.remember(txn, "commit")
 	committing = true
 	commitCtx := context.WithoutCancel(ctx)
 	// Both shards already voted yes. Send the two commits together; each
@@ -321,6 +343,9 @@ func (c *Coordinator) crossShard(ctx context.Context, req *pb.TransferRequest, f
 		c2 = commitUntilDone(commitCtx, c.shards[toShard], txn, req.GetTo())
 	}()
 	commits.Wait()
+	if c.decision != nil {
+		_ = c.decision.Append(map[string]any{"kind": "ack", "txn": txn, "from": req.GetFrom(), "to": req.GetTo()})
+	}
 	if !c1.GetOk() || !c2.GetOk() {
 		// Commit is idempotent and both sides hold the lock, so this
 		// should not happen; if it does, I2 is at risk.
@@ -351,11 +376,16 @@ var (
 	commitBackoffMax     = time.Second
 )
 
-// commitUntilDone retries Commit until the shard answers. There is no
-// overall deadline: a decided transaction may only move forward.
+// commitUntilDone retries Commit until the shard answers or ctx ends.
+// Live commits pass a context that is never canceled, so a decided
+// transaction still moves forward after the client gives up. Recover
+// passes a deadline so a restarted coordinator can listen.
 func commitUntilDone(ctx context.Context, shard pb.LedgerClient, txn, account string) *pb.TxnAck {
 	backoff := commitBackoffMin
 	for attempt := 1; ; attempt++ {
+		if ctx.Err() != nil {
+			return &pb.TxnAck{Ok: false, Reason: "canceled"}
+		}
 		attemptCtx, cancel := context.WithTimeout(ctx, commitAttemptTimeout)
 		ack, err := shard.Commit(attemptCtx, &pb.TxnAccount{TxnId: txn, Account: account})
 		cancel()
@@ -365,7 +395,13 @@ func commitUntilDone(ctx context.Context, shard pb.LedgerClient, txn, account st
 		if attempt == 1 || attempt%10 == 0 {
 			log.Printf("coordinator: txn %s commit on %s attempt %d failed, retrying: %v", txn, account, attempt, err)
 		}
-		time.Sleep(backoff)
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return &pb.TxnAck{Ok: false, Reason: "canceled"}
+		case <-timer.C:
+		}
 		backoff = min(2*backoff, commitBackoffMax)
 	}
 }

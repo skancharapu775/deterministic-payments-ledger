@@ -6,7 +6,12 @@ package shard
 
 import (
 	"context"
+	"fmt"
+	"os"
+	"sync"
+	"time"
 
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -28,7 +33,41 @@ type Server struct {
 	results chan *pb.EpochResult
 	stop    chan struct{}
 	ops     chan twopcOp
+
+	sequencerAddrs []string
+	injectDelay    time.Duration
+	nextQueued     int64
+	seqMu          sync.Mutex
+	seqConns       map[string]*grpc.ClientConn
+	seqClients     map[string]pb.SequencerClient
+
+	termMu       sync.Mutex
+	highestTerm  uint64
+	lastApplied  int64
+	termLog      []*pb.TermApply
+	streamGen    uint64
+	streamCancel context.CancelFunc
+
+	peerAddrs []string
+	replicas  int
+	replicaID int
+	shardID   int
+	decMu     sync.Mutex
+	decisions []Decision
+	digest    string
+	digestEp  int64
+
+	coordMu       sync.Mutex
+	coordAddrs    []string
+	coordConns    []*grpc.ClientConn
+	coordClients  []pb.CoordinatorClient
+	maxHold       int64
+	totalHold     int64
+	holdStatsPath string
 }
+
+// SetHoldStatsPath writes prepared-lock hold times on each DumpState.
+func (s *Server) SetHoldStatsPath(path string) { s.holdStatsPath = path }
 
 // New wraps an executor command stream. The caller starts exec.Run.
 func New(ingress chan exec.Command) *Server {
@@ -120,6 +159,16 @@ func (s *Server) DumpState(ctx context.Context, _ *pb.Empty) (*pb.State, error) 
 		for k, v := range res.Applied {
 			st.Applied[k] = &pb.AppliedRecord{Ok: v.OK, Reason: v.Reason, Epoch: v.Epoch}
 		}
+	}
+	s.termMu.Lock()
+	st.LastTerm = s.highestTerm
+	st.TermLog = append([]*pb.TermApply(nil), s.termLog...)
+	st.Digest = s.digest
+	st.DigestEpoch = s.digestEp
+	s.termMu.Unlock()
+	if s.mode == "2pc" && s.holdStatsPath != "" {
+		maxHold, total := s.HoldStats()
+		_ = os.WriteFile(s.holdStatsPath, []byte(fmt.Sprintf("{\"max_hold_us\":%d,\"total_hold_us\":%d}\n", maxHold, total)), 0o644)
 	}
 	return st, nil
 }

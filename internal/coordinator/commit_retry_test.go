@@ -45,3 +45,20 @@ func TestDecidedCommitRetriesPastOldLimits(t *testing.T) {
 		t.Fatalf("calls = %d, want 26", shard.calls)
 	}
 }
+
+func TestCommitUntilDoneStopsWhenContextEnds(t *testing.T) {
+	oldTimeout, oldMin, oldMax := commitAttemptTimeout, commitBackoffMin, commitBackoffMax
+	commitAttemptTimeout, commitBackoffMin, commitBackoffMax = 20*time.Millisecond, time.Millisecond, time.Millisecond
+	t.Cleanup(func() { commitAttemptTimeout, commitBackoffMin, commitBackoffMax = oldTimeout, oldMin, oldMax })
+
+	shard := &slowCommitShard{failures: 1 << 30}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	ack := commitUntilDone(ctx, shard, "txn", "acct")
+	if ack.GetOk() {
+		t.Fatalf("ack = %+v, want canceled", ack)
+	}
+	if shard.calls == 0 {
+		t.Fatal("no commit attempts")
+	}
+}

@@ -5,9 +5,12 @@ package sequencer
 import (
 	"context"
 	"fmt"
+	"log"
 	"math/rand/v2"
+	"os"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/grpc"
@@ -22,6 +25,70 @@ import (
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/shardmap"
 )
 
+// ErrNotLeader is returned when a replica that is not the leader is asked to
+// sequence an operation.
+var ErrNotLeader = fmt.Errorf("sequencer: not leader")
+
+const redirectPrefix = "redirect:"
+
+// Replica is the Raft node that replicates epochs. A nil Replica keeps the
+// unreplicated sequencer used by earlier milestones.
+type Replica interface {
+	Propose(payments []*pb.Payment) (*pb.Epoch, error)
+	ProposeAsync(payments []*pb.Payment) (uint64, error)
+	LeaderAddr() string
+	Term() uint64
+	IsLeader() bool
+	CommittedFrom(from int64) []*pb.Epoch
+	// ApplyBacklog is committed epochs not yet applied. Admission uses it
+	// so a slow apply rejects new payments instead of stalling Raft.
+	ApplyBacklog() int
+}
+
+// maxQueuedPayments is the inbox capacity. Submit rejects once it is full.
+// At ~30k/s, 1024 payments is about 34ms of arrivals. Past it the client
+// hears "overloaded" immediately.
+const maxQueuedPayments = 1024
+
+// maxApplyBacklog is committed epochs waiting on the apply loop. Eight
+// epochs is 40ms at the 5ms epoch period.
+const maxApplyBacklog = 8
+
+// maxInflightEpochs bounds both epochs still in Raft and epochs committed
+// but not yet acknowledged by every shard. Twelve epochs is about 60ms at a
+// 5ms epoch, inside the 100ms p99 bar. Apply and send stay in epoch order.
+const maxInflightEpochs = 12
+
+// maxOutstandingPayments caps accepted payments that have not yet been
+// answered. At 25k/s and a 30ms service time the sequencer holds about
+// 750 payments. 1024 leaves room for seed-to-seed jitter and rejects
+// before the queue can push accepted p99 through 100ms.
+const maxOutstandingPayments = 1024
+
+// RedirectError tells the client which address currently leads.
+func RedirectError(addr string) error {
+	if addr == "" {
+		return status.Error(codes.Unavailable, "sequencer: no leader")
+	}
+	return status.Error(codes.FailedPrecondition, redirectPrefix+addr)
+}
+
+// ParseRedirect extracts a leader address from a redirect error.
+func ParseRedirect(err error) (string, bool) {
+	if err == nil {
+		return "", false
+	}
+	st, ok := status.FromError(err)
+	if !ok {
+		return "", false
+	}
+	msg := st.Message()
+	if len(msg) > len(redirectPrefix) && msg[:len(redirectPrefix)] == redirectPrefix {
+		return msg[len(redirectPrefix):], true
+	}
+	return "", false
+}
+
 // Escrow modes. Off runs the plain protocol. Every other mode promotes the
 // hot accounts at startup and differs only in how slice balances are kept
 // usable afterwards.
@@ -34,12 +101,15 @@ const (
 
 // Config controls epoching and shard connections.
 type Config struct {
-	ShardAddrs  []string
-	NumShards   int
-	EpochMs     int
-	EpochMax    int
-	LogPath     string
-	InjectDelay time.Duration
+	ShardAddrs []string
+	NumShards  int
+	// ShardReplicas is the number of processes per shard. Zero means 1.
+	// ShardAddrs then holds NumShards*ShardReplicas addresses, shard-major.
+	ShardReplicas int
+	EpochMs       int
+	EpochMax      int
+	LogPath       string
+	InjectDelay   time.Duration
 	// DropReplyPct drops this percentage (0-100) of client replies after the
 	// payment was applied. A dropped reply is never sent: the client waits
 	// until its own deadline, as it would for a lost response. It exists to
@@ -67,6 +137,8 @@ type Config struct {
 	// FsyncSimLatency, when greater than zero, replaces each epoch sync with
 	// a sleep of this duration. Zero uses the real disk sync.
 	FsyncSimLatency time.Duration
+	// Replica, if set, replicates each epoch through Raft before release.
+	Replica Replica
 }
 
 // DefaultRebalanceEveryEpochs is 200 ms at 5 ms epochs.
@@ -75,9 +147,10 @@ const DefaultRebalanceEveryEpochs = 40
 // pending is one operation waiting for an epoch. reply and ctx are nil for
 // the sequencer's own operations, which nobody waits on.
 type pending struct {
-	ctx   context.Context
-	op    *pb.Payment
-	reply chan outcome
+	ctx      context.Context
+	op       *pb.Payment
+	reply    chan outcome
+	admitted bool
 }
 
 type outcome struct {
@@ -93,6 +166,7 @@ type outcome struct {
 // one, from the shard that executes the debit.
 type opWait struct {
 	reply     chan outcome // nil: nobody is waiting
+	admitted  bool
 	kind      pb.OpKind
 	reporters []int // shards whose report counts, each once
 	seen      []bool
@@ -107,15 +181,17 @@ type opWait struct {
 type epochWait struct {
 	ops  []*opWait
 	left int
+	seen []bool
 }
 
 // Sequencer implements the Sequencer gRPC service.
 type Sequencer struct {
 	pb.UnimplementedSequencerServer
-	cfg     Config
-	log     *epochlog.Writer
-	streams []pb.Ledger_EpochStreamClient
-	conns   []*grpc.ClientConn
+	cfg      Config
+	log      *epochlog.Writer
+	streams  []pb.Ledger_EpochStreamClient
+	conns    []*grpc.ClientConn
+	streamMu sync.Mutex
 
 	inbox chan pending
 
@@ -138,6 +214,22 @@ type Sequencer struct {
 
 	loopStarted bool
 	loopDone    chan struct{}
+
+	committed []*pb.Epoch
+	leading   bool
+
+	propQueue [][]pending
+	inflight  chan struct{}
+
+	outstanding atomic.Int64
+	waitingN    atomic.Int64
+
+	sendMu   sync.Mutex
+	senders  []chan *pb.Epoch
+	sendWG   sync.WaitGroup
+	sendOnce sync.Once
+
+	diagBatch atomic.Int64
 }
 
 // closeDrainTimeout bounds how long Close waits for shards to acknowledge the
@@ -147,8 +239,11 @@ const closeDrainTimeout = 10 * time.Second
 // Start dials every shard, opens one epoch stream per shard, and begins
 // closing epochs on the configured timer.
 func Start(cfg Config) (*Sequencer, error) {
-	if cfg.NumShards <= 0 || len(cfg.ShardAddrs) != cfg.NumShards {
-		return nil, fmt.Errorf("sequencer: shard address count must equal num shards")
+	if cfg.ShardReplicas <= 0 {
+		cfg.ShardReplicas = 1
+	}
+	if cfg.NumShards <= 0 || len(cfg.ShardAddrs) != cfg.NumShards*cfg.ShardReplicas {
+		return nil, fmt.Errorf("sequencer: shard address count must equal num shards times replicas")
 	}
 	if cfg.EpochMs <= 0 {
 		cfg.EpochMs = 5
@@ -179,7 +274,7 @@ func Start(cfg Config) (*Sequencer, error) {
 	s := &Sequencer{
 		cfg:     cfg,
 		log:     log,
-		inbox:   make(chan pending, 262144),
+		inbox:   make(chan pending, maxQueuedPayments),
 		next:    1,
 		waiting: make(map[int64]*epochWait),
 		dropRNG: rand.New(rand.NewPCG(cfg.DropSeed, cfg.DropSeed^0x9e3779b97f4a7c15)),
@@ -188,46 +283,285 @@ func Start(cfg Config) (*Sequencer, error) {
 		donorTurn: make(map[string]int),
 		stop:      make(chan struct{}),
 		loopDone:  make(chan struct{}),
+
+		inflight: make(chan struct{}, maxInflightEpochs),
 	}
-	for i, addr := range cfg.ShardAddrs {
-		opts := []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
-		opts = append(opts, rpcdelay.DialOptions(cfg.InjectDelay)...)
-		conn, err := grpc.NewClient(addr, opts...)
-		if err != nil {
+	if cfg.Replica == nil {
+		if err := s.openStreams(); err != nil {
 			s.Close()
-			return nil, fmt.Errorf("sequencer: dial shard %d: %w", i, err)
+			return nil, err
 		}
-		s.conns = append(s.conns, conn)
-		stream, err := pb.NewLedgerClient(conn).EpochStream(context.Background())
-		if err != nil {
-			s.Close()
-			return nil, fmt.Errorf("sequencer: epoch stream shard %d: %w", i, err)
-		}
-		s.streams = append(s.streams, stream)
+		s.startSenders()
+		s.leading = true
+		s.promoteHot()
 		s.wg.Add(1)
-		go s.recvLoop(i, stream)
+		s.loopStarted = true
+		go s.loop()
+		s.maybeDiag()
 	}
-	// Escrow modes promote the hot accounts in an epoch of their own, before
-	// any client payment can be sequenced. The table is complete once it is
-	// closed.
-	if cfg.Escrow != EscrowOff && len(cfg.HotAccounts) > 0 {
-		var ops []pending
-		for _, acct := range cfg.HotAccounts {
-			if _, fresh := s.table.Promote(acct, cfg.EscrowSlices); !fresh {
-				continue
-			}
-			ops = append(ops, pending{op: &pb.Payment{
-				Kind:    pb.OpKind_OP_PROMOTE,
-				Account: acct,
-				Slices:  int32(cfg.EscrowSlices),
-			}})
+	return s, nil
+}
+
+func (s *Sequencer) openStreams() error {
+	s.streamMu.Lock()
+	if len(s.streams) == 0 {
+		s.streams = make([]pb.Ledger_EpochStreamClient, len(s.cfg.ShardAddrs))
+		s.conns = make([]*grpc.ClientConn, len(s.cfg.ShardAddrs))
+	}
+	s.streamMu.Unlock()
+	live := make([]int, s.cfg.NumShards)
+	for i := range s.cfg.ShardAddrs {
+		if s.ensureStream(i) {
+			live[i/s.replicas()]++
 		}
+	}
+	for shard, n := range live {
+		if n == 0 {
+			return fmt.Errorf("sequencer: no replica of shard %d accepted an epoch stream", shard)
+		}
+	}
+	return nil
+}
+
+func (s *Sequencer) replicas() int {
+	if s.cfg.ShardReplicas <= 0 {
+		return 1
+	}
+	return s.cfg.ShardReplicas
+}
+
+func (s *Sequencer) ensureStream(i int) bool {
+	s.streamMu.Lock()
+	defer s.streamMu.Unlock()
+	if i < 0 || i >= len(s.streams) {
+		return false
+	}
+	if s.streams[i] != nil {
+		return true
+	}
+	addr := s.cfg.ShardAddrs[i]
+	opts := []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
+	opts = append(opts, rpcdelay.DialOptions(s.cfg.InjectDelay)...)
+	conn, err := grpc.NewClient(addr, opts...)
+	if err != nil {
+		return false
+	}
+	// The stream lives until the connection closes. A timeout context would
+	// cancel it as soon as EpochStream returned.
+	stream, err := pb.NewLedgerClient(conn).EpochStream(context.Background())
+	if err != nil {
+		_ = conn.Close()
+		return false
+	}
+	if s.conns[i] != nil {
+		_ = s.conns[i].Close()
+	}
+	s.conns[i] = conn
+	s.streams[i] = stream
+	s.wg.Add(1)
+	go s.recvLoop(i/s.replicas(), stream)
+	return true
+}
+
+func (s *Sequencer) dropStream(i int, stream pb.Ledger_EpochStreamClient) {
+	s.streamMu.Lock()
+	defer s.streamMu.Unlock()
+	if i < 0 || i >= len(s.streams) || s.streams[i] != stream {
+		return
+	}
+	s.streams[i] = nil
+	if s.conns[i] != nil {
+		_ = s.conns[i].Close()
+		s.conns[i] = nil
+	}
+}
+
+func (s *Sequencer) promoteHot() {
+	if s.cfg.Escrow == EscrowOff || len(s.cfg.HotAccounts) == 0 {
+		return
+	}
+	var ops []pending
+	for _, acct := range s.cfg.HotAccounts {
+		if _, fresh := s.table.Promote(acct, s.cfg.EscrowSlices); !fresh {
+			continue
+		}
+		ops = append(ops, pending{op: &pb.Payment{
+			Kind:    pb.OpKind_OP_PROMOTE,
+			Account: acct,
+			Slices:  int32(s.cfg.EscrowSlices),
+		}})
+	}
+	if len(ops) > 0 {
 		s.closeEpoch(ops)
 	}
-	s.wg.Add(1)
-	s.loopStarted = true
-	go s.loop()
-	return s, nil
+}
+
+// BecomeLeader opens shard streams and starts epoching after a Raft election.
+func (s *Sequencer) BecomeLeader() {
+	s.mu.Lock()
+	if s.leading {
+		s.mu.Unlock()
+		return
+	}
+	s.leading = true
+	s.mu.Unlock()
+	s.streamMu.Lock()
+	opened := len(s.streams) > 0
+	s.streamMu.Unlock()
+	if !opened {
+		if err := s.openStreams(); err != nil {
+			return
+		}
+	}
+	s.startSenders()
+	s.rebuildEscrowFromLog()
+	s.promoteHot()
+	s.mu.Lock()
+	startLoop := !s.loopStarted
+	if startLoop {
+		s.loopStarted = true
+		s.wg.Add(1)
+	}
+	s.mu.Unlock()
+	if startLoop {
+		go s.loop()
+		s.maybeDiag()
+	}
+}
+
+func (s *Sequencer) maybeDiag() {
+	if os.Getenv("RAFT_DIAG") != "1" {
+		return
+	}
+	go func() {
+		tick := time.NewTicker(100 * time.Millisecond)
+		defer tick.Stop()
+		var inboxMax, propMax, inflightMax, sendMax int
+		for {
+			select {
+			case <-s.stop:
+				log.Printf("seq diag: summary inbox_max=%d prop_max=%d inflight_max=%d send_max=%d", inboxMax, propMax, inflightMax, sendMax)
+				return
+			case <-tick.C:
+				inbox := len(s.inbox)
+				s.mu.Lock()
+				prop := len(s.propQueue)
+				s.mu.Unlock()
+				inflight := len(s.inflight)
+				s.sendMu.Lock()
+				send := 0
+				for _, ch := range s.senders {
+					if ch != nil && len(ch) > send {
+						send = len(ch)
+					}
+				}
+				s.sendMu.Unlock()
+				if inbox > inboxMax {
+					inboxMax = inbox
+				}
+				if prop > propMax {
+					propMax = prop
+				}
+				if inflight > inflightMax {
+					inflightMax = inflight
+				}
+				if send > sendMax {
+					sendMax = send
+				}
+				log.Printf("seq diag: inbox=%d batch=%d propQ=%d inflight=%d/%d sender_max=%d/256",
+					inbox, s.diagBatch.Load(), prop, inflight, maxInflightEpochs, send)
+			}
+		}
+	}()
+}
+
+// rebuildEscrowFromLog restores the escrow table from committed PROMOTE
+// operations. A follower that becomes leader never ran the original promote
+// epoch, so its table would otherwise route hot accounts as plain balances.
+func (s *Sequencer) rebuildEscrowFromLog() {
+	s.mu.Lock()
+	eps := append([]*pb.Epoch(nil), s.committed...)
+	s.mu.Unlock()
+	for _, ep := range eps {
+		for _, p := range ep.GetPayments() {
+			if p.GetKind() == pb.OpKind_OP_PROMOTE {
+				s.table.Promote(p.GetAccount(), int(p.GetSlices()))
+			}
+		}
+	}
+}
+
+// BecomeFollower stops accepting new epochs on this node.
+func (s *Sequencer) BecomeFollower() {
+	s.mu.Lock()
+	s.leading = false
+	pending := s.propQueue
+	s.propQueue = nil
+	s.mu.Unlock()
+	for _, batch := range pending {
+		for _, item := range batch {
+			if item.reply != nil {
+				item.reply <- outcome{reason: "not_leader"}
+			}
+			s.release(item.admitted)
+		}
+	}
+	for {
+		select {
+		case <-s.inflight:
+		default:
+			return
+		}
+	}
+}
+
+// RecordCommitted appends a committed epoch to the checker log.
+// A Raft-backed sequencer writes without a second fsync: the epoch is already
+// durable in the Raft log. Close still syncs the checker file.
+func (s *Sequencer) RecordCommitted(ep *pb.Epoch) error {
+	s.mu.Lock()
+	s.committed = append(s.committed, ep)
+	s.mu.Unlock()
+	if s.log == nil {
+		return nil
+	}
+	if s.cfg.Replica != nil {
+		return s.log.AppendWritten(ep)
+	}
+	return s.log.Append(ep)
+}
+
+// ReleaseCommitted registers client waiters for a committed epoch and queues
+// it to the shard senders. Apply and send stay in epoch order.
+func (s *Sequencer) ReleaseCommitted(ep *pb.Epoch) {
+	s.mu.Lock()
+	leading := s.leading
+	var batch []pending
+	ok := false
+	if leading && len(s.propQueue) > 0 {
+		batch = s.propQueue[0]
+		s.propQueue = s.propQueue[1:]
+		ok = true
+	}
+	if ep.GetNumber() >= s.next {
+		s.next = ep.GetNumber() + 1
+	}
+	s.mu.Unlock()
+	if !leading || !ok {
+		if ok {
+			select {
+			case <-s.inflight:
+			default:
+			}
+		}
+		return
+	}
+	s.armEpoch(ep, batch)
+	_ = s.sendEpoch(ep)
+	select {
+	case <-s.inflight:
+	default:
+	}
 }
 
 // Close stops epoching and closes shard connections.
@@ -245,6 +579,8 @@ func (s *Sequencer) Close() {
 	}
 	if s.loopStarted {
 		<-s.loopDone
+		s.waitInflight()
+		s.stopSenders()
 		deadline := time.Now().Add(closeDrainTimeout)
 		for time.Now().Before(deadline) {
 			s.mu.Lock()
@@ -255,15 +591,32 @@ func (s *Sequencer) Close() {
 			}
 			time.Sleep(2 * time.Millisecond)
 		}
+	} else {
+		s.stopSenders()
 	}
-	for _, c := range s.conns {
-		_ = c.Close()
+	s.streamMu.Lock()
+	conns := append([]*grpc.ClientConn(nil), s.conns...)
+	s.streamMu.Unlock()
+	for _, c := range conns {
+		if c != nil {
+			_ = c.Close()
+		}
 	}
 	_ = s.log.Close()
 }
 
+func (s *Sequencer) redirect() error {
+	if s.cfg.Replica == nil || s.cfg.Replica.IsLeader() {
+		return nil
+	}
+	return RedirectError(s.cfg.Replica.LeaderAddr())
+}
+
 // Submit holds the client until the payer shard reports this payment.
 func (s *Sequencer) Submit(ctx context.Context, req *pb.TransferRequest) (*pb.TransferResult, error) {
+	if err := s.redirect(); err != nil {
+		return nil, err
+	}
 	if req == nil {
 		return &pb.TransferResult{Ok: false, Reason: "invalid_amount"}, nil
 	}
@@ -284,6 +637,9 @@ func (s *Sequencer) Submit(ctx context.Context, req *pb.TransferRequest) (*pb.Tr
 // reports its slice at that log position and the sequencer adds them. The read
 // therefore sees exactly the operations sequenced before it.
 func (s *Sequencer) Read(ctx context.Context, req *pb.BalanceRequest) (*pb.BalanceResult, error) {
+	if err := s.redirect(); err != nil {
+		return nil, err
+	}
 	out, err := s.await(ctx, &pb.Payment{Kind: pb.OpKind_OP_READ, Account: req.GetAccount()})
 	if err != nil {
 		return nil, err
@@ -294,14 +650,95 @@ func (s *Sequencer) Read(ctx context.Context, req *pb.BalanceRequest) (*pb.Balan
 	return &pb.BalanceResult{BalanceCents: out.balance}, nil
 }
 
+// FetchEpochs returns committed epochs from from_seq onward.
+func (s *Sequencer) FetchEpochs(ctx context.Context, req *pb.FetchEpochsRequest) (*pb.FetchEpochsResponse, error) {
+	if err := s.redirect(); err != nil {
+		return nil, err
+	}
+	from := req.GetFromSeq()
+	var epochs []*pb.Epoch
+	term := uint64(1)
+	if s.cfg.Replica != nil {
+		epochs = s.cfg.Replica.CommittedFrom(from)
+		term = s.cfg.Replica.Term()
+	} else {
+		s.mu.Lock()
+		for _, ep := range s.committed {
+			if ep.GetNumber() >= from {
+				epochs = append(epochs, ep)
+			}
+		}
+		s.mu.Unlock()
+	}
+	return &pb.FetchEpochsResponse{Epochs: epochs, Term: term}, nil
+}
+
+// Leader reports the current leader.
+func (s *Sequencer) Leader(context.Context, *pb.Empty) (*pb.LeaderInfo, error) {
+	if s.cfg.Replica == nil {
+		return &pb.LeaderInfo{Term: 1}, nil
+	}
+	return &pb.LeaderInfo{Addr: s.cfg.Replica.LeaderAddr(), Term: s.cfg.Replica.Term()}, nil
+}
+
+// overloaded is true when queued or in-flight work is past the measured
+// bound. The caller rejects before enqueue, so a payment is never accepted
+// and dropped later.
+func (s *Sequencer) overloaded() bool {
+	if len(s.inbox) >= maxQueuedPayments {
+		return true
+	}
+	if len(s.inflight) >= maxInflightEpochs {
+		return true
+	}
+	if s.cfg.Replica != nil && s.cfg.Replica.ApplyBacklog() >= maxApplyBacklog {
+		return true
+	}
+	// Inflight is released when an epoch commits, before shards reply.
+	// The client wait lives in s.waiting, so admission has to count it.
+	if s.waitingN.Load() >= maxInflightEpochs {
+		return true
+	}
+	if s.outstanding.Load() >= maxOutstandingPayments {
+		return true
+	}
+	return false
+}
+
+func (s *Sequencer) admit() bool {
+	for {
+		n := s.outstanding.Load()
+		if n >= maxOutstandingPayments {
+			return false
+		}
+		if s.outstanding.CompareAndSwap(n, n+1) {
+			return true
+		}
+	}
+}
+
+func (s *Sequencer) release(admitted bool) {
+	if admitted {
+		s.outstanding.Add(-1)
+	}
+}
+
 // await sequences one operation and waits for its outcome.
 func (s *Sequencer) await(ctx context.Context, op *pb.Payment) (outcome, error) {
+	if s.overloaded() || !s.admit() {
+		return outcome{reason: "overloaded"}, nil
+	}
 	reply := make(chan outcome, 1)
 	select {
-	case s.inbox <- pending{ctx: ctx, op: op, reply: reply}:
+	case s.inbox <- pending{ctx: ctx, op: op, reply: reply, admitted: true}:
+	default:
+		s.release(true)
+		return outcome{reason: "overloaded"}, nil
 	case <-ctx.Done():
+		s.release(true)
 		return outcome{}, ctx.Err()
 	case <-s.stop:
+		s.release(true)
 		return outcome{}, fmt.Errorf("sequencer: stopped")
 	}
 	select {
@@ -334,6 +771,7 @@ func (s *Sequencer) loop() {
 		live := batch[:0]
 		for _, item := range batch {
 			if item.ctx != nil && item.ctx.Err() != nil {
+				s.release(item.admitted)
 				continue
 			}
 			live = append(live, item)
@@ -352,18 +790,37 @@ func (s *Sequencer) loop() {
 		if len(batch) == 0 && len(sys) == 0 {
 			return
 		}
-		s.closeEpoch(append(sys, batch...))
+		ops := append(sys, batch...)
+		if s.cfg.Replica != nil {
+			s.proposeReplicated(ops)
+		} else {
+			s.closeEpoch(ops)
+		}
 		batch = nil
+		s.diagBatch.Store(0)
 	}
 	for {
 		select {
 		case <-s.stop:
+			flush()
 			return
 		case item := <-s.inbox:
+			s.mu.Lock()
+			leading := s.leading || s.cfg.Replica == nil
+			s.mu.Unlock()
+			if !leading {
+				if item.reply != nil {
+					item.reply <- outcome{reason: "not_leader"}
+				}
+				s.release(item.admitted)
+				continue
+			}
 			if item.ctx != nil && item.ctx.Err() != nil {
+				s.release(item.admitted)
 				continue
 			}
 			batch = append(batch, item)
+			s.diagBatch.Store(int64(len(batch)))
 			if len(batch) >= s.cfg.EpochMax {
 				flush()
 			}
@@ -374,13 +831,117 @@ func (s *Sequencer) loop() {
 }
 
 func (s *Sequencer) closeEpoch(batch []pending) {
+	var payments []*pb.Payment
+	for _, item := range batch {
+		payments = append(payments, item.op)
+	}
+
+	var ep *pb.Epoch
+	if s.cfg.Replica != nil {
+		committed, err := s.cfg.Replica.Propose(payments)
+		if err != nil {
+			for _, item := range batch {
+				if item.reply != nil {
+					item.reply <- outcome{reason: "not_leader"}
+				}
+				s.release(item.admitted)
+			}
+			return
+		}
+		ep = committed
+		ep.Term = s.cfg.Replica.Term()
+	} else {
+		s.mu.Lock()
+		num := s.next
+		s.next++
+		s.mu.Unlock()
+		ep = &pb.Epoch{Number: num, Payments: payments, Term: 1}
+		if err := s.RecordCommitted(ep); err != nil {
+			for _, item := range batch {
+				if item.reply != nil {
+					item.reply <- outcome{reason: "log_error"}
+				}
+				s.release(item.admitted)
+			}
+			return
+		}
+	}
+
+	s.armEpoch(ep, batch)
+
+	if err := s.sendEpoch(ep); err != nil {
+		s.failEpoch(ep.GetNumber(), "stream_error")
+	}
+}
+
+func (s *Sequencer) proposeReplicated(batch []pending) {
+	select {
+	case <-s.stop:
+		for _, item := range batch {
+			if item.reply != nil {
+				item.reply <- outcome{reason: "not_leader"}
+			}
+			s.release(item.admitted)
+		}
+		return
+	case s.inflight <- struct{}{}:
+	default:
+		for _, item := range batch {
+			if item.reply != nil {
+				item.reply <- outcome{reason: "overloaded"}
+			}
+			s.release(item.admitted)
+		}
+		return
+	}
+	var payments []*pb.Payment
+	for _, item := range batch {
+		payments = append(payments, item.op)
+	}
 	s.mu.Lock()
-	num := s.next
+	s.propQueue = append(s.propQueue, batch)
 	s.next++
-	wait := &epochWait{ops: make([]*opWait, len(batch)), left: s.cfg.NumShards}
-	ep := &pb.Epoch{Number: num}
+	s.mu.Unlock()
+	if _, err := s.cfg.Replica.ProposeAsync(payments); err != nil {
+		s.mu.Lock()
+		if n := len(s.propQueue); n > 0 {
+			s.propQueue = s.propQueue[:n-1]
+		}
+		s.mu.Unlock()
+		select {
+		case <-s.inflight:
+		default:
+		}
+		for _, item := range batch {
+			if item.reply != nil {
+				item.reply <- outcome{reason: "not_leader"}
+			}
+			s.release(item.admitted)
+		}
+	}
+}
+
+func (s *Sequencer) waitInflight() {
+	deadline := time.Now().Add(closeDrainTimeout)
+	for time.Now().Before(deadline) {
+		s.mu.Lock()
+		left := len(s.propQueue)
+		s.mu.Unlock()
+		if left == 0 && len(s.inflight) == 0 {
+			return
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+func (s *Sequencer) armEpoch(ep *pb.Epoch, batch []pending) {
+	s.mu.Lock()
+	if ep.GetNumber() >= s.next {
+		s.next = ep.GetNumber() + 1
+	}
+	wait := &epochWait{ops: make([]*opWait, len(batch)), left: s.cfg.NumShards, seen: make([]bool, s.cfg.NumShards)}
 	for i, item := range batch {
-		w := &opWait{reply: item.reply, kind: item.op.GetKind(), ok: true, seen: make([]bool, s.cfg.NumShards)}
+		w := &opWait{reply: item.reply, admitted: item.admitted, kind: item.op.GetKind(), ok: true, seen: make([]bool, s.cfg.NumShards)}
 		switch w.kind {
 		case pb.OpKind_OP_TRANSFER:
 			w.reporters = []int{ReporterShard(s.table, item.op.GetFrom(), item.op.GetTo())}
@@ -389,21 +950,118 @@ func (s *Sequencer) closeEpoch(batch []pending) {
 		}
 		w.expect = len(w.reporters)
 		wait.ops[i] = w
-		ep.Payments = append(ep.Payments, item.op)
 	}
-	s.waiting[num] = wait
+	s.waiting[ep.GetNumber()] = wait
+	s.waitingN.Add(1)
 	s.mu.Unlock()
+}
 
-	// Log before any shard sees the epoch.
-	if err := s.log.Append(ep); err != nil {
-		s.failEpoch(num, "log_error")
-		return
-	}
-	for _, stream := range s.streams {
-		if err := stream.Send(ep); err != nil {
-			s.failEpoch(num, "stream_error")
-			return
+func (s *Sequencer) startSenders() {
+	s.sendOnce.Do(func() {
+		s.sendMu.Lock()
+		defer s.sendMu.Unlock()
+		s.senders = make([]chan *pb.Epoch, len(s.cfg.ShardAddrs))
+		for i := range s.cfg.ShardAddrs {
+			ch := make(chan *pb.Epoch, 256)
+			s.senders[i] = ch
+			s.sendWG.Add(1)
+			go s.peerSendLoop(i, ch)
 		}
+	})
+}
+
+func (s *Sequencer) stopSenders() {
+	s.sendMu.Lock()
+	senders := s.senders
+	s.senders = nil
+	s.sendMu.Unlock()
+	for _, ch := range senders {
+		if ch != nil {
+			close(ch)
+		}
+	}
+	s.sendWG.Wait()
+}
+
+func (s *Sequencer) peerSendLoop(i int, ch <-chan *pb.Epoch) {
+	defer s.sendWG.Done()
+	for ep := range ch {
+		_ = s.sendOne(i, ep)
+	}
+}
+
+// sendEpoch queues ep on every per-peer sender and returns without waiting
+// for the twelve shard replicas. A replica that misses the epoch fetches the
+// gap from the sequencer. One live replica is enough for a shard.
+func (s *Sequencer) sendEpoch(ep *pb.Epoch) error {
+	s.sendMu.Lock()
+	senders := append([]chan *pb.Epoch(nil), s.senders...)
+	s.sendMu.Unlock()
+	if len(senders) == 0 {
+		return fmt.Errorf("sequencer: epoch senders are not running")
+	}
+	closing := false
+	select {
+	case <-s.stop:
+		closing = true
+	default:
+	}
+	for _, ch := range senders {
+		if ch == nil {
+			continue
+		}
+		if closing {
+			ch <- ep
+			continue
+		}
+		select {
+		case ch <- ep:
+		default:
+			// A full sender must not stall apply or Raft Ready. The replica
+			// fetches the gap from the committed log.
+		}
+	}
+	return nil
+}
+
+const streamSendTimeout = 200 * time.Millisecond
+
+func (s *Sequencer) sendOne(i int, ep *pb.Epoch) bool {
+	if !s.ensureStream(i) {
+		return false
+	}
+	s.streamMu.Lock()
+	stream := s.streams[i]
+	s.streamMu.Unlock()
+	if stream == nil {
+		return false
+	}
+	if err := sendStream(stream, ep); err != nil {
+		s.dropStream(i, stream)
+		if !s.ensureStream(i) {
+			return false
+		}
+		s.streamMu.Lock()
+		stream = s.streams[i]
+		s.streamMu.Unlock()
+		if stream == nil || sendStream(stream, ep) != nil {
+			if stream != nil {
+				s.dropStream(i, stream)
+			}
+			return false
+		}
+	}
+	return true
+}
+
+func sendStream(stream pb.Ledger_EpochStreamClient, ep *pb.Epoch) error {
+	done := make(chan error, 1)
+	go func() { done <- stream.Send(ep) }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(streamSendTimeout):
+		return fmt.Errorf("sequencer: epoch stream send timed out")
 	}
 }
 
@@ -411,6 +1069,15 @@ func (s *Sequencer) failEpoch(num int64, reason string) {
 	s.mu.Lock()
 	wait := s.waiting[num]
 	delete(s.waiting, num)
+	if wait != nil {
+		s.waitingN.Add(-1)
+		for _, w := range wait.ops {
+			if w.admitted {
+				w.admitted = false
+				s.release(true)
+			}
+		}
+	}
 	s.mu.Unlock()
 	if wait == nil {
 		return
@@ -469,13 +1136,29 @@ func (s *Sequencer) noteShardBatch(shard int, batch *pb.EpochResult) {
 		case w.reply <- out:
 		default:
 		}
+		if w.admitted {
+			w.admitted = false
+			s.release(true)
+		}
 	}
 	for _, rq := range batch.GetRebalanceRequests() {
 		s.queueRebalance(rq.GetAccount(), int(rq.GetShard()))
 	}
-	wait.left--
-	if wait.left <= 0 {
-		delete(s.waiting, batch.GetEpoch())
+	if wait.seen == nil {
+		wait.left--
+		if wait.left <= 0 {
+			delete(s.waiting, batch.GetEpoch())
+			s.waitingN.Add(-1)
+		}
+		return
+	}
+	if shard >= 0 && shard < len(wait.seen) && !wait.seen[shard] {
+		wait.seen[shard] = true
+		wait.left--
+		if wait.left <= 0 {
+			delete(s.waiting, batch.GetEpoch())
+			s.waitingN.Add(-1)
+		}
 	}
 }
 

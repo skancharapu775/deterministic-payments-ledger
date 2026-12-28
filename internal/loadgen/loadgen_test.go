@@ -41,6 +41,24 @@ func TestValidateRejectsBadZipf(t *testing.T) {
 	}
 }
 
+func TestValidateAllowsReplicaShardAddresses(t *testing.T) {
+	err := validate(Config{
+		ShardAddrs:       []string{"127.0.0.1:1", "127.0.0.1:2", "127.0.0.1:3", "127.0.0.1:4", "127.0.0.1:5", "127.0.0.1:6"},
+		NumShards:        2,
+		AccountsPerShard: 10,
+		Rate:             10,
+		Duration:         time.Second,
+		PayerMode:        PayerUniform,
+		MinAmountCents:   1,
+		MaxAmountCents:   10,
+		Mode:             ModeSequencer,
+		Targets:          []string{"127.0.0.1:9"},
+	})
+	if err != nil {
+		t.Fatalf("replica addresses rejected: %v", err)
+	}
+}
+
 func TestPayerPlanSameShardPayee(t *testing.T) {
 	groups, err := shardmap.Accounts(4, 50)
 	if err != nil {
@@ -99,6 +117,16 @@ func TestRejectedResponsesAreInAllLatencyHistogram(t *testing.T) {
 	}
 	if st.OKP50Micros != 0 {
 		t.Fatalf("ok-only p50=%d, want 0 when nothing succeeded", st.OKP50Micros)
+	}
+	if st.StartedUnixNano == 0 {
+		t.Fatal("timeline start was not recorded")
+	}
+	var completed int64
+	for _, b := range st.Timeline {
+		completed += b.Completed
+	}
+	if completed != st.Completed {
+		t.Fatalf("timeline completed=%d, stats completed=%d", completed, st.Completed)
 	}
 }
 

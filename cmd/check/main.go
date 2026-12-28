@@ -16,6 +16,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 
 	"github.com/skancharapu775/deterministic-payments-ledger/check"
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/durablelog"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/epochlog"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/exec"
 	pb "github.com/skancharapu775/deterministic-payments-ledger/internal/proto"
@@ -35,17 +36,22 @@ func main() {
 	hotBalances := flag.String("hot-balances", "", "comma-separated starting balances for the hottest accounts, as given to the shards")
 	hotPlacement := flag.String("hot-placement", shardmap.PlacementHashed, "Zipf rank-to-account mapping for bare --hot-balances: hashed or shard0")
 	seed := flag.Uint64("seed", 1, "RNG seed used when --hot-placement=hashed")
+	replicas := flag.Int("shard-replicas", 1, "processes per shard; --addrs lists every replica, shard-major")
+	twopcLogs := flag.String("twopc-logs", "", "2PC mode: comma-separated shard prepare/commit logs for I5")
 	flag.Parse()
 
 	addrs := splitAddrs(*addrsFlag)
 	if len(addrs) == 0 {
 		log.Fatal("check: --addrs is required")
 	}
-	if *numShards == 0 {
-		*numShards = len(addrs)
+	if *replicas <= 0 {
+		*replicas = 1
 	}
-	if *numShards != len(addrs) {
-		log.Fatalf("check: --num-shards=%d but %d addresses were given", *numShards, len(addrs))
+	if *numShards == 0 {
+		*numShards = len(addrs) / *replicas
+	}
+	if *numShards**replicas != len(addrs) {
+		log.Fatalf("check: --num-shards=%d replicas=%d but %d addresses were given", *numShards, *replicas, len(addrs))
 	}
 
 	overrides, err := exec.ParseHotBalancesWith(*numShards, *accounts, *hotBalances, *hotPlacement, *seed)
@@ -58,6 +64,7 @@ func main() {
 		StartingBalance:  *balance,
 		Overrides:        overrides,
 		DedupeEpochs:     *dedupeEpochs,
+		Replicas:         *replicas,
 	}
 	dumps, err := dumpAll(addrs, *timeout)
 	var rep check.Report
@@ -71,9 +78,37 @@ func main() {
 			},
 		}
 	case *mode == "sequencer":
-		rep = withLog(dumps, *epochLog, params)
-	default:
+		rep = withLogReplicas(dumps, *epochLog, params)
+	case *mode == "2pc":
 		rep = check.EvaluateDumps(dumps, params)
+		rep.Invariants = append(rep.Invariants,
+			check.Invariant{ID: "I3", Pass: rep.Pass, Detail: "2PC has no epoch log; I2 covers conservation"},
+			check.Invariant{ID: "I4", Pass: true, Detail: "2PC shards are single-copy"},
+			check.Invariant{ID: "I6", Pass: true, Detail: "2PC shards apply no Raft terms"},
+		)
+		if *twopcLogs != "" {
+			var logs [][]map[string]any
+			for _, path := range splitAddrs(*twopcLogs) {
+				recs, err := durablelog.ReadAll(path)
+				if err != nil {
+					rep.Pass = false
+					rep.Invariants = append(rep.Invariants, check.Invariant{ID: "I5", Detail: err.Error()})
+					logs = nil
+					break
+				}
+				logs = append(logs, recs)
+			}
+			if logs != nil {
+				inv := check.Check2PCI5(logs)
+				rep.Invariants = append(rep.Invariants, inv)
+				rep.Pass = rep.Pass && inv.Pass
+			}
+		} else {
+			rep.Invariants = append(rep.Invariants, check.Invariant{ID: "I5", Detail: "2PC mode requires --twopc-logs"})
+			rep.Pass = false
+		}
+	default:
+		rep = check.EvaluateDumps(replicaSlice(dumps, params, 0), params)
 	}
 	printReport(rep)
 	if *jsonOut != "" {
@@ -131,6 +166,40 @@ func dumpAll(addrs []string, timeout time.Duration) ([]check.Dump, error) {
 
 // withLog runs the invariants that need the epoch log. Without a readable log
 // the sequencer-only invariants fail rather than being skipped.
+func replicaSlice(dumps []check.Dump, p check.Params, replica int) []check.Dump {
+	if p.Replicas <= 1 {
+		return dumps
+	}
+	out := make([]check.Dump, p.NumShards)
+	for shard := 0; shard < p.NumShards; shard++ {
+		out[shard] = dumps[shard*p.Replicas+replica]
+	}
+	return out
+}
+
+func withLogReplicas(dumps []check.Dump, logPath string, p check.Params) check.Report {
+	if p.Replicas <= 1 {
+		return withLog(dumps, logPath, p)
+	}
+	var merged check.Report
+	merged.Pass = true
+	one := p
+	one.Replicas = 1
+	for r := 0; r < p.Replicas; r++ {
+		rep := withLog(replicaSlice(dumps, p, r), logPath, one)
+		if r == 0 {
+			merged = rep
+		} else {
+			merged.Pass = merged.Pass && rep.Pass
+			merged.Invariants = append(merged.Invariants, rep.Invariants...)
+		}
+	}
+	i4 := check.CheckI4(dumps, p)
+	merged.Invariants = append(merged.Invariants, i4)
+	merged.Pass = merged.Pass && i4.Pass
+	return merged
+}
+
 func withLog(dumps []check.Dump, logPath string, p check.Params) check.Report {
 	fail := func(detail string) check.Report {
 		rep := check.EvaluateDumps(dumps, p)

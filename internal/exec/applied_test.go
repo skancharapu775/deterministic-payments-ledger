@@ -91,3 +91,29 @@ func TestMinDedupeEpochsExceedsRetryWindowInEpochs(t *testing.T) {
 		t.Fatal("no retries needs no window")
 	}
 }
+
+func TestAppliedDigestTracksLiveEntries(t *testing.T) {
+	a := NewAppliedTable()
+	b := NewAppliedTable()
+	a.Record("k1", true, "", 1)
+	a.Record("k2", false, "insufficient", 2)
+	b.Record("k2", false, "insufficient", 2)
+	b.Record("k1", true, "", 1)
+	a0, a1 := a.Digest()
+	b0, b1 := b.Digest()
+	if a0 != b0 || a1 != b1 {
+		t.Fatal("same entries in different order produced different digests")
+	}
+	a.Expire(2+10+1, 10)
+	got0, got1 := a.Digest()
+	if got0 == a0 && got1 == a1 {
+		t.Fatal("expire left the digest unchanged")
+	}
+	if a.Len() != 0 {
+		t.Fatalf("len %d after expire", a.Len())
+	}
+	empty0, empty1 := NewAppliedTable().Digest()
+	if got0 != empty0 || got1 != empty1 {
+		t.Fatal("empty table digest mismatch after expire")
+	}
+}

@@ -51,6 +51,16 @@ func CreateSimulated(path string, sync bool, maxDelay, simLatency time.Duration)
 
 // Append writes one epoch and waits until it is durable.
 func (w *Writer) Append(ep *pb.Epoch) error {
+	return w.append(ep, true)
+}
+
+// AppendWritten writes one epoch and waits until it is in the file.
+// It does not wait for that record's fsync. Close still syncs the file.
+func (w *Writer) AppendWritten(ep *pb.Epoch) error {
+	return w.append(ep, false)
+}
+
+func (w *Writer) append(ep *pb.Epoch, force bool) error {
 	b, err := proto.Marshal(ep)
 	if err != nil {
 		return err
@@ -58,7 +68,10 @@ func (w *Writer) Append(ep *pb.Epoch) error {
 	rec := make([]byte, 4+len(b))
 	binary.BigEndian.PutUint32(rec[:4], uint32(len(b)))
 	copy(rec[4:], b)
-	return w.log.Append(rec)
+	if force {
+		return w.log.Append(rec)
+	}
+	return w.log.AppendWritten(rec)
 }
 
 // Snapshot returns the durability counters collected so far.
@@ -77,6 +90,22 @@ func (w *Writer) Close() error {
 	err := w.log.Close()
 	w.log = nil
 	return err
+}
+
+// Rewrite replaces path with the given epochs. Used after Raft failover so
+// the checker log matches the committed sequence.
+func Rewrite(path string, epochs []*pb.Epoch) error {
+	w, err := Create(path)
+	if err != nil {
+		return err
+	}
+	for _, ep := range epochs {
+		if err := w.Append(ep); err != nil {
+			_ = w.Close()
+			return err
+		}
+	}
+	return w.Close()
 }
 
 // ReadAll loads every epoch in order.

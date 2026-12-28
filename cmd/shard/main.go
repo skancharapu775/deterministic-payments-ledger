@@ -47,6 +47,12 @@ func main() {
 	twopcEscrow := flag.String("twopc-escrow", "off", "2PC hot-account escrow: off or on")
 	waitMode := flag.String("wait-mode", shard.WaitModeShard, "sequencer mode: shard waits for each decision before the next payment; account waits per account")
 	waitStats := flag.Bool("wait-stats", false, "sequencer mode: log per-epoch wait counters")
+	sequencerAddrs := flag.String("sequencer-addrs", "", "sequencer mode: comma-separated Raft sequencer addresses for FetchEpochs")
+	shardReplicas := flag.Int("shard-replicas", 1, "sequencer mode: processes per shard")
+	replicaID := flag.Int("replica-id", 0, "sequencer mode: this process's replica index")
+	catchUp := flag.Bool("catch-up", false, "sequencer mode: replay the committed log from epoch 1 before joining")
+	coordinatorAddrs := flag.String("coordinator-addrs", "", "2PC mode: coordinator addresses used to resolve prepared locks")
+	holdStats := flag.String("hold-stats", "", "2PC mode: write prepared-lock hold times here on DumpState")
 	groupDelay := flag.Duration("group-commit-max-delay", 0, "extra wait to gather records into one fsync; 0 lets fsync be the batching window")
 	flag.Parse()
 	fsyncOn, simLatency, err := parseFsync(*fsyncFlag, *fsyncSim)
@@ -97,6 +103,8 @@ func main() {
 			log.Fatal(err)
 		}
 		srv = runtime.Server
+		srv.SetCoordinators(splitAddrs(*coordinatorAddrs))
+		srv.SetHoldStatsPath(*holdStats)
 		defer runtime.Close()
 	case "sequencer":
 		addrs := splitAddrs(*shardAddrs)
@@ -105,7 +113,7 @@ func main() {
 			log.Fatal(err)
 		}
 		runtime, err = shard.StartSequencerWith(*shardID, *numShards, *accounts, *balance, addrs, *injectDelay,
-			shard.Options{Overrides: overrides, DedupeEpochs: *dedupeEpochs, RebalanceThreshold: *rebalanceThreshold, RebalanceCooldownEpochs: *rebalanceCooldown, WaitMode: *waitMode, WaitStats: *waitStats})
+			shard.Options{Overrides: overrides, DedupeEpochs: *dedupeEpochs, RebalanceThreshold: *rebalanceThreshold, RebalanceCooldownEpochs: *rebalanceCooldown, WaitMode: *waitMode, WaitStats: *waitStats, SequencerAddrs: splitAddrs(*sequencerAddrs), Replicas: *shardReplicas, ReplicaID: *replicaID, CatchUp: *catchUp})
 		if err != nil {
 			log.Fatal(err)
 		}

@@ -20,6 +20,8 @@ type Params struct {
 	Overrides map[string]int64
 	// DedupeEpochs is the shards' idempotency-key window.
 	DedupeEpochs int64
+	// Replicas is the number of processes per shard. I4 compares their digests.
+	Replicas int
 }
 
 // Dump is one shard's state as returned by DumpState.
@@ -29,6 +31,10 @@ type Dump struct {
 	Slices map[string]int64
 	// Applied is the shard's idempotency table.
 	Applied map[string]exec.AppliedEntry
+	// TermLog is the term recorded with each applied epoch (I6).
+	TermLog     []*pb.TermApply
+	Digest      string
+	DigestEpoch int64
 }
 
 // DumpFromProto converts a DumpState response.
@@ -44,6 +50,9 @@ func DumpFromProto(st *pb.State) Dump {
 	for k, v := range st.GetApplied() {
 		d.Applied[k] = exec.AppliedEntry{OK: v.GetOk(), Reason: v.GetReason(), Epoch: v.GetEpoch()}
 	}
+	d.TermLog = append([]*pb.TermApply(nil), st.GetTermLog()...)
+	d.Digest = st.GetDigest()
+	d.DigestEpoch = st.GetDigestEpoch()
 	return d
 }
 

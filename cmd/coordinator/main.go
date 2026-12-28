@@ -49,8 +49,16 @@ func main() {
 		log.Fatal(err)
 	}
 	defer co.Close()
-	if err := co.OpenDecisionLogSimulated(*decisionLog, fsyncOn, *groupDelay, simLatency); err != nil {
-		log.Fatal(err)
+	recovering := false
+	if *decisionLog != "" {
+		if _, err := os.Stat(*decisionLog); err == nil {
+			if err := co.LoadDecisions(*decisionLog, fsyncOn, *groupDelay, simLatency); err != nil {
+				log.Fatal(err)
+			}
+			recovering = true
+		} else if err := co.OpenDecisionLogSimulated(*decisionLog, fsyncOn, *groupDelay, simLatency); err != nil {
+			log.Fatal(err)
+		}
 	}
 	if *pprofAddr != "" {
 		runtime.SetBlockProfileRate(1)
@@ -83,7 +91,16 @@ func main() {
 		gs.GracefulStop()
 	}()
 	log.Printf("coordinator %s listening on %s", *id, lis.Addr())
-	if err := gs.Serve(lis); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
+	serveErr := make(chan error, 1)
+	go func() {
+		serveErr <- gs.Serve(lis)
+	}()
+	if recovering {
+		if err := co.FinishRecovery(); err != nil {
+			log.Printf("coordinator recover: %v", err)
+		}
+	}
+	if err := <-serveErr; err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 		log.Fatal(err)
 	}
 }

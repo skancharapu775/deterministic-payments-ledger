@@ -30,9 +30,10 @@ func main() {
 	if *numShards == 0 {
 		*numShards = len(addrs)
 	}
-	if *numShards != len(addrs) {
+	if *numShards <= 0 || len(addrs)%*numShards != 0 {
 		log.Fatalf("wait-shards: --num-shards=%d but %d addresses", *numShards, len(addrs))
 	}
+	replicas := len(addrs) / *numShards
 
 	groups, err := shardmap.Accounts(*numShards, *accounts)
 	if err != nil {
@@ -44,7 +45,8 @@ func main() {
 	for time.Now().Before(deadline) {
 		allOK := true
 		for i, addr := range addrs {
-			if err := probe(addr, groups[i][0]); err != nil {
+			shard := i / replicas
+			if err := probe(addr, groups[shard][0]); err != nil {
 				allOK = false
 				lastErr = fmt.Errorf("shard %d (%s): %w", i, addr, err)
 				break

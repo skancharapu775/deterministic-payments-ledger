@@ -42,6 +42,7 @@ type Command struct {
 type Result struct {
 	OK           bool
 	Reason       string
+	Duplicate    bool
 	BalanceCents int64
 	Balances     map[string]int64
 	// Slices and Applied are set by a dump, as copies.

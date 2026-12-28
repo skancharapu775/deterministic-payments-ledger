@@ -1,6 +1,10 @@
 package exec
 
-import "time"
+import (
+	"encoding/binary"
+	"hash/fnv"
+	"time"
+)
 
 // DefaultDedupeEpochs is how many epochs a shard remembers an idempotency
 // key. At the default 5ms epoch that is 20s, twice the default 10s client
@@ -52,6 +56,10 @@ type AppliedTable struct {
 	entries map[string]AppliedEntry
 	order   []appliedRef // epoch order, oldest first
 	head    int
+	// xor is a commutative digest of the live entries. Record and Expire
+	// keep it in step so a shard can publish a digest every epoch without
+	// sorting the whole table.
+	xor0, xor1 uint64
 }
 
 // NewAppliedTable returns an empty table.
@@ -74,8 +82,13 @@ func (t *AppliedTable) Record(key string, ok bool, reason string, epoch int64) {
 	if t == nil || key == "" {
 		return
 	}
-	t.entries[key] = AppliedEntry{OK: ok, Reason: reason, Epoch: epoch}
+	if old, exists := t.entries[key]; exists {
+		t.xorOut(key, old)
+	}
+	entry := AppliedEntry{OK: ok, Reason: reason, Epoch: epoch}
+	t.entries[key] = entry
 	t.order = append(t.order, appliedRef{epoch: epoch, key: key})
+	t.xorIn(key, entry)
 }
 
 // Expire drops every entry applied before epoch-window. Call it once at the
@@ -87,6 +100,7 @@ func (t *AppliedTable) Expire(epoch, window int64) {
 	for t.head < len(t.order) && t.order[t.head].epoch < epoch-window {
 		ref := t.order[t.head]
 		if e, ok := t.entries[ref.key]; ok && e.Epoch == ref.epoch {
+			t.xorOut(ref.key, e)
 			delete(t.entries, ref.key)
 		}
 		t.head++
@@ -103,6 +117,38 @@ func (t *AppliedTable) Len() int {
 		return 0
 	}
 	return len(t.entries)
+}
+
+// Digest returns the commutative digest of the live entries.
+func (t *AppliedTable) Digest() (uint64, uint64) {
+	if t == nil {
+		return 0, 0
+	}
+	return t.xor0, t.xor1
+}
+
+func (t *AppliedTable) xorIn(key string, e AppliedEntry) {
+	a, b := appliedMix(key, e)
+	t.xor0 ^= a
+	t.xor1 ^= b
+}
+
+func (t *AppliedTable) xorOut(key string, e AppliedEntry) {
+	t.xorIn(key, e)
+}
+
+func appliedMix(key string, e AppliedEntry) (uint64, uint64) {
+	h := fnv.New128a()
+	_, _ = h.Write([]byte(key))
+	var buf [10]byte
+	if e.OK {
+		buf[0] = 1
+	}
+	binary.LittleEndian.PutUint64(buf[1:], uint64(e.Epoch))
+	_, _ = h.Write(buf[:9])
+	_, _ = h.Write([]byte(e.Reason))
+	sum := h.Sum(nil)
+	return binary.LittleEndian.Uint64(sum[:8]), binary.LittleEndian.Uint64(sum[8:])
 }
 
 // Snapshot copies the live entries. A nil or empty table returns nil.

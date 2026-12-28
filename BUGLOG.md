@@ -214,3 +214,224 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - What I learned:
 - Status: resolved
 
+## BUG-021: loadgen rejected three replica addresses per shard
+- Date / milestone: 2026-12-26 / raft-failover
+- Symptom: The first replicated Calvin smoke (`bench/results/e4-20261226T170914Z/`) started 12 shard processes and then loadgen exited with `num-shards must match address count`. No result JSON was written.
+- How it was found: `PHASE=smoke ./bench/e4.sh` after Phase 4 harness work. `cmd/loadgen` already allowed `len(addrs) % numShards == 0`, but `loadgen.validate` still required `NumShards == len(ShardAddrs)`.
+- Root cause: Phase 2 listed every replica in `--addrs` (shard-major). Sequencer-mode loadgen does not send transfers to those addresses, but `validate` still treated the list as one process per shard.
+- Fix: e42f8b3. `loadgen.validate` accepts a replica multiple of `--num-shards` outside direct mode. Direct mode still requires one address per shard. `TestValidateAllowsReplicaShardAddresses`.
+- Invariant protected: none (benchmark startup)
+- What I learned:
+- Status: resolved
+
+## BUG-022: shard replicas occupied the Raft sequencer ports
+- Date / milestone: 2026-12-26 / raft-failover
+- Symptom: Replicated Calvin smoke `bench/results/e4-20261226T171002Z/` scheduled 2501 payments and recorded 2501 `rpc_error`s, 0 ok. Sequencer logs for ids 1 and 2: `listen tcp 127.0.0.1:50061: bind: address already in use` and the same for 50062. Only sequencer 3 listened, so the Raft group never elected a leader. The checker then failed I3 because no epoch log was collected.
+- How it was found: `PHASE=smoke ./bench/e4.sh` after BUG-021. Shard logs showed replicas listening on 50051–50062.
+- Root cause: Four shards with three replicas bind `BASE_PORT` 50051 through 50062. Sequencer replicas still defaulted to 50061–50063, so two of the three Raft processes could not bind. `bench_wait_tcp` succeeded against the shard already on those ports.
+- Fix: 0f5157b. Default `SEQUENCER_PORT` is 50081, above the 12 replica shard ports and the coordinator range. Sequencer health also requires the process that was just started to still be alive.
+- Invariant protected: none (benchmark startup)
+- What I learned:
+- Status: resolved
+
+## BUG-023: checker I4 indexed replica dumps as if they were shards
+- Date / milestone: 2026-12-26 / raft-failover
+- Symptom: Replicated Calvin smoke `bench/results/e4-20261226T171144Z/` completed 2501/2501 payments, then `cmd/check` panicked: `index out of range [4] with length 4` in `check.checkI4`. The checker retried until the settle bound and the run failed.
+- How it was found: `PHASE=smoke ./bench/e4.sh` after BUG-022. Stack: `EvaluateSequencer` → `checkI4` with a 4-dump replica slice and `Replicas=3`.
+- Root cause: `withLogReplicas` checked each replica's four shard dumps through `EvaluateSequencer`, which ran I4 whenever `Params.Replicas > 1`. I4 expects `NumShards * Replicas` dumps in shard-major order.
+- Fix: 8a70274. `withLogReplicas` evaluates each replica with `Replicas=1`, then runs `CheckI4` once on the full dump list. `checkI4` fails instead of panicking when the dump count is wrong. `TestI4RejectsShortDumpList`.
+- Invariant protected: I4
+- What I learned:
+- Status: resolved
+
+## BUG-024: failover harness killed the wrong pid, 2PC retries stuck to one coordinator, I5 counted cross-shard commits twice
+- Date / milestone: 2026-12-26 / raft-failover
+- Symptom: Preflight `bench/results/e4-preflight-20261226T171330Z/` killed `127.0.0.1:50082`, but sequencer 2's epoch log still held the full run and no other node logged `became leader`. The 2PC half completed 3137 of 29980 payments, 26843 unknown outcomes, then I5 failed `key "1-2" applied twice` even though each shard log had that key once. The checker retry loop then exhausted local ports (`can't assign requested address`).
+- How it was found: 15s failover preflight after the replicated Calvin smoke. `lsof -ti :port` lists clients as well as the listener. Loadgen 2PC dialer captured one coordinator per payment, so retries never left a killed coordinator. `check.Check2PCI5` used one seen-map for every shard.
+- Root cause: Three separate faults. The kill helper did not require `LISTEN`. A 2PC payment kept the coordinator chosen on the first attempt. I5 treated a cross-shard commit, which writes the client key on both participants, as a double apply.
+- Fix: fcdc712. `bench_pid_on_port` selects the listener. 2PC loadgen rotates coordinator after an RPC error. `Check2PCI5` keys on `(shard, key)`. Recover resends and presumed-aborts in parallel so a restarted coordinator listens sooner. The checker settle loop retries only connection or settle failures.
+- Invariant protected: I5
+- What I learned:
+- Status: resolved
+
+## BUG-025: 2PC failover sent every payment to coordinator 0, and Recover never finished listening
+- Date / milestone: 2026-12-26 / raft-failover
+- Symptom: Preflight `bench/results/e4-preflight2-20261226T171851Z/` Calvin leader kill passed I1–I6 with 29978/29980 ok. The 2PC half completed 1021 of 29980 payments, 28959 unknown outcomes, and 211188 retries. Coordinator 1's decision log held 126 txns against coordinator 0's 1297. Restart of coordinator 0 timed out waiting for `127.0.0.1:50071`. The restarted process later logged `listening` only after Recover, and Recover kept retrying commits while local ports were exhausted (`can't assign requested address`).
+- How it was found: 15s 2PC coordinator-kill preflight after BUG-024. `internal/loadgen.dialTargets` kept one global coordinator index starting at 0, so every payment used coordinator 0 until an error, and concurrent errors ping-ponged the index back onto the dead process. `commitUntilDone` ignored context cancellation, so Recover's 30s deadline never returned and `cmd/coordinator` listened only after Recover.
+- Root cause: The BUG-024 rotation used a shared index instead of the original per-payment round robin, and it advanced that index on every error, including errors from a coordinator the generator had already left. Recover reused the live commit retry loop, which is intentionally unbounded.
+- Fix: eaa0b61. Each 2PC payment round-robins to a coordinator and, on RPC error, that payment alone moves to the next coordinator. `commitUntilDone` stops when Recover's context ends. Recover returns that error, and the coordinator still listens so shards holding PREPARED can inquire. The bench fails the run if the restarted coordinator does not listen.
+- Invariant protected: I5
+- What I learned:
+- Status: resolved
+
+## BUG-026: 2PC prepared-lock inquiry opened a new connection per query and stalled the run
+- Date / milestone: 2026-12-26 / raft-failover
+- Symptom: Preflight `bench/results/e4-preflight3-20261226T172328Z/` completed 3308 of 29980 payments. The timeline shows about 2000 ok/s for the first 2s, then zero completions until the 10s retry window expired. Coordinator kill was at t=5s, so the stall started before failover. Recover then failed to reach shards (`can't assign requested address`), and the checker could not dump shard 0.
+- How it was found: 15s 2PC coordinator-kill preflight after BUG-025. Timeline buckets at 0–2s are healthy; buckets from 2s to 10s have `ok=0` and `completed=0`. Coordinator 0's restart log is the first place the port exhaustion appears.
+- Root cause: `watchPrepared` runs for every successful prepare. After 200 ms, `askCoordinator` dialed each coordinator with `grpc.NewClient` and closed the connection. Under 2000 payments/s those short-lived connections filled the ephemeral port range, so later RPCs, Recover, and the checker all failed to dial.
+- Fix: f569f65. Shards keep one gRPC connection per coordinator and reuse it for QueryTxn. A restarted coordinator loads the decision log, listens, then resends unacked commits, so inquiry can proceed while recovery is still running. `TestPreparedLockAsksCoordinatorOnSharedConnection`.
+- Invariant protected: I2
+- What I learned:
+- Status: resolved
+
+## BUG-027: Raft shutdown stopped applying before the last committed epoch reached the shards
+- Date / milestone: 2026-12-26 / raft-failover
+- Symptom: Replicated Calvin at 8k/s with escrow on and no fault, `bench/results/e4-calvin8k-nofault-20261226T172751Z/`, failed I3: `shard 0 slice acct-000333 dump 665 replay 333; shard 1 slice acct-000333 dump 4735 replay 5067`. A later 8s run left every shard at `digest_epoch` 953 while the collected epoch log held 954 records. Follower 2's epoch log had 954 records; the leader's had 953.
+- How it was found: I3 after an otherwise drained 8k/s run. The last logged operation was `REBALANCE` of `acct-000333` from shard 0 to shard 1. Replay applied it; the dumps did not.
+- Root cause: `raftseq.Node.Stop` stopped the Raft loop before `Sequencer.Close`. A commit that followers had already applied could still be waiting on the leader. The leader then timed out the propose, never sent that epoch, and the checker collected the longer follower log.
+- Fix: acf9732. `Node.Stop` closes the sequencer first, while Raft is still applying, then stops the Raft loop. I3 also fails when a shard `digest_epoch` does not match the end of the log. `TestStopDeliversTheLastCommittedEpoch`.
+- Invariant protected: I3
+- What I learned:
+- Status: resolved
+
+## BUG-028: apply lag looked like a missing epoch, and FetchEpochs blocked on a frozen leader
+- Date / milestone: 2026-12-26 / raft-failover
+- Symptom: After a sequencer leader kill, replicated Calvin at 2k/s drained slowly or not at the offered rate. `bench/results/e4-20261226T173814Z/` completed with checker PASS but only 1629 ok/s and 9.3s drain on zipf seed 1. A later escrow-off kill `bench/results/e4-diag-escrowoff-20261226T174339Z/` drained in 5.5s with p99 5.9s. SIGSTOP of the leader left FetchEpochs hung on that process.
+- How it was found: E4 Calvin leader-kill runs after BUG-027. Shard traces fetched whenever `epoch.Number > lastApplied+1`, including when later epochs were already queued and apply was behind. `fetchFrom` used one 3s deadline across every sequencer address, so a SIGSTOP leader that still held TCP consumed the deadline before the new leader was asked. A 40s epoch log also exceeded the default 4 MiB gRPC message size.
+- Root cause: Gap detection used apply progress instead of the next queued epoch number. Fetch opened a new connection per attempt and did not bound each sequencer separately. The sequencer process still used the default gRPC message size, so catch-up FetchEpochs of a long log failed.
+- Fix: 16d4ea0. `Server.nextQueuedSeq` / `noteQueued` track the stream queue. `EpochStream` fetches only when the stream skipped a number and does not apply past an open gap. `fetchEpochs` reuses connections, gives each sequencer 400 ms, and skips a frozen peer. `cmd/sequencer` raises send/recv limits to 256 MiB. `TestInOrderEpochsDoNotFetchWhenApplyLags`, `TestFetchEpochsSkipsAFrozenSequencer`.
+- Invariant protected: I3
+- What I learned:
+- Status: resolved
+
+## BUG-029: a restarted replica missed decisions and stalled DumpState
+- Date / milestone: 2026-12-26 / raft-failover
+- Symptom: Calvin shard-replica kill `bench/results/e4-20261226T182052Z/` completed 788 ok/s at 39% success. The checker then failed I1/I2: `shard 0 (127.0.0.1:50051): rpc error: code = DeadlineExceeded`. Later replica-kill diagnostics through `bench/results/e4-diag-replicakill6-20261226T183116Z/` still timed out dumping shard 0 even when loadgen itself drained.
+- How it was found: `PHASE=calvin-faults` replica kill after the fetch fix. Restarted shard 0 logged a second listen, then DumpState never returned. Cross-shard payments on the restarted replica waited forever for ExchangeChecks sent while it was down.
+- Root cause: Catch-up fetched peer decisions once, before live peers had applied the last fetched epoch, and never fetched again. The restarted replica applied the committed prefix while no sequencer stream was reading results; the 64-slot result buffer filled and the executor stopped, so DumpState queued behind apply. Catch-up also replayed epochs the stream had already queued. The checker treated DeadlineExceeded as a permanent failure and stopped retrying.
+- Fix: 16d4ea0. `catchUp` waits until a live peer's `digest_epoch` covers the fetched prefix, then fetches decisions again after replay. `Engine.waitDecision` calls `FetchMissing` while a decision wait is outstanding. `runEpochs` starts the gate after `lastEpoch` and drops a result rather than blocking when no stream is reading. `bench/run.sh` retries the checker on DeadlineExceeded. `TestReplicasMatchDigestsAndCatchUp`.
+- Invariant protected: I3, I4
+- What I learned:
+- Status: resolved
+
+## BUG-030: a new Raft leader routed escrowed accounts as plain balances
+- Date / milestone: 2026-12-26 / raft-failover
+- Symptom: E4 Calvin leader-kill with escrow on left extra `slice_insufficient` rejections after failover. `bench/results/e4-20261226T173814Z/` zipf seed 1 recorded 208 false rejections. The new leader had applied the original PROMOTE epochs as a follower, but its in-memory escrow table was empty.
+- How it was found: E4 Calvin runs after the sequencer began replicating. `Sequencer.BecomeLeader` called `promoteHot`, which skipped accounts already present in `s.table`. A follower that never ran the first promote epoch had an empty table, so later transfers used the plain-balance path while shards still held slices.
+- Root cause: Escrow membership lived only in the leader that first promoted. Followers recorded committed PROMOTE operations in the epoch log and did not rebuild `escrow.Table` on election.
+- Fix: af02760. `Sequencer.BecomeLeader` calls `rebuildEscrowFromLog`, which replays committed `OP_PROMOTE` payments into the table before `promoteHot`. `TestRebuildEscrowFromLogRestoresPromote`.
+- Invariant protected: I3
+- What I learned:
+- Status: resolved
+
+## BUG-031: replica digest sorted the whole applied-key table every epoch
+- Date / milestone: 2026-12-26 / raft-failover
+- Symptom: Replicated Calvin at 2k/s with no fault, `bench/results/e4-diag-nofault-20261226T175350Z/`, drained in 2.23s with p99 2.19s even though the load window itself stayed near 2k ok/s. After the digest change, `bench/results/e4-diag-digest-20261226T175511Z/` drained in 16ms with p99 20ms.
+- How it was found: No-fault diagnostic after I4 required matching replica digests. `stateDigest` snapshotted `AppliedTable`, sorted every live idempotency key, and hashed each record on every epoch.
+- Root cause: The applied-key set grows with the run. Sorting and formatting that set on the executor made digest publication slower than the epoch interval, so apply fell behind even without a fault.
+- Fix: af02760. `AppliedTable` keeps a commutative XOR digest updated by `Record` and `Expire`. `stateDigest` writes that digest and the live length. `TestAppliedDigestTracksLiveEntries`.
+- Invariant protected: I4
+- What I learned:
+- Status: resolved
+
+## BUG-032: a frozen leader left EpochStream blocked, and a killed replica stalled the epoch send
+- Date / milestone: 2026-12-26 / raft-failover
+- Symptom: SIGSTOP of the sequencer leader for 5s, `bench/results/e4-diag-stop-20261226T174854Z/`, completed only 40% of payments, drained in 11s, and failed I3 with tens of thousands of balance mismatches. Calvin replica kill still depended on the sequencer noticing a dead stream. After the stream fix, `bench/results/e4-diag-stop2k-20261226T181119Z/` completed 39998/39998.
+- How it was found: Calvin-only stop-leader and replica-kill runs. The frozen leader kept TCP open, so `stream.Send` on the shard result path blocked. The new leader opened a second EpochStream, but the old handler still owned the result loop. `closeEpoch` sent to replicas one after another and failed the epoch if any send failed, so one killed replica stalled every shard.
+- Root cause: EpochStream did not cancel the previous stream. Result Send was synchronous, so a stuck predecessor filled the result buffer. The sequencer treated every replica stream as required and never reopened a dropped stream.
+- Fix: 2b903ea. A new `EpochStream` cancels the previous handler. Result Send is abortable. `Sequencer.sendEpoch` delivers to replicas together, drops a failed stream, and reconnects; one live replica is enough for a shard. `TestNewerEpochStreamSurvivesStuckPredecessor`, `TestSubmitContinuesAfterReplicaKill`.
+- Invariant protected: I3
+- What I learned:
+- Status: resolved
+
+## BUG-033: applied epochs were stamped with the node's current Raft term
+- Date / milestone: 2026-12-26 / raft-failover
+- Symptom: After an election, a follower that applied a committed entry late stamped that epoch with the new term, while a node that applied the same entry earlier kept the proposing term. Shards then saw two terms for one epoch, or rejected a later stream as stale.
+- How it was found: Stop-leader and kill-leader runs after I6 started recording apply terms. `raftseq.Node.apply` set `ep.Term = n.term.Load()` instead of the Raft entry term.
+- Root cause: The term on an epoch must be the term that proposed it. Using the applying node's current term makes the same committed entry disagree across replicas after a term change.
+- Fix: 2b903ea. `Node.apply` stamps `ep.Term` from `ent.GetTerm()` when that term is set.
+- Invariant protected: I6
+- What I learned:
+- Status: resolved
+
+## BUG-034: repl-cost newest_result picked a durability stats file
+- Date / milestone: 2026-12-26 / raft-failover
+- Symptom: After a replicated Calvin run, `bench/repl_cost.sh` could select `*.stats.json` as the newest result. That file has fsync counters and no `metrics` object, so the summary step failed even when the run itself wrote a result JSON.
+- How it was found: Replication-cost harness review while collecting `bench/results/repl-cost-20261226T184327Z/`. `newest_result` skipped only `.checker.json`. Group-commit writes `epochs.log.N.stats.json` beside each replica log, and those files are newer than the result JSON.
+- Root cause: The helper treated every `*.json` except checker output as a run record.
+- Fix: 6f9e4b9. `newest_result` also skips `.stats.json`.
+- Invariant protected: none (benchmark recording)
+- What I learned:
+- Status: resolved
+
+## BUG-035: replicated Calvin collapses under overload with elections
+- Date / milestone: 2026-12-26 / raft-failover
+- Symptom: Replicated Calvin wait-account, Zipf 1.2 seed 1, escrow off, sim 1ms fsync, 50% cross-shard, 500µs delay, sustained 26k/s (`bench/results/repl-diag-20261226T191600Z/20261226T192532Z.json`: drain 0.05s, p99 94ms, success ≥ 0.99). 27k/s saturated twice with elections and `not_leader`. 40k/s collapsed to about 2.4k ok/s, success 0.09, drain 20s (`bench/results/repl-cost-20261226T184327Z/20261226T184327Z.json`). At 26k/s each sequencer Raft log recorded about two Persist fsyncs per epoch plus one epoch-log fsync.
+- How it was found: Rate sweep and saturation diagnosis in `bench/results/repl-diag-20261226T191600Z/diagnosis.txt` after the Milestone 4 replication-cost grid.
+- Root cause: `Sequencer.loop` closed one epoch at a time and waited for Raft commit, apply, epoch-log fsync, and all twelve shard sends. `raftseq.Node.loop` handled Tick and Ready on one goroutine, so persist and apply stalled heartbeats. Under overload, followers timed out and elected, and clients saw `not_leader`.
+- Fix: `Store.PersistReady` writes entries and hard state together. `Sequencer.RecordCommitted` writes the checker log without a second fsync. `Sequencer.proposeReplicated` pipelines epochs. `Sequencer.sendEpoch` queues per-peer senders. `Node.tickLoop`, `readyLoop`, and `applyLoop` keep heartbeats off persist and apply. `TestPersistEntriesAndHardStateShareOneFsync`, `TestAppendWrittenSurvivesCloseWithoutPerEpochFsync`, `TestPipelinedEpochsStayInOrder`, `TestSlowPersistDoesNotElectNewLeader`, `TestAsyncSendDoesNotBlockTheNextEpoch`.
+- Invariant protected: none
+- What I learned:
+- Status: resolved
+
+## BUG-036: each epoch paid two Raft fsyncs and a separate epoch-log fsync
+- Date / milestone: 2026-12-26 / raft-failover
+- Symptom: At 26k/s, sequencer Raft logs recorded about 263 fsyncs/s and each epoch log recorded about 138 fsyncs/s, with `records_per_fsync` 1.00. Diagnosis counted about two Raft Persist fsyncs per epoch (entry Ready, then hard-state Ready) plus one epoch-log fsync.
+- How it was found: Durability stats beside `bench/results/repl-diag-20261226T191600Z/20261226T192532Z`.
+- Root cause: etcd Raft often emits entries and the commit HardState in separate Ready messages, and `handleReady` fsynced both. `RecordCommitted` then fsynced `epochs.log` even though the epoch was already durable in the Raft log.
+- Fix: `Store.PersistReady` combines entries and hard state in one write and fsyncs only when `Ready.MustSync`. `Sequencer.RecordCommitted` uses `epochlog.Writer.AppendWritten` on a Raft-backed node. Close still syncs the checker file. `TestPersistEntriesAndHardStateShareOneFsync`, `TestCommitOnlyHardStateDoesNotForceFsync`, `TestAppendWrittenSurvivesCloseWithoutPerEpochFsync`.
+- Invariant protected: I3
+- What I learned:
+- Status: resolved
+
+## BUG-037: serial epoch release blocked Raft heartbeats under load
+- Date / milestone: 2026-12-26 / raft-failover
+- Symptom: Replicated Calvin 40k/s zipf seed 1 produced about 20 epochs/s and collapsed with elections. The next epoch could not start until `Propose` and `sendEpoch` returned. `Node.loop` could not Tick while `handleReady` persisted or applied.
+- How it was found: `bench/results/repl-diag-20261226T191600Z/diagnosis.txt`.
+- Root cause: Epoch proposal, durable apply, and twelve shard sends were serialized. Tick shared a select with Ready handling, so a slow persist or apply delayed heartbeats past the election timeout.
+- Fix: `Sequencer.proposeReplicated` allows several epochs in Raft at once. Apply and send stay in epoch order. `sendEpoch` hands each epoch to per-peer senders and does not wait for all twelve replicas; shards still gap-fetch. `Node.tickLoop` runs independently of `readyLoop` and `applyLoop`. `TestPipelinedEpochsStayInOrder`, `TestAsyncSendDoesNotBlockTheNextEpoch`, `TestSlowPersistDoesNotElectNewLeader`.
+- Invariant protected: I3
+- What I learned:
+- Status: resolved
+
+## BUG-038: a full shard send queue stalled Raft apply and triggered elections
+- Date / milestone: 2026-12-26 / raft-failover
+- Symptom: After the pipeline and per-peer senders landed, replicated Calvin zipf seed 1 still sustained 26k/s, but 28k/s saturated with `not_leader` and elections through term 7 (`bench/results/repl-sustain-20261226T205937Z/20261226T210102Z.json`). The checker then timed out dumping shard state.
+- How it was found: Sustained-rate sweep after `dd6c7be`. Sequencer logs showed repeated `became leader` during the 10s load window.
+- Root cause: `sendEpoch` blocked when a per-peer channel of 256 epochs was full. That stalled `ReleaseCommitted` on the apply loop, filled `applyCh`, and blocked Ready handling, so heartbeats missed the election timeout.
+- Fix: `sendEpoch` drops a send when the peer queue is full and the sequencer is still running. The replica gap-fetches. Close still waits for queued sends. `TestFullPeerQueueDoesNotBlockSendEpoch`.
+- Invariant protected: I3
+- What I learned:
+- Status: resolved
+
+## BUG-039: persist stalled leader heartbeats and the 100ms election timeout fired under overload
+- Date / milestone: 2026-12-28 / raft-failover
+- Symptom: Replicated Calvin at 43.5k/s zipf dropped from ok to zero about 400ms into the run. The first election was later, at about 735ms on the earlier run and after heartbeat gaps of 61ms, 119ms, 303ms, then seconds on the diagnosed rerun. Goodput fell to about 2k/s with `not_leader` and `rpc_error`. The longest heartbeat gap observed before the fix was 4104ms.
+- How it was found: `RAFT_DIAG=1` dual-loadgen rerun in `bench/results/repl-diag-cpu-20261228T153459Z/overload/`. `applyCh` stayed 0/1024. The sequencer inbox and batch filled first. `persist_max` rose from 1ms to 23ms, then heartbeat gaps passed the 100ms election timeout.
+- Root cause: `handleReady` sent Raft messages only after `PersistReady` returned, so a slow fsync held heartbeats. The election timeout was 100ms (10 ticks of 10ms). A full apply queue would also have blocked `readyLoop`; it did not fill on this run, but the send onto `applyCh` was still a blocking wait.
+- Fix: On the leader, `handleReady` sends heartbeats and MsgApp while `PersistReady` runs. Followers still persist before they send. Committed entries are applied, and `Advance` runs, only after this node's persist returns. The apply queue is unbounded and `readyLoop` never waits on it. Election timeout is 1s (100 ticks); heartbeat stays 10ms. PreVote stays on. CheckQuorum stays off unless `RAFT_CHECK_QUORUM=1`.
+- Invariant protected: I3
+- What I learned:
+- Status: resolved
+
+## BUG-040: the sequencer accepted an unbounded inbox, then elections dropped the payments
+- Date / milestone: 2026-12-28 / raft-failover
+- Symptom: At 43.5k/s the sequencer inbox grew past what one epoch could drain (inbox 704 and batch 549 within about a second, with inflight still 3/64 and shard senders empty). Payments already accepted later failed as `not_leader` or `rpc_error` once heartbeats lapsed.
+- How it was found: Same `RAFT_DIAG=1` 43.5k rerun as BUG-039. `seq diag` showed the inbox and batch as the first queues to fill.
+- Root cause: `await` enqueued until the inbox cap of 262144. `proposeReplicated` then blocked on the inflight channel, so the epoch loop stopped draining the inbox. Nothing rejected the overload up front.
+- Fix: `Sequencer.overloaded` rejects before enqueue when the inbox holds 2048 payments, inflight epochs are at 64, or the Raft apply backlog is 32. A full inflight channel replies `overloaded` instead of blocking the epoch loop. The load generator treats that reason as a failure and, inside the retry window, sleeps with jitter before another attempt. `TestOverloadedRejectsBeforeEnqueue`.
+- Invariant protected: I3
+- What I learned:
+- Status: resolved
+
+## BUG-041: loadgen started before the 1s election produced a leader
+- Date / milestone: 2026-12-28 / raft-failover
+- Symptom: A 25k/s zipf run with retries off finished at success 0.906. The first 900ms had zero successful payments and about 23k `rpc_error`s. After the leader appeared, the rest of the window succeeded and p99 stayed at 33ms.
+- How it was found: Admission retune probe `bench/results/repl-tune-20261228T161601Z`. Sequencer logs showed the first `became leader` about one second after listen. The timeline's first nine 100ms buckets had `ok: 0`.
+- Root cause: Election timeout is 1s. `bench_start_sequencer` returned once each replica accepted TCP, and loadgen started immediately. With `RETRY_WINDOW=0s` every payment before the first leader failed.
+- Fix: `bench_wait_leader` polls `leaderaddr` for up to 5s after the three sequencers listen. `run.sh` and `dual_loadgen_ceiling.sh` both start sequencers through that path.
+- Invariant protected: none
+- What I learned:
+- Status: resolved
+
+## BUG-042: admission limits left accepted payments queued for seconds
+- Date / milestone: 2026-12-28 / raft-failover
+- Symptom: With inflight 64, inbox 2048, and apply backlog 32, a 28k/s zipf run could still push accepted p99 into seconds. Shrinking inflight to 12 and the inbox check to 1024 was not enough: the inbox channel stayed at 262144, the inflight token was released when an epoch committed rather than when shards replied, and concurrent Submit calls could all pass the length check before any of them enqueued.
+- How it was found: Tune probes in `bench/results/repl-tune-20261228T161804Z` and `repl-tune-20261228T162235Z`. 28k zipf seed 1 drained in about 9s with accepted p99 around 8s and only one election.
+- Root cause: The queues that hold a client's wait were not hard-capped. Shard-acked epochs stayed in `waiting` after the Raft inflight slot was freed, and nothing counted payments already accepted but not yet answered.
+- Fix: Inbox capacity is 1024. Admission rejects at 12 in-flight Raft epochs, 12 epochs waiting on shards, apply backlog 8, or 1024 accepted payments not yet answered. The outstanding count is reserved before enqueue and released when the payment is answered or dropped. At 37.5k/s zipf seed 1, accepted p99 was 81ms.
+- Invariant protected: I3
+- What I learned:
+- Status: resolved
+
+

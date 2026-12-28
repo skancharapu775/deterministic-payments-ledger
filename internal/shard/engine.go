@@ -32,6 +32,7 @@ type Payment struct {
 // Epoch is a numbered batch. Numbers increase by one with no gaps.
 type Epoch struct {
 	Number   int64
+	Term     uint64
 	Payments []Payment
 }
 
@@ -73,18 +74,25 @@ type decisionBox struct {
 	mu      sync.Mutex
 	ready   map[decisionKey]Decision
 	waiters map[decisionKey]chan Decision
+	seen    map[decisionKey]struct{}
 }
 
 func newDecisionBox() *decisionBox {
 	return &decisionBox{
 		ready:   make(map[decisionKey]Decision),
 		waiters: make(map[decisionKey]chan Decision),
+		seen:    make(map[decisionKey]struct{}),
 	}
 }
 
 func (b *decisionBox) deliver(d Decision) {
 	key := decisionKey{epoch: d.Epoch, index: d.Index}
 	b.mu.Lock()
+	if _, dup := b.seen[key]; dup {
+		b.mu.Unlock()
+		return
+	}
+	b.seen[key] = struct{}{}
 	if ch, ok := b.waiters[key]; ok {
 		delete(b.waiters, key)
 		b.mu.Unlock()
@@ -97,6 +105,20 @@ func (b *decisionBox) deliver(d Decision) {
 
 func (b *decisionBox) wait(epoch int64, index int32) Decision {
 	return <-b.watch(epoch, index)
+}
+
+func (e *Engine) waitDecision(ch <-chan Decision) Decision {
+	if e.FetchMissing == nil {
+		return <-ch
+	}
+	for {
+		select {
+		case d := <-ch:
+			return d
+		case <-time.After(20 * time.Millisecond):
+			e.FetchMissing()
+		}
+	}
 }
 
 // watch registers for one decision and returns a channel that receives it.
@@ -188,6 +210,9 @@ type Engine struct {
 	// SendBatch delivers every buffered decision for one destination shard.
 	// It must not perform the RPC itself; the executor does no network I/O.
 	SendBatch func(toShard int, decisions []Decision)
+	// FetchMissing reloads decisions from a live replica when a wait does not
+	// finish. A restarted replica can miss ExchangeChecks sent while it was down.
+	FetchMissing func()
 }
 
 // Options tunes an Engine beyond the seed arguments.
@@ -205,6 +230,16 @@ type Options struct {
 	WaitMode string
 	// WaitStats records per-epoch wait counters when true.
 	WaitStats bool
+	// SequencerAddrs are the Raft sequencer replicas. A shard that misses
+	// epochs fetches them from the current leader.
+	SequencerAddrs []string
+	// Replicas is the number of processes per shard. Zero or one keeps the
+	// unreplicated layout: shardAddrs has one address per shard.
+	Replicas int
+	// ReplicaID is this process's replica index within its shard.
+	ReplicaID int
+	// CatchUp replays the committed log from epoch 1 before joining.
+	CatchUp bool
 }
 
 // DefaultRebalanceCooldown is 50ms at 5ms epochs.
@@ -395,7 +430,7 @@ func (e *Engine) resolve(account string) {
 	e.flushDecisions()
 	for _, op := range queue {
 		start := time.Now()
-		d := e.decisions.wait(op.epoch, op.index)
+		d := e.waitDecision(e.decisions.watch(op.epoch, op.index))
 		e.noteWait(start)
 		e.applyHeld(op, d)
 	}
@@ -426,7 +461,7 @@ func (e *Engine) resolveAll() {
 	got := make(map[decisionKey]Decision, len(watches))
 	start := time.Now()
 	for _, w := range watches {
-		got[decisionKey{epoch: w.op.epoch, index: w.op.index}] = <-w.ch
+		got[decisionKey{epoch: w.op.epoch, index: w.op.index}] = e.waitDecision(w.ch)
 	}
 	if len(watches) > 0 {
 		e.noteWait(start)

@@ -18,7 +18,21 @@ import (
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/shardmap"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 )
+
+func sequencerRedirect(err error) (string, bool) {
+	st, ok := status.FromError(err)
+	if !ok {
+		return "", false
+	}
+	const prefix = "redirect:"
+	msg := st.Message()
+	if len(msg) > len(prefix) && msg[:len(prefix)] == prefix {
+		return msg[len(prefix):], true
+	}
+	return "", false
+}
 
 const (
 	PayerUniform = "uniform"
@@ -111,6 +125,18 @@ type Stats struct {
 	// and aborts are client-visible failures and are not successes.
 	SuccessRate   float64
 	LockConflicts int64
+	// StartedUnixNano is the wall time of the first scheduled instant.
+	StartedUnixNano int64
+	// Timeline is completions per 100 ms from StartedUnixNano.
+	Timeline []TimelineBucket
+}
+
+// TimelineBucket is one 100 ms slice of a run.
+type TimelineBucket struct {
+	OffsetMs  int64 `json:"offset_ms"`
+	OK        int64 `json:"ok"`
+	Completed int64 `json:"completed"`
+	P99Micros int64 `json:"p99_micros"`
 }
 
 // Run executes an open-loop load test. Requests are scheduled on a Poisson
@@ -141,13 +167,14 @@ func Run(ctx context.Context, cfg Config) (Stats, error) {
 
 	histAll := hdr.New(1, 60_000_000, 3)
 	histOK := hdr.New(1, 60_000_000, 3)
-	// histMu guards both histograms, the in-flight set, and cutoff.
+	// histMu guards both histograms, the in-flight set, cutoff, and timeline.
 	var histMu sync.Mutex
 	inflight := make(map[uint64]time.Time)
 	cutoff := false
+	var timeline []timelineAcc
 	var scheduled, completed, okCount atomic.Int64
 	var retries, duplicates, unknown atomic.Int64
-	retrying := cfg.Mode == ModeSequencer && cfg.RetryWindow > 0
+	retrying := (cfg.Mode == ModeSequencer || cfg.Mode == Mode2PC) && cfg.RetryWindow > 0
 	rej := make(map[string]int64)
 	var rejMu sync.Mutex
 	var seq atomic.Uint64
@@ -164,6 +191,7 @@ func Run(ctx context.Context, cfg Config) (Stats, error) {
 	// Open-loop scheduler: exponential inter-arrivals, no back-pressure.
 	rng := rand.New(rand.NewPCG(cfg.Seed, cfg.Seed^0xdeadbeefcafebabe))
 	scheduleAt := time.Now()
+	started := scheduleAt
 	for {
 		if cfg.Rate <= 0 {
 			break
@@ -230,9 +258,11 @@ func Run(ctx context.Context, cfg Config) (Stats, error) {
 			delete(inflight, id)
 			completed.Add(1)
 			recordLatency(histAll, latMicros)
-			if err == nil && res.Ok {
+			ok := err == nil && res.Ok
+			if ok {
 				recordLatency(histOK, latMicros)
 			}
+			timeline = recordTimeline(timeline, started, latMicros, ok)
 			histMu.Unlock()
 			if err != nil {
 				reason := "rpc_error"
@@ -324,6 +354,8 @@ waitInflight:
 		DuplicatesDetected: duplicates.Load(),
 		UnknownOutcomes:    unknown.Load(),
 		LockConflicts:      rejCopy["lock_conflict"],
+		StartedUnixNano:    started.UnixNano(),
+		Timeline:           freezeTimeline(timeline),
 	}
 	if st.Scheduled > 0 {
 		st.SuccessRate = float64(st.OK+rejCopy["insufficient_funds"]) / float64(st.Scheduled)
@@ -340,6 +372,44 @@ func percentile(hist *hdr.Histogram, mu *sync.Mutex, p float64) int64 {
 	return hist.ValueAtPercentile(p)
 }
 
+type timelineAcc struct {
+	ok, completed int64
+	hist          *hdr.Histogram
+}
+
+func recordTimeline(buckets []timelineAcc, started time.Time, latMicros int64, ok bool) []timelineAcc {
+	idx := int(time.Since(started) / (100 * time.Millisecond))
+	if idx < 0 {
+		idx = 0
+	}
+	for len(buckets) <= idx {
+		buckets = append(buckets, timelineAcc{hist: hdr.New(1, 60_000_000, 3)})
+	}
+	buckets[idx].completed++
+	if ok {
+		buckets[idx].ok++
+	}
+	recordLatency(buckets[idx].hist, latMicros)
+	return buckets
+}
+
+func freezeTimeline(buckets []timelineAcc) []TimelineBucket {
+	out := make([]TimelineBucket, len(buckets))
+	for i, b := range buckets {
+		p99 := int64(0)
+		if b.hist != nil && b.hist.TotalCount() > 0 {
+			p99 = b.hist.ValueAtPercentile(99)
+		}
+		out[i] = TimelineBucket{
+			OffsetMs:  int64(i) * 100,
+			OK:        b.ok,
+			Completed: b.completed,
+			P99Micros: p99,
+		}
+	}
+	return out
+}
+
 func recordLatency(hist *hdr.Histogram, micros int64) {
 	if micros > 60_000_000 {
 		micros = 60_000_000
@@ -351,7 +421,10 @@ func validate(cfg Config) error {
 	if len(cfg.ShardAddrs) == 0 {
 		return fmt.Errorf("loadgen: shard addresses required")
 	}
-	if cfg.NumShards <= 0 || cfg.NumShards != len(cfg.ShardAddrs) {
+	if cfg.NumShards <= 0 || len(cfg.ShardAddrs)%cfg.NumShards != 0 {
+		return fmt.Errorf("loadgen: num-shards must match address count")
+	}
+	if (cfg.Mode == "" || cfg.Mode == ModeDirect) && cfg.NumShards != len(cfg.ShardAddrs) {
 		return fmt.Errorf("loadgen: num-shards must match address count")
 	}
 	if cfg.AccountsPerShard <= 0 {
@@ -452,14 +525,20 @@ func sendWithRetry(ctx context.Context, target transferFunc, req *pb.TransferReq
 		actx, cancel := context.WithTimeout(ctx, attempt)
 		res, err := target(actx, req)
 		cancel()
-		if err == nil {
+		overloaded := err == nil && res != nil && res.GetReason() == "overloaded"
+		if err == nil && !overloaded {
 			return res, nil
 		}
 		if ctx.Err() != nil {
 			return nil, err
 		}
+		// An overloaded sequencer is a retryable rejection. Sleep with jitter
+		// before another attempt so a retry window does not spin.
 		sleep := time.Duration(float64(backoff) * (0.5 + rand.Float64()))
 		if time.Since(start)+sleep >= window {
+			if overloaded {
+				return res, nil
+			}
 			return nil, fmt.Errorf("retry window %s ended after %d ms: %w", window, time.Since(start).Milliseconds(), err)
 		}
 		timer := time.NewTimer(sleep)
@@ -508,16 +587,54 @@ func dialTargets(cfg Config) (func(shardID int) transferFunc, func(), error) {
 			}
 		}, cleanup, nil
 	case ModeSequencer:
-		conn, err := grpc.NewClient(cfg.Targets[0], dialOpts(cfg.InjectDelay)...)
-		if err != nil {
-			return nil, nil, err
+		if len(cfg.Targets) == 0 {
+			return nil, nil, fmt.Errorf("loadgen: sequencer mode needs --sequencer")
 		}
-		client := pb.NewSequencerClient(conn)
+		clients := make([]pb.SequencerClient, len(cfg.Targets))
+		conns := make([]*grpc.ClientConn, len(cfg.Targets))
+		byAddr := make(map[string]pb.SequencerClient, len(cfg.Targets))
+		for i, addr := range cfg.Targets {
+			conn, err := grpc.NewClient(addr, dialOpts(cfg.InjectDelay)...)
+			if err != nil {
+				closeConns(conns[:i])
+				return nil, nil, err
+			}
+			conns[i] = conn
+			clients[i] = pb.NewSequencerClient(conn)
+			byAddr[addr] = clients[i]
+		}
+		var mu sync.Mutex
+		cur := 0
 		return func(int) transferFunc {
 			return func(ctx context.Context, req *pb.TransferRequest) (*pb.TransferResult, error) {
-				return client.Submit(ctx, req)
+				mu.Lock()
+				idx := cur
+				mu.Unlock()
+				res, err := clients[idx].Submit(ctx, req)
+				if err == nil {
+					return res, nil
+				}
+				if addr, ok := sequencerRedirect(err); ok {
+					if c, found := byAddr[addr]; found {
+						mu.Lock()
+						for i, a := range cfg.Targets {
+							if a == addr {
+								cur = i
+								break
+							}
+						}
+						mu.Unlock()
+						return c.Submit(ctx, req)
+					}
+				}
+				// The next retry should try another replica. One attempt is
+				// still one Submit, so a retry-window test keeps its counts.
+				mu.Lock()
+				cur = (idx + 1) % len(clients)
+				mu.Unlock()
+				return nil, err
 			}
-		}, func() { _ = conn.Close() }, nil
+		}, func() { closeConns(conns) }, nil
 	case Mode2PC:
 		clients := make([]pb.CoordinatorClient, len(cfg.Targets))
 		conns := make([]*grpc.ClientConn, len(cfg.Targets))
@@ -532,9 +649,16 @@ func dialTargets(cfg Config) (func(shardID int) transferFunc, func(), error) {
 		}
 		var next atomic.Uint64
 		return func(int) transferFunc {
-			c := clients[int(next.Add(1)-1)%len(clients)]
+			// Each payment keeps its own coordinator. A retry after an RPC
+			// error moves that payment to the next coordinator, so a killed
+			// process does not pin every later attempt.
+			idx := int(next.Add(1)-1) % len(clients)
 			return func(ctx context.Context, req *pb.TransferRequest) (*pb.TransferResult, error) {
-				return c.Transfer(ctx, req)
+				res, err := clients[idx].Transfer(ctx, req)
+				if err != nil {
+					idx = (idx + 1) % len(clients)
+				}
+				return res, err
 			}
 		}, func() { closeConns(conns) }, nil
 	default:

@@ -65,7 +65,7 @@ func main() {
 	if *numShards == 0 {
 		*numShards = len(addrs)
 	}
-	if *numShards != len(addrs) {
+	if *numShards <= 0 || len(addrs)%*numShards != 0 {
 		log.Fatalf("loadgen: --num-shards=%d but %d addresses", *numShards, len(addrs))
 	}
 	mode := strings.ToLower(strings.TrimSpace(*payerMode))
@@ -87,7 +87,10 @@ func main() {
 		if strings.TrimSpace(*sequencerAddr) == "" {
 			log.Fatal("loadgen: --sequencer is required for --mode=sequencer")
 		}
-		targets = []string{strings.TrimSpace(*sequencerAddr)}
+		targets = splitAddrs(*sequencerAddr)
+		if len(targets) == 0 {
+			log.Fatal("loadgen: --sequencer is required for --mode=sequencer")
+		}
 	case loadgen.Mode2PC:
 		targets = splitAddrs(*coordinators)
 		if len(targets) == 0 {
@@ -140,7 +143,7 @@ func main() {
 		ts = runrec.NewTimestamp()
 	}
 	retryWindowRecord, attemptRecord := "", ""
-	if execMode == loadgen.ModeSequencer && *retryWindow > 0 {
+	if (execMode == loadgen.ModeSequencer || execMode == loadgen.Mode2PC) && *retryWindow > 0 {
 		retryWindowRecord = retryWindow.String()
 		attemptRecord = loadgen.AttemptDeadline(cfg).String()
 	}
@@ -213,6 +216,8 @@ func main() {
 				Retries:            st.Retries,
 				DuplicatesDetected: st.DuplicatesDetected,
 				UnknownOutcomes:    st.UnknownOutcomes,
+				StartedUnixNano:    st.StartedUnixNano,
+				Timeline:           copyTimeline(st.Timeline),
 			},
 		}
 		path, err := runrec.WriteJSON(*resultsDir, ts, result)
@@ -221,6 +226,17 @@ func main() {
 		}
 		fmt.Fprintf(os.Stderr, "wrote %s\n", path)
 	}
+}
+
+func copyTimeline(in []loadgen.TimelineBucket) []runrec.TimelineBucket {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]runrec.TimelineBucket, len(in))
+	for i, b := range in {
+		out[i] = runrec.TimelineBucket{OffsetMs: b.OffsetMs, OK: b.OK, Completed: b.Completed, P99Micros: b.P99Micros}
+	}
+	return out
 }
 
 func fsyncSimLatencyRecord(mode string, sim time.Duration) string {

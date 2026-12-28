@@ -2,6 +2,7 @@ package sequencer
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"path/filepath"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/epochlog"
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/escrow"
 	pb "github.com/skancharapu775/deterministic-payments-ledger/internal/proto"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/shard"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/shardmap"
@@ -120,6 +122,66 @@ func TestSubmitSameAndCrossShard(t *testing.T) {
 	}
 }
 
+func TestAsyncSendDoesNotBlockTheNextEpoch(t *testing.T) {
+	const shards, per, start = 2, 8, int64(500)
+	shardAddrs, _, stopShards := startShards(t, shards, per, start)
+	defer stopShards()
+
+	logPath := filepath.Join(t.TempDir(), "epochs.log")
+	seq, err := Start(Config{
+		ShardAddrs: shardAddrs,
+		NumShards:  shards,
+		EpochMs:    5,
+		EpochMax:   1,
+		LogPath:    logPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer seq.Close()
+
+	groups, err := shardmap.Accounts(shards, per)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	started := time.Now()
+	for i := 0; i < 8; i++ {
+		res, err := seq.Submit(ctx, &pb.TransferRequest{
+			IdempotencyKey: fmt.Sprintf("async-%d", i),
+			From:           groups[0][0],
+			To:             groups[1][0],
+			AmountCents:    1,
+		})
+		if err != nil || !res.GetOk() {
+			t.Fatalf("submit %d: %v %+v", i, err, res)
+		}
+	}
+	if time.Since(started) > 3*time.Second {
+		t.Fatal("pipelined submits stalled")
+	}
+}
+
+func TestFullPeerQueueDoesNotBlockSendEpoch(t *testing.T) {
+	s := &Sequencer{
+		cfg:     Config{NumShards: 1, ShardReplicas: 1, ShardAddrs: []string{"127.0.0.1:1"}},
+		stop:    make(chan struct{}),
+		senders: []chan *pb.Epoch{make(chan *pb.Epoch, 1)},
+	}
+	s.senders[0] <- &pb.Epoch{Number: 1}
+	done := make(chan error, 1)
+	go func() { done <- s.sendEpoch(&pb.Epoch{Number: 2}) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("sendEpoch blocked on a full peer queue")
+	}
+}
+
 func TestCanceledBeforeEpochCloseIsNotLoggedOrApplied(t *testing.T) {
 	const shards, per, start = 2, 8, int64(1000)
 	addrs, shardClients, stop := startShards(t, shards, per, start)
@@ -224,4 +286,102 @@ func startShardsWith(t *testing.T, shards, per int, bal int64, opts shard.Option
 		}
 	}
 	return addrs, clients, stop
+}
+
+func TestRebuildEscrowFromLogRestoresPromote(t *testing.T) {
+	s := &Sequencer{
+		table: escrow.NewTable(4),
+		committed: []*pb.Epoch{{
+			Number: 1,
+			Payments: []*pb.Payment{{
+				Kind:    pb.OpKind_OP_PROMOTE,
+				Account: "acct-000001",
+				Slices:  4,
+			}},
+		}},
+	}
+	if _, ok := s.table.Escrowed("acct-000001"); ok {
+		t.Fatal("table started escrowed")
+	}
+	s.rebuildEscrowFromLog()
+	if _, ok := s.table.Escrowed("acct-000001"); !ok {
+		t.Fatal("rebuild did not restore the promote")
+	}
+}
+
+type backlogReplica struct{ n int }
+
+func (backlogReplica) Propose([]*pb.Payment) (*pb.Epoch, error) { return nil, nil }
+func (backlogReplica) ProposeAsync([]*pb.Payment) (uint64, error) {
+	return 0, nil
+}
+func (backlogReplica) LeaderAddr() string              { return "" }
+func (backlogReplica) Term() uint64                    { return 1 }
+func (backlogReplica) IsLeader() bool                  { return true }
+func (backlogReplica) CommittedFrom(int64) []*pb.Epoch { return nil }
+func (b backlogReplica) ApplyBacklog() int             { return b.n }
+
+func TestOverloadedRejectsBeforeEnqueue(t *testing.T) {
+	s := &Sequencer{
+		inbox:    make(chan pending, maxQueuedPayments),
+		inflight: make(chan struct{}, maxInflightEpochs),
+		stop:     make(chan struct{}),
+	}
+	for i := 0; i < maxQueuedPayments; i++ {
+		s.inbox <- pending{}
+	}
+	out, err := s.await(context.Background(), &pb.Payment{IdempotencyKey: "full"})
+	if err != nil || out.reason != "overloaded" {
+		t.Fatalf("inbox full: err=%v reason=%q", err, out.reason)
+	}
+	if len(s.inbox) != maxQueuedPayments {
+		t.Fatalf("queued a rejected payment: inbox=%d", len(s.inbox))
+	}
+
+	s.inbox = make(chan pending, maxQueuedPayments)
+	for i := 0; i < maxInflightEpochs; i++ {
+		s.inflight <- struct{}{}
+	}
+	out, err = s.await(context.Background(), &pb.Payment{IdempotencyKey: "inflight"})
+	if err != nil || out.reason != "overloaded" {
+		t.Fatalf("inflight full: err=%v reason=%q", err, out.reason)
+	}
+	if len(s.inbox) != 0 {
+		t.Fatal("inflight rejection was queued")
+	}
+
+	s.inflight = make(chan struct{}, maxInflightEpochs)
+	s.cfg.Replica = backlogReplica{n: maxApplyBacklog}
+	out, err = s.await(context.Background(), &pb.Payment{IdempotencyKey: "apply"})
+	if err != nil || out.reason != "overloaded" {
+		t.Fatalf("apply backlog: err=%v reason=%q", err, out.reason)
+	}
+	if len(s.inbox) != 0 {
+		t.Fatal("apply-backlog rejection was queued")
+	}
+
+	s.cfg.Replica = backlogReplica{n: 0}
+	s.waiting = make(map[int64]*epochWait)
+	for i := 0; i < maxInflightEpochs; i++ {
+		s.waiting[int64(i+1)] = &epochWait{}
+	}
+	s.waitingN.Store(maxInflightEpochs)
+	out, err = s.await(context.Background(), &pb.Payment{IdempotencyKey: "waiting"})
+	if err != nil || out.reason != "overloaded" {
+		t.Fatalf("shard wait: err=%v reason=%q", err, out.reason)
+	}
+	if len(s.inbox) != 0 {
+		t.Fatal("shard-wait rejection was queued")
+	}
+
+	s.waiting = make(map[int64]*epochWait)
+	s.waitingN.Store(0)
+	s.outstanding.Store(maxOutstandingPayments)
+	out, err = s.await(context.Background(), &pb.Payment{IdempotencyKey: "outstanding"})
+	if err != nil || out.reason != "overloaded" {
+		t.Fatalf("outstanding: err=%v reason=%q", err, out.reason)
+	}
+	if len(s.inbox) != 0 {
+		t.Fatal("outstanding rejection was queued")
+	}
 }

@@ -348,3 +348,85 @@ func TestOutboundPeersDoNotHeadOfLineBlockEachOther(t *testing.T) {
 		t.Fatalf("shard 1 epoch result: %v", err)
 	}
 }
+
+func TestNewerEpochStreamSurvivesStuckPredecessor(t *testing.T) {
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := StartSequencer(0, 1, 4, 1000, []string{lis.Addr().String()}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	gs := grpc.NewServer()
+	pb.RegisterLedgerServer(gs, rt.Server)
+	go func() { _ = gs.Serve(lis) }()
+	defer gs.Stop()
+
+	conn, err := grpc.NewClient(lis.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	client := pb.NewLedgerClient(conn)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	stuck, err := client.EpochStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	groups, err := shardmap.Accounts(1, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Do not read results. A frozen leader leaves Send blocked the same way.
+	for n := int64(1); n <= 80; n++ {
+		if err := stuck.Send(&pb.Epoch{
+			Number: n,
+			Term:   1,
+			Payments: []*pb.Payment{{
+				IdempotencyKey: "stuck",
+				From:           groups[0][0],
+				To:             groups[0][1],
+				AmountCents:    1,
+			}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	nextConn, err := grpc.NewClient(lis.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nextConn.Close()
+	next, err := pb.NewLedgerClient(nextConn).EpochStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := next.Send(&pb.Epoch{
+		Number: 81,
+		Term:   2,
+		Payments: []*pb.Payment{{
+			IdempotencyKey: "next",
+			From:           groups[0][0],
+			To:             groups[0][1],
+			AmountCents:    1,
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		got, err := next.Recv()
+		if err != nil {
+			t.Fatalf("new stream received no result: %v", err)
+		}
+		if got.GetEpoch() == 81 {
+			return
+		}
+	}
+	t.Fatal("new stream never received epoch 81")
+}

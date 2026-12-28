@@ -57,6 +57,7 @@ go build -o "$ROOT/bin/shard" ./cmd/shard
 go build -o "$ROOT/bin/loadgen" ./cmd/loadgen
 go build -o "$ROOT/bin/sequencer" ./cmd/sequencer
 go build -o "$ROOT/bin/hotbalances" ./cmd/hotbalances
+go build -o "$ROOT/bin/leaderaddr" ./cmd/leaderaddr
 
 bench_seconds() {
   local v="$1"
