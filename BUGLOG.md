@@ -394,3 +394,13 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - What I learned:
 - Status: resolved
 
+## BUG-039: persist stalled leader heartbeats and the 100ms election timeout fired under overload
+- Date / milestone: 2026-12-28 / raft-failover
+- Symptom: Replicated Calvin at 43.5k/s zipf dropped from ok to zero about 400ms into the run. The first election was later, at about 735ms on the earlier run and after heartbeat gaps of 61ms, 119ms, 303ms, then seconds on the diagnosed rerun. Goodput fell to about 2k/s with `not_leader` and `rpc_error`. The longest heartbeat gap observed before the fix was 4104ms.
+- How it was found: `RAFT_DIAG=1` dual-loadgen rerun in `bench/results/repl-diag-cpu-20261228T153459Z/overload/`. `applyCh` stayed 0/1024. The sequencer inbox and batch filled first. `persist_max` rose from 1ms to 23ms, then heartbeat gaps passed the 100ms election timeout.
+- Root cause: `handleReady` sent Raft messages only after `PersistReady` returned, so a slow fsync held heartbeats. The election timeout was 100ms (10 ticks of 10ms). A full apply queue would also have blocked `readyLoop`; it did not fill on this run, but the send onto `applyCh` was still a blocking wait.
+- Fix: On the leader, `handleReady` sends heartbeats and MsgApp while `PersistReady` runs. Followers still persist before they send. Committed entries are applied, and `Advance` runs, only after this node's persist returns. The apply queue is unbounded and `readyLoop` never waits on it. Election timeout is 1s (100 ticks); heartbeat stays 10ms. PreVote stays on. CheckQuorum stays off unless `RAFT_CHECK_QUORUM=1`.
+- Invariant protected: I3
+- What I learned:
+- Status: resolved
+

@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -25,7 +26,7 @@ import (
 
 const (
 	tickInterval  = 10 * time.Millisecond
-	electionTick  = 10
+	electionTick  = 100 // 1s, 100x the 10ms heartbeat
 	heartbeatTick = 1
 )
 
@@ -63,9 +64,19 @@ type Node struct {
 	peers  map[uint64]pb.RaftTransportClient
 	conns  []*grpc.ClientConn
 
-	stop    chan struct{}
-	applyCh chan []*raftpb.Entry
-	wg      sync.WaitGroup
+	stop       chan struct{}
+	applyMu    sync.Mutex
+	applyQ     [][]*raftpb.Entry
+	applyWake  chan struct{}
+	applyClose chan struct{}
+	wg         sync.WaitGroup
+
+	diag         bool
+	lastHB       atomic.Int64
+	hbGapMax     atomic.Int64
+	persistMax   atomic.Int64
+	applyWaitMax atomic.Int64
+	applyFull    atomic.Int64
 }
 
 type proposeResult struct {
@@ -86,12 +97,13 @@ func Start(cfg Config) (*Node, error) {
 		return nil, err
 	}
 	n := &Node{
-		cfg:     cfg,
-		store:   store,
-		peers:   make(map[uint64]pb.RaftTransportClient),
-		waiters: make(map[uint64]chan proposeResult),
-		stop:    make(chan struct{}),
-		applyCh: make(chan []*raftpb.Entry, 1024),
+		cfg:        cfg,
+		store:      store,
+		peers:      make(map[uint64]pb.RaftTransportClient),
+		waiters:    make(map[uint64]chan proposeResult),
+		stop:       make(chan struct{}),
+		applyWake:  make(chan struct{}, 1),
+		applyClose: make(chan struct{}),
 	}
 	rc := &raft.Config{
 		ID:              cfg.ID,
@@ -101,7 +113,11 @@ func Start(cfg Config) (*Node, error) {
 		MaxSizePerMsg:   1 << 20,
 		MaxInflightMsgs: 256,
 		PreVote:         true,
-		Logger:          quietLogger{},
+		// CheckQuorum turns a leader that cannot hear followers into a
+		// follower. It is off unless RAFT_CHECK_QUORUM=1; the overload runs
+		// compare both settings. PreVote stays on either way.
+		CheckQuorum: os.Getenv("RAFT_CHECK_QUORUM") == "1",
+		Logger:      quietLogger{},
 	}
 	if store.Empty() {
 		var peers []raft.Peer
@@ -127,10 +143,15 @@ func Start(cfg Config) (*Node, error) {
 	}
 	n.seq = seq
 
+	n.diag = os.Getenv("RAFT_DIAG") == "1"
 	n.wg.Add(3)
 	go n.tickLoop()
 	go n.readyLoop()
 	go n.applyLoop()
+	if n.diag {
+		n.wg.Add(1)
+		go n.diagLoop()
+	}
 	return n, nil
 }
 
@@ -284,7 +305,7 @@ func (n *Node) tickLoop() {
 
 func (n *Node) readyLoop() {
 	defer n.wg.Done()
-	defer close(n.applyCh)
+	defer close(n.applyClose)
 	for {
 		select {
 		case <-n.stop:
@@ -298,9 +319,49 @@ func (n *Node) readyLoop() {
 
 func (n *Node) applyLoop() {
 	defer n.wg.Done()
-	for ents := range n.applyCh {
-		for _, ent := range ents {
-			n.apply(ent)
+	for {
+		n.drainApply()
+		select {
+		case <-n.applyClose:
+			n.drainApply()
+			return
+		case <-n.applyWake:
+		}
+	}
+}
+
+// ApplyBacklog is committed entries waiting to be applied. The sequencer
+// uses it as an admission signal. Ready handling never blocks on it.
+func (n *Node) ApplyBacklog() int {
+	n.applyMu.Lock()
+	defer n.applyMu.Unlock()
+	return len(n.applyQ)
+}
+
+func (n *Node) enqueueApply(ents []*raftpb.Entry) {
+	n.applyMu.Lock()
+	n.applyQ = append(n.applyQ, ents)
+	n.applyMu.Unlock()
+	select {
+	case n.applyWake <- struct{}{}:
+	default:
+	}
+}
+
+func (n *Node) drainApply() {
+	for {
+		n.applyMu.Lock()
+		if len(n.applyQ) == 0 {
+			n.applyMu.Unlock()
+			return
+		}
+		batch := n.applyQ
+		n.applyQ = nil
+		n.applyMu.Unlock()
+		for _, ents := range batch {
+			for _, ent := range ents {
+				n.apply(ent)
+			}
 		}
 	}
 }
@@ -323,14 +384,31 @@ func (n *Node) handleReady(rd raft.Ready) {
 			n.failWaiters(sequencer.ErrNotLeader)
 		}
 	}
-	if err := n.store.PersistReady(rd.Entries, rd.HardState, rd.MustSync); err != nil {
-		n.failWaiters(err)
-		return
+	// The leader may send heartbeats and MsgApp while its own persist is in
+	// flight. Followers persist before they send responses. Committed
+	// entries are applied only after this node's persist returns, so an
+	// epoch is still acknowledged only once a majority, including this
+	// node when it is the leader, has the entry durably.
+	leader := n.leader.Load() && !n.paused.Load()
+	persistStart := time.Now()
+	persistErrCh := make(chan error, 1)
+	go func() {
+		persistErrCh <- n.store.PersistReady(rd.Entries, rd.HardState, rd.MustSync)
+	}()
+	if leader {
+		// Heartbeats and MsgApp go out while this node's own persist runs.
+		n.sendReady(rd.Messages)
 	}
-	if !n.paused.Load() {
-		for _, msg := range rd.Messages {
-			n.send(msg)
-		}
+	persistErr := <-persistErrCh
+	if persistErr == nil && !leader && !n.paused.Load() {
+		n.sendReady(rd.Messages)
+	}
+	if n.diag {
+		n.noteMax(&n.persistMax, time.Since(persistStart).Nanoseconds())
+	}
+	if persistErr != nil {
+		n.failWaiters(persistErr)
+		return
 	}
 	if len(rd.CommittedEntries) == 0 {
 		return
@@ -339,9 +417,54 @@ func (n *Node) handleReady(rd raft.Ready) {
 	for i, ent := range rd.CommittedEntries {
 		ents[i] = proto.Clone(ent).(*raftpb.Entry)
 	}
-	select {
-	case n.applyCh <- ents:
-	case <-n.stop:
+	n.enqueueApply(ents)
+}
+
+func (n *Node) sendReady(msgs []*raftpb.Message) {
+	for _, msg := range msgs {
+		if n.diag && msg.GetType() == raftpb.MsgHeartbeat {
+			n.noteHeartbeat()
+		}
+		n.send(msg)
+	}
+}
+
+func (n *Node) noteHeartbeat() {
+	now := time.Now().UnixNano()
+	prev := n.lastHB.Swap(now)
+	if prev == 0 {
+		return
+	}
+	gap := now - prev
+	n.noteMax(&n.hbGapMax, gap)
+	if gap > int64(50*time.Millisecond) {
+		log.Printf("raftseq diag: node %d heartbeat gap %dms unix_nano=%d", n.cfg.ID, gap/int64(time.Millisecond), now)
+	}
+}
+
+func (n *Node) noteMax(dst *atomic.Int64, v int64) {
+	for {
+		old := dst.Load()
+		if v <= old || dst.CompareAndSwap(old, v) {
+			return
+		}
+	}
+}
+
+func (n *Node) diagLoop() {
+	defer n.wg.Done()
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-n.stop:
+			log.Printf("raftseq diag: node %d summary hb_gap_max_ms=%d persist_max_ms=%d apply_wait_max_ms=%d apply_full=%d",
+				n.cfg.ID, n.hbGapMax.Load()/int64(time.Millisecond), n.persistMax.Load()/int64(time.Millisecond), n.applyWaitMax.Load()/int64(time.Millisecond), n.applyFull.Load())
+			return
+		case <-tick.C:
+			log.Printf("raftseq diag: node %d applyQ=%d hb_gap_max_ms=%d persist_max_ms=%d",
+				n.cfg.ID, n.ApplyBacklog(), n.hbGapMax.Load()/int64(time.Millisecond), n.persistMax.Load()/int64(time.Millisecond))
+		}
 	}
 }
 
