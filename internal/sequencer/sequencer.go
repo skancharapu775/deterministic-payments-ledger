@@ -108,6 +108,13 @@ type Config struct {
 	ShardReplicas int
 	EpochMs       int
 	EpochMax      int
+	// IdleGap closes an open epoch after this long with no new arrival.
+	// Zero uses DefaultIdleGap. The close still waits for MinEpochGap.
+	IdleGap time.Duration
+	// MinEpochGap is the shortest time between epoch closes. Zero uses the
+	// epoch-log sync latency, or 1ms when that latency is unset, so the
+	// sequencer cannot ask the log for more syncs per second than it can do.
+	MinEpochGap time.Duration
 	LogPath       string
 	InjectDelay   time.Duration
 	// DropReplyPct drops this percentage (0-100) of client replies after the
@@ -143,6 +150,12 @@ type Config struct {
 
 // DefaultRebalanceEveryEpochs is 200 ms at 5 ms epochs.
 const DefaultRebalanceEveryEpochs = 40
+
+// DefaultIdleGap is the quiet time that closes a low-load epoch.
+const DefaultIdleGap = 200 * time.Microsecond
+
+// defaultMinEpochGap is used when the epoch log has no simulated sync latency.
+const defaultMinEpochGap = time.Millisecond
 
 // pending is one operation waiting for an epoch. reply and ctx are nil for
 // the sequencer's own operations, which nobody waits on.
@@ -250,6 +263,15 @@ func Start(cfg Config) (*Sequencer, error) {
 	}
 	if cfg.EpochMax <= 0 {
 		cfg.EpochMax = 4096
+	}
+	if cfg.IdleGap <= 0 {
+		cfg.IdleGap = DefaultIdleGap
+	}
+	if cfg.MinEpochGap <= 0 {
+		cfg.MinEpochGap = cfg.FsyncSimLatency
+		if cfg.MinEpochGap <= 0 {
+			cfg.MinEpochGap = defaultMinEpochGap
+		}
 	}
 	if cfg.LogPath == "" {
 		return nil, fmt.Errorf("sequencer: log path required")
@@ -764,9 +786,12 @@ func (s *Sequencer) await(ctx context.Context, op *pb.Payment) (outcome, error) 
 func (s *Sequencer) loop() {
 	defer s.wg.Done()
 	defer close(s.loopDone)
-	ticker := time.NewTicker(time.Duration(s.cfg.EpochMs) * time.Millisecond)
-	defer ticker.Stop()
+	capDur := time.Duration(s.cfg.EpochMs) * time.Millisecond
+	timer := time.NewTimer(capDur)
+	defer timer.Stop()
 	var batch []pending
+	var opened, lastArrival, lastClose time.Time
+	arrivals := make([]time.Time, 0, 256)
 	flush := func() {
 		live := batch[:0]
 		for _, item := range batch {
@@ -797,7 +822,19 @@ func (s *Sequencer) loop() {
 			s.closeEpoch(ops)
 		}
 		batch = nil
+		opened = time.Time{}
+		lastClose = time.Now()
 		s.diagBatch.Store(0)
+	}
+	arm := func() {
+		d := s.nextCloseWait(batch, opened, lastArrival, lastClose, arrivals, capDur)
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		timer.Reset(d)
 	}
 	for {
 		select {
@@ -819,15 +856,131 @@ func (s *Sequencer) loop() {
 				s.release(item.admitted)
 				continue
 			}
+			now := time.Now()
+			if len(batch) == 0 {
+				opened = now
+			}
 			batch = append(batch, item)
+			lastArrival = now
+			arrivals = appendArrival(arrivals, now)
 			s.diagBatch.Store(int64(len(batch)))
-			if len(batch) >= s.cfg.EpochMax {
+			if s.shouldClose(batch, opened, lastArrival, lastClose, arrivals, capDur, now) || s.sysOnlyReady(batch, lastClose, now) {
 				flush()
 			}
-		case <-ticker.C:
-			flush()
+			arm()
+		case now := <-timer.C:
+			if s.shouldClose(batch, opened, lastArrival, lastClose, arrivals, capDur, now) || s.sysOnlyReady(batch, lastClose, now) {
+				flush()
+			}
+			arm()
 		}
 	}
+}
+
+func appendArrival(arrivals []time.Time, now time.Time) []time.Time {
+	cut := now.Add(-20 * time.Millisecond)
+	i := 0
+	for i < len(arrivals) && arrivals[i].Before(cut) {
+		i++
+	}
+	if i > 0 {
+		arrivals = append(arrivals[:0], arrivals[i:]...)
+	}
+	return append(arrivals, now)
+}
+
+func arrivalRate(arrivals []time.Time, now time.Time) float64 {
+	if len(arrivals) < 2 {
+		return 0
+	}
+	span := now.Sub(arrivals[0]).Seconds()
+	if span <= 0 {
+		return 0
+	}
+	return float64(len(arrivals)-1) / span
+}
+
+func sizeTarget(rate float64, cap time.Duration, epochMax int) int {
+	n := int(rate * cap.Seconds())
+	if n < 1 {
+		n = 1
+	}
+	if n > epochMax {
+		n = epochMax
+	}
+	return n
+}
+
+// sysOnlyReady closes an epoch that carries only sequencer operations, such as
+// a rebalance asked for after the client batch has already been logged.
+func (s *Sequencer) sysOnlyReady(batch []pending, lastClose, now time.Time) bool {
+	if len(batch) != 0 {
+		return false
+	}
+	if !lastClose.IsZero() && now.Sub(lastClose) < s.cfg.MinEpochGap {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.sysOps) > 0
+}
+
+func (s *Sequencer) shouldClose(batch []pending, opened, lastArrival, lastClose time.Time, arrivals []time.Time, capDur time.Duration, now time.Time) bool {
+	if len(batch) == 0 {
+		return false
+	}
+	if !lastClose.IsZero() && now.Sub(lastClose) < s.cfg.MinEpochGap {
+		return false
+	}
+	if len(batch) >= s.cfg.EpochMax {
+		return true
+	}
+	// A size target of 1 would close every payment as its own epoch before
+	// the arrival-rate estimate has seen the load. Low load closes on the
+	// idle gap instead.
+	if target := sizeTarget(arrivalRate(arrivals, now), capDur, s.cfg.EpochMax); target >= 2 && len(batch) >= target {
+		return true
+	}
+	if !lastArrival.IsZero() && now.Sub(lastArrival) >= s.cfg.IdleGap {
+		return true
+	}
+	if !opened.IsZero() && now.Sub(opened) >= capDur {
+		return true
+	}
+	return false
+}
+
+func (s *Sequencer) nextCloseWait(batch []pending, opened, lastArrival, lastClose time.Time, arrivals []time.Time, capDur time.Duration) time.Duration {
+	now := time.Now()
+	if len(batch) == 0 {
+		if s.sysOnlyReady(batch, lastClose, now) {
+			return 50 * time.Microsecond
+		}
+		return s.cfg.MinEpochGap
+	}
+	if s.shouldClose(batch, opened, lastArrival, lastClose, arrivals, capDur, now) {
+		return 50 * time.Microsecond
+	}
+	wait := capDur
+	if !opened.IsZero() {
+		if left := capDur - now.Sub(opened); left < wait {
+			wait = left
+		}
+	}
+	if !lastArrival.IsZero() {
+		if left := s.cfg.IdleGap - now.Sub(lastArrival); left < wait {
+			wait = left
+		}
+	}
+	if !lastClose.IsZero() {
+		if left := s.cfg.MinEpochGap - now.Sub(lastClose); left > wait {
+			wait = left
+		}
+	}
+	if wait < 50*time.Microsecond {
+		wait = 50 * time.Microsecond
+	}
+	return wait
 }
 
 func (s *Sequencer) closeEpoch(batch []pending) {

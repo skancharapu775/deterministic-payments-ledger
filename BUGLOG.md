@@ -434,4 +434,14 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - What I learned:
 - Status: resolved
 
+## BUG-043: adaptive epoch close left rebalance requests unlogged
+- Date / milestone: 2026-12-28 / adaptive-epochs
+- Symptom: `TestOnModeRebalancesAndTheLogReplaysToTheSameState` left shard 1's hot-account slice at 200. The expected rebalance to 450 never arrived.
+- How it was found: `go test ./internal/sequencer/` after the adaptive epoch-close change.
+- Root cause: A rebalance request is queued after the payment epoch has already closed. The old 5 ms ticker flushed that sequencer-only batch. The adaptive loop closed an epoch only when the client batch was non-empty, so the rebalance stayed in `sysOps`.
+- Fix: An empty client batch still closes once the minimum epoch gap has passed and a sequencer operation is waiting.
+- Invariant protected: I3
+- What I learned:
+- Status: resolved
+
 
