@@ -99,7 +99,12 @@ func main() {
 	}
 
 	if execMode == loadgen.ModeSequencer && *retryWindow > 0 {
+		// Adaptive close can emit an epoch every 1ms, even when the cap is
+		// --epoch-ms. The dedupe check uses that shorter gap.
 		epochLen := time.Duration(*epochMs) * time.Millisecond
+		if epochLen <= 0 || epochLen > time.Millisecond {
+			epochLen = time.Millisecond
+		}
 		if min := exec.MinDedupeEpochs(*retryWindow, epochLen); *dedupeEpochs < min {
 			log.Fatalf("loadgen: --dedupe-epochs=%d is below %d, the minimum for retry-window %s at %s epochs (window_epochs > retry_window / epoch_length); a late retry could apply twice",
 				*dedupeEpochs, min, *retryWindow, epochLen)

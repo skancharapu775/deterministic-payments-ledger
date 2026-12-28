@@ -37,7 +37,7 @@ func main() {
 	injectDelay := flag.Duration("inject-delay", 0, "sleep before each outbound shard-to-shard RPC")
 	dedupeEpochs := flag.Int64("dedupe-epochs", exec.DefaultDedupeEpochs, "sequencer mode: epochs an idempotency key is remembered; must exceed retry-window / epoch length (see exec.MinDedupeEpochs)")
 	rebalanceThreshold := flag.Float64("rebalance-threshold", 0, "sequencer mode: ask for a rebalance when a hot-account slice falls below this fraction of its initial size; 0 disables (escrow \"on\" mode)")
-	rebalanceCooldown := flag.Int64("rebalance-cooldown-epochs", 0, "sequencer mode: least epochs between rebalance requests for one account; 0 uses the default (10)")
+	rebalanceCooldown := flag.Int64("rebalance-cooldown-epochs", 0, "sequencer mode: least epochs between rebalance requests for one account; 0 uses the default (50)")
 	hotBalances := flag.String("hot-balances", "", "comma-separated starting balances for the hottest accounts (account=cents or rank order)")
 	hotPlacement := flag.String("hot-placement", shardmap.PlacementHashed, "Zipf rank-to-account mapping for bare --hot-balances: hashed or shard0")
 	seed := flag.Uint64("seed", 1, "RNG seed used when --hot-placement=hashed")

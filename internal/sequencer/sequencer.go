@@ -50,14 +50,20 @@ type Replica interface {
 // hears "overloaded" immediately.
 const maxQueuedPayments = 1024
 
-// maxApplyBacklog is committed epochs waiting on the apply loop. Eight
-// epochs is 40ms at the 5ms epoch period.
+// maxApplyBacklog is the floor on committed epochs waiting on the apply
+// loop. Eight epochs is 40ms at the 5ms epoch period. A shorter minimum
+// epoch gap raises the live cap so the same 40ms still fits.
 const maxApplyBacklog = 8
 
-// maxInflightEpochs bounds both epochs still in Raft and epochs committed
-// but not yet acknowledged by every shard. Twelve epochs is about 60ms at a
-// 5ms epoch, inside the 100ms p99 bar. Apply and send stay in epoch order.
+// maxInflightEpochs is the floor on epochs still in Raft and epochs
+// committed but not yet acknowledged by every shard. Twelve epochs is
+// about 60ms at a 5ms epoch, inside the 100ms p99 bar. Apply and send
+// stay in epoch order. A shorter minimum epoch gap raises the live cap
+// so those 60ms still fit.
 const maxInflightEpochs = 12
+
+const inflightWindow = 60 * time.Millisecond
+const applyBacklogWindow = 40 * time.Millisecond
 
 // maxOutstandingPayments caps accepted payments that have not yet been
 // answered. At 25k/s and a 30ms service time the sequencer holds about
@@ -115,8 +121,8 @@ type Config struct {
 	// epoch-log sync latency, or 1ms when that latency is unset, so the
 	// sequencer cannot ask the log for more syncs per second than it can do.
 	MinEpochGap time.Duration
-	LogPath       string
-	InjectDelay   time.Duration
+	LogPath     string
+	InjectDelay time.Duration
 	// DropReplyPct drops this percentage (0-100) of client replies after the
 	// payment was applied. A dropped reply is never sent: the client waits
 	// until its own deadline, as it would for a lost response. It exists to
@@ -148,8 +154,8 @@ type Config struct {
 	Replica Replica
 }
 
-// DefaultRebalanceEveryEpochs is 200 ms at 5 ms epochs.
-const DefaultRebalanceEveryEpochs = 40
+// DefaultRebalanceEveryEpochs is 200 ms at the 1 ms minimum epoch gap.
+const DefaultRebalanceEveryEpochs = 200
 
 // DefaultIdleGap is the quiet time that closes a low-load epoch.
 const DefaultIdleGap = 200 * time.Microsecond
@@ -234,6 +240,9 @@ type Sequencer struct {
 	propQueue [][]pending
 	inflight  chan struct{}
 
+	inflightLimit int
+	applyLimit    int
+
 	outstanding atomic.Int64
 	waitingN    atomic.Int64
 
@@ -293,6 +302,8 @@ func Start(cfg Config) (*Sequencer, error) {
 	if err != nil {
 		return nil, err
 	}
+	inflightLimit := scaledEpochCap(inflightWindow, cfg.MinEpochGap, maxInflightEpochs)
+	applyLimit := scaledEpochCap(applyBacklogWindow, cfg.MinEpochGap, maxApplyBacklog)
 	s := &Sequencer{
 		cfg:     cfg,
 		log:     log,
@@ -306,7 +317,9 @@ func Start(cfg Config) (*Sequencer, error) {
 		stop:      make(chan struct{}),
 		loopDone:  make(chan struct{}),
 
-		inflight: make(chan struct{}, maxInflightEpochs),
+		inflight:      make(chan struct{}, inflightLimit),
+		inflightLimit: inflightLimit,
+		applyLimit:    applyLimit,
 	}
 	if cfg.Replica == nil {
 		if err := s.openStreams(); err != nil {
@@ -491,7 +504,7 @@ func (s *Sequencer) maybeDiag() {
 					sendMax = send
 				}
 				log.Printf("seq diag: inbox=%d batch=%d propQ=%d inflight=%d/%d sender_max=%d/256",
-					inbox, s.diagBatch.Load(), prop, inflight, maxInflightEpochs, send)
+					inbox, s.diagBatch.Load(), prop, inflight, s.maxInflight(), send)
 			}
 		}
 	}()
@@ -710,15 +723,15 @@ func (s *Sequencer) overloaded() bool {
 	if len(s.inbox) >= maxQueuedPayments {
 		return true
 	}
-	if len(s.inflight) >= maxInflightEpochs {
+	if len(s.inflight) >= s.maxInflight() {
 		return true
 	}
-	if s.cfg.Replica != nil && s.cfg.Replica.ApplyBacklog() >= maxApplyBacklog {
+	if s.cfg.Replica != nil && s.cfg.Replica.ApplyBacklog() >= s.maxApply() {
 		return true
 	}
 	// Inflight is released when an epoch commits, before shards reply.
 	// The client wait lives in s.waiting, so admission has to count it.
-	if s.waitingN.Load() >= maxInflightEpochs {
+	if s.waitingN.Load() >= int64(s.maxInflight()) {
 		return true
 	}
 	if s.outstanding.Load() >= maxOutstandingPayments {
@@ -898,6 +911,33 @@ func arrivalRate(arrivals []time.Time, now time.Time) float64 {
 		return 0
 	}
 	return float64(len(arrivals)-1) / span
+}
+
+// scaledEpochCap keeps an epoch-count limit covering the same wall time
+// when epochs can close faster than the old 5 ms period.
+func scaledEpochCap(window, gap time.Duration, floor int) int {
+	if gap <= 0 {
+		gap = defaultMinEpochGap
+	}
+	n := int(window / gap)
+	if n < floor {
+		n = floor
+	}
+	return n
+}
+
+func (s *Sequencer) maxInflight() int {
+	if s.inflightLimit > 0 {
+		return s.inflightLimit
+	}
+	return maxInflightEpochs
+}
+
+func (s *Sequencer) maxApply() int {
+	if s.applyLimit > 0 {
+		return s.applyLimit
+	}
+	return maxApplyBacklog
 }
 
 func sizeTarget(rate float64, cap time.Duration, epochMax int) int {

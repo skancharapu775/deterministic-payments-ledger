@@ -482,3 +482,15 @@ func TestIdleCloseBeatsFixedCap(t *testing.T) {
 		t.Fatalf("idle close took %s, want under the 5ms cap", elapsed)
 	}
 }
+
+func TestAdmissionCapsCoverTheMinimumEpochGap(t *testing.T) {
+	if got := scaledEpochCap(inflightWindow, time.Millisecond, maxInflightEpochs); got != 60 {
+		t.Fatalf("1ms inflight cap = %d, want 60", got)
+	}
+	if got := scaledEpochCap(applyBacklogWindow, time.Millisecond, maxApplyBacklog); got != 40 {
+		t.Fatalf("1ms apply cap = %d, want 40", got)
+	}
+	if got := scaledEpochCap(inflightWindow, 5*time.Millisecond, maxInflightEpochs); got != 12 {
+		t.Fatalf("5ms inflight cap = %d, want 12", got)
+	}
+}

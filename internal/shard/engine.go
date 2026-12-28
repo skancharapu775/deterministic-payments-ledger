@@ -242,8 +242,8 @@ type Options struct {
 	CatchUp bool
 }
 
-// DefaultRebalanceCooldown is 50ms at 5ms epochs.
-const DefaultRebalanceCooldown int64 = 10
+// DefaultRebalanceCooldown is 50ms at the 1ms minimum epoch gap.
+const DefaultRebalanceCooldown int64 = 50
 
 // NewEngine seeds one shard's balances.
 func NewEngine(shardID, numShards, accountsPerShard int, startingBalance int64) (*Engine, error) {

@@ -139,7 +139,7 @@ func StartSequencerWith(shardID, numShards, accountsPerShard int, startingBalanc
 		mode:           "sequencer",
 		ingress:        rt.cmds,
 		engine:         eng,
-		epochs:         make(chan Epoch, 64),
+		epochs:         make(chan Epoch, 320),
 		results:        make(chan *pb.EpochResult, 4096),
 		stop:           rt.stop,
 		sequencerAddrs: append([]string(nil), opts.SequencerAddrs...),

@@ -7,9 +7,9 @@ import (
 )
 
 // DefaultDedupeEpochs is how many epochs a shard remembers an idempotency
-// key. At the default 5ms epoch that is 20s, twice the default 10s client
-// retry window.
-const DefaultDedupeEpochs int64 = 4000
+// key. Adaptive close can emit an epoch every 1ms, so 20000 epochs is 20s,
+// twice the default 10s client retry window.
+const DefaultDedupeEpochs int64 = 20000
 
 // MinDedupeEpochs is the smallest safe dedupe window for a client that
 // retries for retryWindow against epochs at least epochLen apart:
