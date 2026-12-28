@@ -251,7 +251,8 @@ type Sequencer struct {
 	// rejects. The size target uses this rate so a burst of overloaded
 	// replies cannot shrink the next epoch.
 	offerMu       sync.Mutex
-	offers        []time.Time
+	offerWindowNs int64
+	offerCount    int64
 	offerRateBits atomic.Uint64
 	lastOfferNs   atomic.Int64
 
@@ -910,12 +911,21 @@ func (s *Sequencer) loop() {
 }
 
 func (s *Sequencer) noteOffer(now time.Time) {
+	ns := now.UnixNano()
+	s.lastOfferNs.Store(ns)
 	s.offerMu.Lock()
-	s.offers = appendArrival(s.offers, now)
-	rate := arrivalRate(s.offers, now)
+	if s.offerWindowNs == 0 {
+		s.offerWindowNs = ns
+	}
+	s.offerCount++
+	elapsed := ns - s.offerWindowNs
+	if elapsed >= int64(20*time.Millisecond) {
+		rate := float64(s.offerCount) / (float64(elapsed) / 1e9)
+		s.offerRateBits.Store(math.Float64bits(rate))
+		s.offerWindowNs = ns
+		s.offerCount = 0
+	}
 	s.offerMu.Unlock()
-	s.offerRateBits.Store(math.Float64bits(rate))
-	s.lastOfferNs.Store(now.UnixNano())
 }
 
 func (s *Sequencer) offeredRate() float64 {
@@ -924,18 +934,6 @@ func (s *Sequencer) offeredRate() float64 {
 		return 0
 	}
 	return math.Float64frombits(s.offerRateBits.Load())
-}
-
-func appendArrival(arrivals []time.Time, now time.Time) []time.Time {
-	cut := now.Add(-20 * time.Millisecond)
-	i := 0
-	for i < len(arrivals) && arrivals[i].Before(cut) {
-		i++
-	}
-	if i > 0 {
-		arrivals = append(arrivals[:0], arrivals[i:]...)
-	}
-	return append(arrivals, now)
 }
 
 func arrivalRate(arrivals []time.Time, now time.Time) float64 {
@@ -1036,10 +1034,9 @@ func (s *Sequencer) shouldClose(batch []pending, opened, lastArrival, lastClose 
 	if target := sizeTarget(rate, capDur, s.cfg.EpochMax); target >= 2 && len(batch) >= target {
 		return true
 	}
-	// Idle means no new arrival and nothing still waiting in the inbox.
-	// The loop can spend longer than IdleGap proposing an epoch, and a
-	// payment that arrived during that wait is not an idle gap.
-	if !lastArrival.IsZero() && now.Sub(lastArrival) >= s.cfg.IdleGap && len(s.inbox) == 0 {
+	// Idle means no Submit has arrived for IdleGap. Dequeue time is the
+	// wrong clock: the loop can be busy while new payments are arriving.
+	if last := s.lastOfferNs.Load(); last != 0 && now.UnixNano()-last >= s.cfg.IdleGap.Nanoseconds() && len(s.inbox) == 0 {
 		return true
 	}
 	if !opened.IsZero() && now.Sub(opened) >= capDur {
@@ -1065,9 +1062,10 @@ func (s *Sequencer) nextCloseWait(batch []pending, opened, lastArrival, lastClos
 			wait = left
 		}
 	}
-	if !lastArrival.IsZero() {
-		if left := s.cfg.IdleGap - now.Sub(lastArrival); left < wait {
-			wait = left
+	if last := s.lastOfferNs.Load(); last != 0 {
+		idleLeft := s.cfg.IdleGap - time.Duration(now.UnixNano()-last)
+		if idleLeft < wait {
+			wait = idleLeft
 		}
 	}
 	if !lastClose.IsZero() {

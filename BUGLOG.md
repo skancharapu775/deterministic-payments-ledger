@@ -489,6 +489,16 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Symptom: Replicated Zipf seed 1 at 27k/s logged 2969 epochs and finished at 24542 ok/s, success 0.909, p99 76 ms, with 24533 `overloaded` rejections. The same machine on `main` sustained that point at 26995 ok/s, p99 35 ms, success 1.0, with 1900 epochs.
 - How it was found: Adaptive recheck `bench/results/m5-repl-sustain-recheck-20261228T210706Z` and main control `bench/results/m5-repl-control-main-20261228T210903Z`.
 - Root cause: Idle close used the time since the epoch loop last dequeued a payment. Under load the loop can spend more than 200 µs proposing an epoch while new payments sit in the inbox, so the next dequeue treated a busy epoch as idle and closed a short batch.
+- Fix: 61f41efac0a16f36f662da50b032489f7790c22d. Idle close now also requires an empty inbox.
+- Invariant protected: none
+- What I learned:
+- Status: resolved
+
+## BUG-049: replicated 27k/s still closed short epochs
+- Date / milestone: 2026-12-28 / adaptive-epochs
+- Symptom: After BUG-048, replicated Zipf seed 1 at 27k/s logged 3063 epochs, mean 78 payments, and finished at 23863 ok/s, success 0.884, p99 81 ms. Unreplicated adaptive 27k/s on the same commit sustained 26996 ok/s with mean 116 payments per epoch. Main sustained the replicated point at 26995 ok/s with 1900 epochs.
+- How it was found: `bench/results/m5-repl-sustain-recheck-20261228T211203Z`, `bench/results/m5-unrepl-recheck-20261228T211437Z`, and `bench/results/m5-repl-control-main-20261228T210903Z`.
+- Root cause: Idle close keyed off the last dequeue, and every Submit rebuilt the 20 ms offer window under a mutex. On the replicated path the loop fell behind, idle and size close fired on short batches, and the extra epochs kept the run overloaded.
 - Fix:
 - Invariant protected: none
 - What I learned:

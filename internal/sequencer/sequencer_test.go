@@ -402,8 +402,13 @@ func TestAdaptiveCloseRules(t *testing.T) {
 	if s.shouldClose(one, now, now, now.Add(-200*time.Microsecond), 0, capDur, now) {
 		t.Fatal("closed inside the minimum gap")
 	}
+	s.lastOfferNs.Store(now.Add(-300 * time.Microsecond).UnixNano())
 	if !s.shouldClose(one, now.Add(-300*time.Microsecond), now.Add(-300*time.Microsecond), now.Add(-2*time.Millisecond), 0, capDur, now) {
 		t.Fatal("idle gap did not close a quiet epoch")
+	}
+	s.lastOfferNs.Store(now.Add(-300 * time.Microsecond).UnixNano())
+	if !s.shouldClose(one, now.Add(-300*time.Microsecond), now.Add(-300*time.Microsecond), now.Add(-2*time.Millisecond), 0, capDur, now) {
+		t.Fatal("idle gap did not close after the last offer went quiet")
 	}
 	s.inbox = make(chan pending, 1)
 	s.inbox <- pending{op: &pb.Payment{}}
@@ -411,6 +416,10 @@ func TestAdaptiveCloseRules(t *testing.T) {
 		t.Fatal("idle close fired while a payment was still queued")
 	}
 	s.inbox = nil
+	s.lastOfferNs.Store(now.UnixNano())
+	if s.shouldClose(one, now.Add(-300*time.Microsecond), now.Add(-300*time.Microsecond), now.Add(-2*time.Millisecond), 0, capDur, now) {
+		t.Fatal("idle close fired while offers were still arriving")
+	}
 	if s.shouldClose(one, now, now, now.Add(-2*time.Millisecond), 0, capDur, now) {
 		t.Fatal("closed before idle gap, size target, or cap")
 	}
@@ -492,7 +501,7 @@ func TestIdleCloseBeatsFixedCap(t *testing.T) {
 func TestOfferedRateIgnoresRejectedArrivals(t *testing.T) {
 	s := &Sequencer{}
 	now := time.Now()
-	for i := 0; i < 20; i++ {
+	for i := 0; i < 50; i++ {
 		s.noteOffer(now.Add(time.Duration(i) * 500 * time.Microsecond))
 	}
 	rate := s.offeredRate()
