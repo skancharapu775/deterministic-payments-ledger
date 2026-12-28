@@ -459,6 +459,16 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Symptom: Replicated Zipf seed 1 at 27k/s finished at 22212 ok/s, success 0.823, p99 107 ms, with 47849 `overloaded` rejections. The run logged 3208 epochs in 10s, about 69 payments each. The milestone 4 fixed-epoch run at the same point logged 1881 epochs and sustained 26978 ok/s.
 - How it was found: Replicated sustain check on commit `d6932ba`, `bench/results/m5-repl-sustain-20261228T205537Z`.
 - Root cause: The size target used the rate of payments that entered the epoch loop. Admission rejects never entered that loop, so a burst of `overloaded` replies lowered the estimated rate, shrank the next batches, and raised epochs per second. The smaller epochs kept the replicated path overloaded.
+- Fix: d2ae6873a3d5f225705c6b8883a5aa936eaa33fd. The size target now uses every Submit arrival, including payments admission rejects.
+- Invariant protected: none
+- What I learned:
+- Status: resolved
+
+## BUG-046: 1 ms admission caps stayed wide after epochs returned to 5 ms
+- Date / milestone: 2026-12-28 / adaptive-epochs
+- Symptom: After BUG-045, replicated Zipf seed 1 at 27k/s improved to 25428 ok/s, success 0.942, p99 85 ms, with 15688 `overloaded` rejections and 2260 epochs. Milestone 4 sustained that point at 26978 ok/s and p99 46 ms with 1881 epochs.
+- How it was found: Recheck `bench/results/m5-repl-sustain-recheck-20261228T205843Z` on commit `d2ae687`.
+- Root cause: BUG-044 raised the in-flight cap from 12 to 60 and the apply-backlog cap from 8 to 40 so 1 ms epochs still covered 60 ms and 40 ms. At 27k/s epochs were about 4.4 ms, so those wide caps let the replicated pipeline run deeper than the milestone 4 limits that kept p99 near 46 ms.
 - Fix:
 - Invariant protected: none
 - What I learned:

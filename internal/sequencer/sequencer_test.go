@@ -505,4 +505,18 @@ func TestAdmissionCapsCoverTheMinimumEpochGap(t *testing.T) {
 	if got := scaledEpochCap(inflightWindow, 5*time.Millisecond, maxInflightEpochs); got != 12 {
 		t.Fatalf("5ms inflight cap = %d, want 12", got)
 	}
+
+	s := &Sequencer{
+		cfg:           Config{EpochMs: 5, MinEpochGap: time.Millisecond},
+		inflightLimit: 60,
+		applyLimit:    40,
+	}
+	s.epochGapNs.Store(int64(time.Millisecond))
+	if s.maxInflight() != 60 || s.maxApply() != 40 {
+		t.Fatalf("1ms live caps = %d/%d, want 60/40", s.maxInflight(), s.maxApply())
+	}
+	s.epochGapNs.Store(int64(5 * time.Millisecond))
+	if s.maxInflight() != 12 || s.maxApply() != 8 {
+		t.Fatalf("5ms live caps = %d/%d, want 12/8", s.maxInflight(), s.maxApply())
+	}
 }

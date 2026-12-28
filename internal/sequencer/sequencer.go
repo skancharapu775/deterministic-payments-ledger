@@ -252,6 +252,11 @@ type Sequencer struct {
 	offerMu sync.Mutex
 	offers  []time.Time
 
+	// epochGapNs is the latest interval between epoch closes. Admission
+	// uses it so the in-flight caps stay near 60ms and 40ms as the close
+	// interval moves between the minimum gap and the 5ms cap.
+	epochGapNs atomic.Int64
+
 	sendMu   sync.Mutex
 	senders  []chan *pb.Epoch
 	sendWG   sync.WaitGroup
@@ -842,7 +847,11 @@ func (s *Sequencer) loop() {
 		}
 		batch = nil
 		opened = time.Time{}
-		lastClose = time.Now()
+		now := time.Now()
+		if !lastClose.IsZero() {
+			s.epochGapNs.Store(now.Sub(lastClose).Nanoseconds())
+		}
+		lastClose = now
 		s.diagBatch.Store(0)
 	}
 	arm := func() {
@@ -945,16 +954,35 @@ func scaledEpochCap(window, gap time.Duration, floor int) int {
 	return n
 }
 
+func (s *Sequencer) liveEpochGap() time.Duration {
+	gap := time.Duration(s.epochGapNs.Load())
+	minGap := s.cfg.MinEpochGap
+	if minGap <= 0 {
+		minGap = defaultMinEpochGap
+	}
+	if gap < minGap {
+		gap = minGap
+	}
+	cap := time.Duration(s.cfg.EpochMs) * time.Millisecond
+	if cap <= 0 {
+		cap = 5 * time.Millisecond
+	}
+	if gap > cap {
+		gap = cap
+	}
+	return gap
+}
+
 func (s *Sequencer) maxInflight() int {
 	if s.inflightLimit > 0 {
-		return s.inflightLimit
+		return scaledEpochCap(inflightWindow, s.liveEpochGap(), maxInflightEpochs)
 	}
 	return maxInflightEpochs
 }
 
 func (s *Sequencer) maxApply() int {
 	if s.applyLimit > 0 {
-		return s.applyLimit
+		return scaledEpochCap(applyBacklogWindow, s.liveEpochGap(), maxApplyBacklog)
 	}
 	return maxApplyBacklog
 }
@@ -1087,6 +1115,15 @@ func (s *Sequencer) closeEpoch(batch []pending) {
 }
 
 func (s *Sequencer) proposeReplicated(batch []pending) {
+	if len(s.inflight) >= s.maxInflight() {
+		for _, item := range batch {
+			if item.reply != nil {
+				item.reply <- outcome{reason: "overloaded"}
+			}
+			s.release(item.admitted)
+		}
+		return
+	}
 	select {
 	case <-s.stop:
 		for _, item := range batch {
