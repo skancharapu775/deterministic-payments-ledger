@@ -396,19 +396,19 @@ func TestAdaptiveCloseRules(t *testing.T) {
 	now := time.Now()
 	one := []pending{{op: &pb.Payment{}}}
 
-	if s.shouldClose(nil, now, now, time.Time{}, nil, capDur, now) {
+	if s.shouldClose(nil, now, now, time.Time{}, 0, capDur, now) {
 		t.Fatal("empty batch closed")
 	}
-	if s.shouldClose(one, now, now, now.Add(-200*time.Microsecond), nil, capDur, now) {
+	if s.shouldClose(one, now, now, now.Add(-200*time.Microsecond), 0, capDur, now) {
 		t.Fatal("closed inside the minimum gap")
 	}
-	if !s.shouldClose(one, now.Add(-300*time.Microsecond), now.Add(-300*time.Microsecond), now.Add(-2*time.Millisecond), nil, capDur, now) {
+	if !s.shouldClose(one, now.Add(-300*time.Microsecond), now.Add(-300*time.Microsecond), now.Add(-2*time.Millisecond), 0, capDur, now) {
 		t.Fatal("idle gap did not close a quiet epoch")
 	}
-	if s.shouldClose(one, now, now, now.Add(-2*time.Millisecond), nil, capDur, now) {
+	if s.shouldClose(one, now, now, now.Add(-2*time.Millisecond), 0, capDur, now) {
 		t.Fatal("closed before idle gap, size target, or cap")
 	}
-	if !s.shouldClose(one, now.Add(-5*time.Millisecond), now, now.Add(-2*time.Millisecond), nil, capDur, now) {
+	if !s.shouldClose(one, now.Add(-5*time.Millisecond), now, now.Add(-2*time.Millisecond), 0, capDur, now) {
 		t.Fatal("5ms cap did not close the epoch")
 	}
 
@@ -421,7 +421,7 @@ func TestAdaptiveCloseRules(t *testing.T) {
 	for i := range batch {
 		batch[i] = pending{op: &pb.Payment{}}
 	}
-	if !s.shouldClose(batch, now.Add(-2*time.Millisecond), now, now.Add(-2*time.Millisecond), arrivals, capDur, now) {
+	if !s.shouldClose(batch, now.Add(-2*time.Millisecond), now, now.Add(-2*time.Millisecond), arrivalRate(arrivals, now), capDur, now) {
 		t.Fatal("size target did not close a busy epoch")
 	}
 }
@@ -489,7 +489,7 @@ func TestOfferedRateIgnoresRejectedArrivals(t *testing.T) {
 	for i := 0; i < 20; i++ {
 		s.noteOffer(now.Add(time.Duration(i) * 500 * time.Microsecond))
 	}
-	rate := arrivalRate(s.offeredArrivals(), now.Add(10*time.Millisecond))
+	rate := s.offeredRate()
 	if rate < 1500 || rate > 2500 {
 		t.Fatalf("offered rate = %.0f, want about 2000", rate)
 	}

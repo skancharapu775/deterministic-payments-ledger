@@ -469,6 +469,16 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Symptom: After BUG-045, replicated Zipf seed 1 at 27k/s improved to 25428 ok/s, success 0.942, p99 85 ms, with 15688 `overloaded` rejections and 2260 epochs. Milestone 4 sustained that point at 26978 ok/s and p99 46 ms with 1881 epochs.
 - How it was found: Recheck `bench/results/m5-repl-sustain-recheck-20261228T205843Z` on commit `d2ae687`.
 - Root cause: BUG-044 raised the in-flight cap from 12 to 60 and the apply-backlog cap from 8 to 40 so 1 ms epochs still covered 60 ms and 40 ms. At 27k/s epochs were about 4.4 ms, so those wide caps let the replicated pipeline run deeper than the milestone 4 limits that kept p99 near 46 ms.
+- Fix: a7dedbf0afb0ad527cb6d70aa66e0f6fd872cc6f. Admission caps now follow the latest epoch-close interval, so they return to 12 and 8 when closes are again about 5 ms apart.
+- Invariant protected: none
+- What I learned:
+- Status: resolved
+
+## BUG-047: size-target close copied the offer window on every payment
+- Date / milestone: 2026-12-28 / adaptive-epochs
+- Symptom: After BUG-046, replicated Zipf seed 1 at 27k/s logged 1981 epochs, close to the milestone 4 count of 1881, but still finished at 25225 ok/s, success 0.935, p99 72 ms, with 17583 `overloaded` rejections.
+- How it was found: Recheck `bench/results/m5-repl-sustain-recheck-20261228T210154Z` on commit `a7dedbf`.
+- Root cause: Every inbox arrival copied the 20 ms offer window under a mutex so the size target could read the offered rate. At 27k/s that copy ran on the epoch loop for every payment and contended with Submit.
 - Fix:
 - Invariant protected: none
 - What I learned:

@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"math"
 	"math/rand/v2"
 	"os"
 	"slices"
@@ -249,8 +250,10 @@ type Sequencer struct {
 	// offers records every Submit arrival, including payments admission
 	// rejects. The size target uses this rate so a burst of overloaded
 	// replies cannot shrink the next epoch.
-	offerMu sync.Mutex
-	offers  []time.Time
+	offerMu       sync.Mutex
+	offers        []time.Time
+	offerRateBits atomic.Uint64
+	lastOfferNs   atomic.Int64
 
 	// epochGapNs is the latest interval between epoch closes. Admission
 	// uses it so the in-flight caps stay near 60ms and 40ms as the close
@@ -855,7 +858,7 @@ func (s *Sequencer) loop() {
 		s.diagBatch.Store(0)
 	}
 	arm := func() {
-		d := s.nextCloseWait(batch, opened, lastArrival, lastClose, s.offeredArrivals(), capDur)
+		d := s.nextCloseWait(batch, opened, lastArrival, lastClose, s.offeredRate(), capDur)
 		if !timer.Stop() {
 			select {
 			case <-timer.C:
@@ -890,15 +893,15 @@ func (s *Sequencer) loop() {
 			}
 			batch = append(batch, item)
 			lastArrival = now
-			arrivals := s.offeredArrivals()
+			rate := s.offeredRate()
 			s.diagBatch.Store(int64(len(batch)))
-			if s.shouldClose(batch, opened, lastArrival, lastClose, arrivals, capDur, now) || s.sysOnlyReady(batch, lastClose, now) {
+			if s.shouldClose(batch, opened, lastArrival, lastClose, rate, capDur, now) || s.sysOnlyReady(batch, lastClose, now) {
 				flush()
 			}
 			arm()
 		case now := <-timer.C:
-			arrivals := s.offeredArrivals()
-			if s.shouldClose(batch, opened, lastArrival, lastClose, arrivals, capDur, now) || s.sysOnlyReady(batch, lastClose, now) {
+			rate := s.offeredRate()
+			if s.shouldClose(batch, opened, lastArrival, lastClose, rate, capDur, now) || s.sysOnlyReady(batch, lastClose, now) {
 				flush()
 			}
 			arm()
@@ -909,13 +912,18 @@ func (s *Sequencer) loop() {
 func (s *Sequencer) noteOffer(now time.Time) {
 	s.offerMu.Lock()
 	s.offers = appendArrival(s.offers, now)
+	rate := arrivalRate(s.offers, now)
 	s.offerMu.Unlock()
+	s.offerRateBits.Store(math.Float64bits(rate))
+	s.lastOfferNs.Store(now.UnixNano())
 }
 
-func (s *Sequencer) offeredArrivals() []time.Time {
-	s.offerMu.Lock()
-	defer s.offerMu.Unlock()
-	return append([]time.Time(nil), s.offers...)
+func (s *Sequencer) offeredRate() float64 {
+	last := s.lastOfferNs.Load()
+	if last == 0 || time.Now().UnixNano()-last > int64(20*time.Millisecond) {
+		return 0
+	}
+	return math.Float64frombits(s.offerRateBits.Load())
 }
 
 func appendArrival(arrivals []time.Time, now time.Time) []time.Time {
@@ -1012,7 +1020,7 @@ func (s *Sequencer) sysOnlyReady(batch []pending, lastClose, now time.Time) bool
 	return len(s.sysOps) > 0
 }
 
-func (s *Sequencer) shouldClose(batch []pending, opened, lastArrival, lastClose time.Time, arrivals []time.Time, capDur time.Duration, now time.Time) bool {
+func (s *Sequencer) shouldClose(batch []pending, opened, lastArrival, lastClose time.Time, rate float64, capDur time.Duration, now time.Time) bool {
 	if len(batch) == 0 {
 		return false
 	}
@@ -1025,7 +1033,7 @@ func (s *Sequencer) shouldClose(batch []pending, opened, lastArrival, lastClose 
 	// A size target of 1 would close every payment as its own epoch before
 	// the arrival-rate estimate has seen the load. Low load closes on the
 	// idle gap instead.
-	if target := sizeTarget(arrivalRate(arrivals, now), capDur, s.cfg.EpochMax); target >= 2 && len(batch) >= target {
+	if target := sizeTarget(rate, capDur, s.cfg.EpochMax); target >= 2 && len(batch) >= target {
 		return true
 	}
 	if !lastArrival.IsZero() && now.Sub(lastArrival) >= s.cfg.IdleGap {
@@ -1037,7 +1045,7 @@ func (s *Sequencer) shouldClose(batch []pending, opened, lastArrival, lastClose 
 	return false
 }
 
-func (s *Sequencer) nextCloseWait(batch []pending, opened, lastArrival, lastClose time.Time, arrivals []time.Time, capDur time.Duration) time.Duration {
+func (s *Sequencer) nextCloseWait(batch []pending, opened, lastArrival, lastClose time.Time, rate float64, capDur time.Duration) time.Duration {
 	now := time.Now()
 	if len(batch) == 0 {
 		if s.sysOnlyReady(batch, lastClose, now) {
@@ -1045,7 +1053,7 @@ func (s *Sequencer) nextCloseWait(batch []pending, opened, lastArrival, lastClos
 		}
 		return s.cfg.MinEpochGap
 	}
-	if s.shouldClose(batch, opened, lastArrival, lastClose, arrivals, capDur, now) {
+	if s.shouldClose(batch, opened, lastArrival, lastClose, rate, capDur, now) {
 		return 50 * time.Microsecond
 	}
 	wait := capDur
