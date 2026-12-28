@@ -308,3 +308,55 @@ func TestRebuildEscrowFromLogRestoresPromote(t *testing.T) {
 		t.Fatal("rebuild did not restore the promote")
 	}
 }
+
+type backlogReplica struct{ n int }
+
+func (backlogReplica) Propose([]*pb.Payment) (*pb.Epoch, error) { return nil, nil }
+func (backlogReplica) ProposeAsync([]*pb.Payment) (uint64, error) {
+	return 0, nil
+}
+func (backlogReplica) LeaderAddr() string              { return "" }
+func (backlogReplica) Term() uint64                    { return 1 }
+func (backlogReplica) IsLeader() bool                  { return true }
+func (backlogReplica) CommittedFrom(int64) []*pb.Epoch { return nil }
+func (b backlogReplica) ApplyBacklog() int             { return b.n }
+
+func TestOverloadedRejectsBeforeEnqueue(t *testing.T) {
+	s := &Sequencer{
+		inbox:    make(chan pending, 262144),
+		inflight: make(chan struct{}, maxInflightEpochs),
+		stop:     make(chan struct{}),
+	}
+	for i := 0; i < maxQueuedPayments; i++ {
+		s.inbox <- pending{}
+	}
+	out, err := s.await(context.Background(), &pb.Payment{IdempotencyKey: "full"})
+	if err != nil || out.reason != "overloaded" {
+		t.Fatalf("inbox full: err=%v reason=%q", err, out.reason)
+	}
+	if len(s.inbox) != maxQueuedPayments {
+		t.Fatalf("queued a rejected payment: inbox=%d", len(s.inbox))
+	}
+
+	s.inbox = make(chan pending, 262144)
+	for i := 0; i < maxInflightEpochs; i++ {
+		s.inflight <- struct{}{}
+	}
+	out, err = s.await(context.Background(), &pb.Payment{IdempotencyKey: "inflight"})
+	if err != nil || out.reason != "overloaded" {
+		t.Fatalf("inflight full: err=%v reason=%q", err, out.reason)
+	}
+	if len(s.inbox) != 0 {
+		t.Fatal("inflight rejection was queued")
+	}
+
+	s.inflight = make(chan struct{}, maxInflightEpochs)
+	s.cfg.Replica = backlogReplica{n: maxApplyBacklog}
+	out, err = s.await(context.Background(), &pb.Payment{IdempotencyKey: "apply"})
+	if err != nil || out.reason != "overloaded" {
+		t.Fatalf("apply backlog: err=%v reason=%q", err, out.reason)
+	}
+	if len(s.inbox) != 0 {
+		t.Fatal("apply-backlog rejection was queued")
+	}
+}

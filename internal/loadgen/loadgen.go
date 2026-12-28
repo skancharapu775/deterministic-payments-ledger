@@ -525,14 +525,20 @@ func sendWithRetry(ctx context.Context, target transferFunc, req *pb.TransferReq
 		actx, cancel := context.WithTimeout(ctx, attempt)
 		res, err := target(actx, req)
 		cancel()
-		if err == nil {
+		overloaded := err == nil && res != nil && res.GetReason() == "overloaded"
+		if err == nil && !overloaded {
 			return res, nil
 		}
 		if ctx.Err() != nil {
 			return nil, err
 		}
+		// An overloaded sequencer is a retryable rejection. Sleep with jitter
+		// before another attempt so a retry window does not spin.
 		sleep := time.Duration(float64(backoff) * (0.5 + rand.Float64()))
 		if time.Since(start)+sleep >= window {
+			if overloaded {
+				return res, nil
+			}
 			return nil, fmt.Errorf("retry window %s ended after %d ms: %w", window, time.Since(start).Milliseconds(), err)
 		}
 		timer := time.NewTimer(sleep)

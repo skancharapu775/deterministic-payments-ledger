@@ -5,9 +5,12 @@ package sequencer
 import (
 	"context"
 	"fmt"
+	"log"
 	"math/rand/v2"
+	"os"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/grpc"
@@ -37,7 +40,17 @@ type Replica interface {
 	Term() uint64
 	IsLeader() bool
 	CommittedFrom(from int64) []*pb.Epoch
+	// ApplyBacklog is committed epochs not yet applied. Admission uses it
+	// so a slow apply rejects new payments instead of stalling Raft.
+	ApplyBacklog() int
 }
+
+// maxQueuedPayments is how many accepted payments may sit in the inbox
+// before Submit rejects. It is a couple of epoch-max batches, not the
+// channel capacity. Past it the client hears "overloaded" immediately.
+const maxQueuedPayments = 2048
+
+const maxApplyBacklog = 32
 
 // maxInflightEpochs bounds how many unreplicated-to-shards epochs may sit in
 // Raft at once. Apply and send still run strictly in epoch order.
@@ -201,6 +214,8 @@ type Sequencer struct {
 	senders  []chan *pb.Epoch
 	sendWG   sync.WaitGroup
 	sendOnce sync.Once
+
+	diagBatch atomic.Int64
 }
 
 // closeDrainTimeout bounds how long Close waits for shards to acknowledge the
@@ -268,6 +283,7 @@ func Start(cfg Config) (*Sequencer, error) {
 		s.wg.Add(1)
 		s.loopStarted = true
 		go s.loop()
+		s.maybeDiag()
 	}
 	return s, nil
 }
@@ -387,12 +403,62 @@ func (s *Sequencer) BecomeLeader() {
 	s.rebuildEscrowFromLog()
 	s.promoteHot()
 	s.mu.Lock()
-	if !s.loopStarted {
+	startLoop := !s.loopStarted
+	if startLoop {
 		s.loopStarted = true
 		s.wg.Add(1)
-		go s.loop()
 	}
 	s.mu.Unlock()
+	if startLoop {
+		go s.loop()
+		s.maybeDiag()
+	}
+}
+
+func (s *Sequencer) maybeDiag() {
+	if os.Getenv("RAFT_DIAG") != "1" {
+		return
+	}
+	go func() {
+		tick := time.NewTicker(100 * time.Millisecond)
+		defer tick.Stop()
+		var inboxMax, propMax, inflightMax, sendMax int
+		for {
+			select {
+			case <-s.stop:
+				log.Printf("seq diag: summary inbox_max=%d prop_max=%d inflight_max=%d send_max=%d", inboxMax, propMax, inflightMax, sendMax)
+				return
+			case <-tick.C:
+				inbox := len(s.inbox)
+				s.mu.Lock()
+				prop := len(s.propQueue)
+				s.mu.Unlock()
+				inflight := len(s.inflight)
+				s.sendMu.Lock()
+				send := 0
+				for _, ch := range s.senders {
+					if ch != nil && len(ch) > send {
+						send = len(ch)
+					}
+				}
+				s.sendMu.Unlock()
+				if inbox > inboxMax {
+					inboxMax = inbox
+				}
+				if prop > propMax {
+					propMax = prop
+				}
+				if inflight > inflightMax {
+					inflightMax = inflight
+				}
+				if send > sendMax {
+					sendMax = send
+				}
+				log.Printf("seq diag: inbox=%d batch=%d propQ=%d inflight=%d/%d sender_max=%d/256",
+					inbox, s.diagBatch.Load(), prop, inflight, maxInflightEpochs, send)
+			}
+		}
+	}()
 }
 
 // rebuildEscrowFromLog restores the escrow table from committed PROMOTE
@@ -600,11 +666,32 @@ func (s *Sequencer) Leader(context.Context, *pb.Empty) (*pb.LeaderInfo, error) {
 	return &pb.LeaderInfo{Addr: s.cfg.Replica.LeaderAddr(), Term: s.cfg.Replica.Term()}, nil
 }
 
+// overloaded is true when queued or in-flight work is past the measured
+// bound. The caller rejects before enqueue, so a payment is never accepted
+// and dropped later.
+func (s *Sequencer) overloaded() bool {
+	if len(s.inbox) >= maxQueuedPayments {
+		return true
+	}
+	if len(s.inflight) >= maxInflightEpochs {
+		return true
+	}
+	if s.cfg.Replica != nil && s.cfg.Replica.ApplyBacklog() >= maxApplyBacklog {
+		return true
+	}
+	return false
+}
+
 // await sequences one operation and waits for its outcome.
 func (s *Sequencer) await(ctx context.Context, op *pb.Payment) (outcome, error) {
+	if s.overloaded() {
+		return outcome{reason: "overloaded"}, nil
+	}
 	reply := make(chan outcome, 1)
 	select {
 	case s.inbox <- pending{ctx: ctx, op: op, reply: reply}:
+	default:
+		return outcome{reason: "overloaded"}, nil
 	case <-ctx.Done():
 		return outcome{}, ctx.Err()
 	case <-s.stop:
@@ -665,6 +752,7 @@ func (s *Sequencer) loop() {
 			s.closeEpoch(ops)
 		}
 		batch = nil
+		s.diagBatch.Store(0)
 	}
 	for {
 		select {
@@ -685,6 +773,7 @@ func (s *Sequencer) loop() {
 				continue
 			}
 			batch = append(batch, item)
+			s.diagBatch.Store(int64(len(batch)))
 			if len(batch) >= s.cfg.EpochMax {
 				flush()
 			}
@@ -746,6 +835,13 @@ func (s *Sequencer) proposeReplicated(batch []pending) {
 		}
 		return
 	case s.inflight <- struct{}{}:
+	default:
+		for _, item := range batch {
+			if item.reply != nil {
+				item.reply <- outcome{reason: "overloaded"}
+			}
+		}
+		return
 	}
 	var payments []*pb.Payment
 	for _, item := range batch {

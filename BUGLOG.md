@@ -404,3 +404,13 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - What I learned:
 - Status: resolved
 
+## BUG-040: the sequencer accepted an unbounded inbox, then elections dropped the payments
+- Date / milestone: 2026-12-28 / raft-failover
+- Symptom: At 43.5k/s the sequencer inbox grew past what one epoch could drain (inbox 704 and batch 549 within about a second, with inflight still 3/64 and shard senders empty). Payments already accepted later failed as `not_leader` or `rpc_error` once heartbeats lapsed.
+- How it was found: Same `RAFT_DIAG=1` 43.5k rerun as BUG-039. `seq diag` showed the inbox and batch as the first queues to fill.
+- Root cause: `await` enqueued until the inbox cap of 262144. `proposeReplicated` then blocked on the inflight channel, so the epoch loop stopped draining the inbox. Nothing rejected the overload up front.
+- Fix: `Sequencer.overloaded` rejects before enqueue when the inbox holds 2048 payments, inflight epochs are at 64, or the Raft apply backlog is 32. A full inflight channel replies `overloaded` instead of blocking the epoch loop. The load generator treats that reason as a failure and, inside the retry window, sleeps with jitter before another attempt. `TestOverloadedRejectsBeforeEnqueue`.
+- Invariant protected: I3
+- What I learned:
+- Status: resolved
+
