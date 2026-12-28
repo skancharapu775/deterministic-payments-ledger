@@ -473,7 +473,7 @@ go run ./cmd/check -addrs 127.0.0.1:50051,127.0.0.1:50052,127.0.0.1:50053,127.0.
 
 **Headline comparison stays unreplicated.** Calvin wait-account versus 2PC on this machine is still the unreplicated sim-fsync result: Calvin **40k/s**, wait-die 2PC **16k/s** Zipf with escrow on and **1k/s** with escrow off (`bench/results/sim-fsync-20261226T013259Z/points.jsonl`). The replicated numbers below are a separate measurement.
 
-**Machine.** Apple M5, 10 cores: **4 performance** and **6 efficiency**. CPU samples use 100% = one core.
+**Machine.** Apple M5, 10 cores: **4 performance** and **6 efficiency**. CPU samples use 100% = one core. Replicated runs are CPU-bound on this laptop.
 
 **Fault runs at 2k/s.** E4 and the Calvin-only faults below were run at **2k/s**. That rate is the rate those scripts use. These directories do not search for the highest shared rate at which both Calvin and 2PC stay healthy under a leader kill.
 
@@ -498,22 +498,35 @@ Zipf seed 1 at 27k/s: 26978 ok/s, p99 46.1ms, drain 0.009s, success 0.9994. Seed
 
 Before these fixes, Zipf seed 1 sustained **26k/s** on the pre-pipeline tree (`bench/results/repl-diag-20261226T191600Z`). After pipelining and before the heartbeat and admission fixes, the all-seed Zipf rate was **25k/s** and Zipf seed 1 collapsed at **30k/s** (`bench/results/repl-sustain-clean-20261226T223207Z`: 4483 ok/s, 9 elections). The pre-admission 43.5k/s dual-loadgen run collapsed to success **9.0%** (`bench/results/repl-overload-20261226T232104Z`).
 
-**CPU at 25k/s Zipf seed 1.** Unreplicated sample (`bench/results/repl-diag-cpu-20261228T153459Z/cpu-unrepl-25k.summary`): machine mean **304%**, max **399%**; sequencer peak **95%**; four shards sum of peaks **97%**; loadgen peak **96%**. That unreplicated run was a healthy 25k/s point. Replicated sample from the same directory (`cpu-repl-25k.txt`), ignoring `go build` processes: loadgen peak **203%**; three sequencers sum of peaks **600%** (310%, 178%, 112%); twelve shard replicas sum of peaks **939%**. The replicated 25k/s sample itself did not sustain (4312 ok/s, success 0.22) — it is a CPU sample from the diagnosis run, not a knee. Replication puts three sequencers and twelve shard replicas on a 10-core laptop. At the healthy unreplicated 25k/s point the machine was busy but not past one core per process. The replicated sample's per-process peaks add up past the machine, so that collapsed run was CPU-heavy; the later sustained replicated runs were not re-sampled at 25k/s.
+**CPU at 25k/s Zipf seed 1.** Unreplicated sample (`bench/results/repl-diag-cpu-20261228T153459Z/cpu-unrepl-25k.summary`): machine mean **304%**, max **399%**; sequencer peak **95%**; four shards sum of peaks **97%**; loadgen peak **96%**. That unreplicated run was a healthy 25k/s point. Replicated sample from the same directory (`cpu-repl-25k.txt`), ignoring `go build` processes: loadgen peak **203%**; three sequencers sum of peaks **600%** (310%, 178%, 112%); twelve shard replicas sum of peaks **939%**. The replicated 25k/s sample comes from the collapsed diagnosis run (4312 ok/s, success 0.22). Those per-process peaks add up past the 10 cores, which is why replicated runs are CPU-bound on this laptop. The later 30s overload samples show the same shape: twelve shard replicas sum of peaks about **830–910%**, leader sequencer about **105–146%**, and two load generators about **110–180%**.
 
 On the sustained Zipf seed 1 run at 27k/s, process CPU time over the run was about **9.8s** on the leader sequencer, **1.7s** on each follower, and about **5s** on each of the twelve shard replicas.
 
-**Overload curve, Zipf seed 1, dual load generators** (commit `688ad6b`, dirty false). Offered rates are 1.0×, 1.25×, 1.5×, and 2.0× of the 27k/s all-seed Zipf rate. Goodput is combined successful payments divided by the 10s window. p50 and p99 are the worse of the two generators' successful-payment latencies. CPU is the peak sampled percent of one core. Each logged run elected one leader at startup and recorded no later election.
+**Overload curve, Zipf, dual load generators, 30s, seeds 1–3** (`bench/results/repl-overload-30s-20261228T175603Z`, commit `6b1e8de`, dirty false). Offered rates are 1.0×, 1.25×, 1.5×, and 2.0× of the 27k/s all-seed Zipf rate. Each seed used hot balances from that seed and two load generators with seeds `n` and `n+1`. Retries were off. Admission limits were unchanged. Goodput is combined successful payments divided by the 30s window. p50 and p99 are the worse of the two generators' successful-payment latencies. Each cell is the mean across seeds, with the seed range in parentheses. Every run elected one leader at startup and recorded no later election.
 
-| offered | goodput ok/s | success | ok p50 | ok p99 | leader changes after startup | loadgen peak | sequencer peak | shard peak |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| 27.0k/s (1.0×) | 26215 | 97.0% | 14.7ms | 87.9ms | 0 | 56% | 110% | 54% |
-| 33.75k/s (1.25×) | 23699 | 70.0% | 31.7ms | 466ms | 0 | 61% | 107% | 60% |
-| 40.5k/s (1.5×) | 20453 | 50.4% | 36.9ms | 725ms | 0 | 67% | 110% | 89% |
-| 54.0k/s (2.0×) | 28809 | 53.3% | 43.9ms | 132ms | 0 | 85% | 126% | 61% |
+| offered | goodput ok/s | success | ok p50 | ok p99 | leader changes after startup |
+|---|---:|---:|---:|---:|---:|
+| 27.0k/s (1.0×) | 15658 (13243–17432) | 57.9% (49.0–64.5%) | 17.9ms (15.7–20.5) | 1025ms (746–1422) | 0 |
+| 33.75k/s (1.25×) | 13752 (10615–16305) | 40.7% (31.4–48.2%) | 32.5ms (30.0–34.2) | 1395ms (1098–1619) | 0 |
+| 40.5k/s (1.5×) | 11985 (8431–16988) | 29.6% (20.8–41.9%) | 40.2ms (38.3–43.5) | 1306ms (922–1677) | 0 |
+| 54.0k/s (2.0×) | 12663 (10448–16422) | 23.4% (19.3–30.4%) | 49.8ms (47.3–52.2) | 1296ms (1159–1375) | 0 |
 
-Result directories: `bench/results/repl-overload-postfix-27000-20261228T174051Z`, `bench/results/repl-overload-postfix-33750-20261228T173546Z`, `bench/results/repl-overload-postfix-40500-20261228T173720Z`, `bench/results/repl-overload-postfix-54000-20261228T173904Z`. An earlier 27k/s dual run in `bench/results/repl-overload-postfix-20261228T173127Z` reached success 99.4% and goodput 26888 ok/s; its sequencer logs were overwritten by a later start in the same directory, so the curve uses the rerun that kept its logs. That rerun's success rate is 97.0%, under the 99% sustain bar, even though the single-generator 27k/s sustain run passed.
+**Before/after at 1.5×.** Pre-fix dual-loadgen overload at 43.5k/s: success **9.0%**, elections through **term 11** (`bench/results/repl-overload-20261226T232104Z`). Post-fix 30s 1.5× of 27k/s, offered 40.5k/s: mean success **29.6%** (20.8–41.9%), mean goodput **11985 ok/s**, **0** leader changes after startup.
 
-**The overload fix is partial.** The bar for calling overload fixed is: at 1.5× and 2.0×, goodput stays within about 80% of the sustained rate, and the leader does not change after startup. 80% of 27k/s is 21.6k/s. At **2.0×**, goodput **28809 ok/s** stays above that line and the leader did not change. At **1.5×**, goodput **20453 ok/s** is about **76%** of 27k/s, under the 80% line. The leader still did not change after startup, and the run drained, which is different from the pre-admission collapse to about 9% success. Accepted-payment p99 at 1.5× was **725ms**, and at 2.0× it was **132ms**. The limits were left unchanged.
+**Goodput is not monotonic.** Mean goodput falls from 15658 ok/s at 1.0× to 11985 ok/s at 1.5×, then rises to 12663 ok/s at 2.0×. Success does fall at every step. Every failed payment on these 12 runs was an `overloaded` rejection. Unknown outcomes and retries were zero, so timeouts are not the cause. Leader changes after startup were zero. CPU stayed high on every rate; the 1.5× seed with the highest sequencer peak also had the highest 1.5× goodput. Once the admission caps fill, extra offered load is rejected, so goodput tracks accepted completions. From 1.5× to 2.0×, success fell from 29.6% to 23.4% while offered rate rose by 1.33×, and mean goodput ticked up. Seed ranges overlap widely. Many 30s timelines start near the offered rate and then spend multi-second windows completing almost only rejections. The limits were left unchanged.
+
+**10s seed-1 pilot, labeled as such.** The earlier 10s Zipf seed 1 dual runs on commit `688ad6b`, dirty false, are a pilot. Goodput is combined ok / 10s.
+
+| offered | goodput ok/s | success | ok p50 | ok p99 | leader changes after startup |
+|---|---:|---:|---:|---:|---:|
+| 27.0k/s (1.0×) | 26215 | 97.0% | 14.7ms | 87.9ms | 0 |
+| 33.75k/s (1.25×) | 23699 | 70.0% | 31.7ms | 466ms | 0 |
+| 40.5k/s (1.5×) | 20453 | 50.4% | 36.9ms | 725ms | 0 |
+| 54.0k/s (2.0×) | 28809 | 53.3% | 43.9ms | 132ms | 0 |
+
+Pilot directories: `bench/results/repl-overload-postfix-27000-20261228T174051Z`, `bench/results/repl-overload-postfix-33750-20261228T173546Z`, `bench/results/repl-overload-postfix-40500-20261228T173720Z`, `bench/results/repl-overload-postfix-54000-20261228T173904Z`. The 10s 1.0× pilot success was 97.0%. The 30s curve is the reported overload result.
+
+**The overload fix is partial.** The bar for calling overload fixed is: at 1.5× and 2.0×, goodput stays within about 80% of the sustained rate, and the leader does not change after startup. 80% of 27k/s is 21.6k/s. On the 30s three-seed curve, mean goodput at **1.5×** is **11985 ok/s** (44% of 27k/s) and at **2.0×** is **12663 ok/s** (47% of 27k/s). Both sit under the 80% line. The leader did not change after startup on any of the 12 runs. The limits were left unchanged.
 
 **Unfair comparison, labeled as such.** Replicated Calvin all-seed rates are **27k/s** Zipf and **24k/s** uniform. Unreplicated wait-die 2PC with escrow sustained **16k/s** Zipf and **20k/s** uniform on the sim 1ms sweep. That comparison favors Calvin's replication cost being ignored on the 2PC side, and it is not the headline Calvin-versus-2PC result. The headline comparison remains unreplicated on both sides.
 
