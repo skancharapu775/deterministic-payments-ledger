@@ -469,21 +469,59 @@ go run ./cmd/check -addrs 127.0.0.1:50051,127.0.0.1:50052,127.0.0.1:50053,127.0.
 
 ### Milestone 4 (raft-failover): faults, replication asymmetry, and cost
 
-**Topology.** Three Raft sequencer replicas and three Calvin shard replicas per shard (`bench/run.sh` with `SHARD_REPLICAS=3`). 2PC runs still use single-copy shards with durable logs; coordinator failover is separate from Calvin replica replication.
+**Topology.** Three Raft sequencer replicas and three Calvin shard replicas per shard (`bench/run.sh` with `SHARD_REPLICAS=3`). 2PC runs still use single-copy shards with durable logs; coordinator failover is separate from Calvin replica replication. An epoch is acknowledged only after a majority has it durably in the Raft log. The leader may send heartbeats and appends while it persists its own Ready; followers still persist before they respond. Election timeout is 1s, heartbeat is 10ms, and PreVote is on. CheckQuorum stays off.
 
-**Why E4 uses 2k/s.** The sim-fsync sustain bar (drained, drain &lt; 1s, p99 &lt; 100ms, success ≥ 0.99) still allows **40k/s** for unreplicated Calvin wait-account Zipf/uniform on this machine (`bench/results/sim-fsync-20261226T013259Z/points.jsonl`). Once both sequencer and shards replicate, the same bar fails well below 40k/s; **2k/s** is the highest shared rate where both Calvin and parallel no-wait 2PC stayed healthy under leader kill in development.
+**Headline comparison stays unreplicated.** Calvin wait-account versus 2PC on this machine is still the unreplicated sim-fsync result: Calvin **40k/s**, wait-die 2PC **16k/s** Zipf with escrow on and **1k/s** with escrow off (`bench/results/sim-fsync-20261226T013259Z/points.jsonl`). The replicated numbers below are a separate measurement.
 
-**E4 failure comparison** (`./bench/e4.sh`, summary `bench/results/e4-20261226T183430Z/points.jsonl`, per-run JSON in the same directory). Zipf 1.2, 50% cross-shard, sim 1ms fsync, 500µs delay, hashed hot placement, **2k/s** for 40s, kill the Calvin sequencer leader or 2PC coordinator at 10s, client retries on (10s window, 2s attempt). Twelve runs (Calvin and 2PC × Zipf and uniform × seeds 1–3) all **drained** with **checker pass** and no unknown outcomes. Election typically lands in a few hundred milliseconds; post-kill ok p99 stays under about one second on the sustained runs.
+**Machine.** Apple M5, 10 cores: **4 performance** and **6 efficiency**. CPU samples use 100% = one core.
 
-**Calvin-only faults** (`bench/results/e4-20261226T183340Z/`). Kill one shard replica and restart it: **2k/s**, drained, checker pass (`20261226T183340Z.json`). `SIGSTOP` the sequencer leader for 5s: drained at **2k/s**; ok p99 about **2.1s** in the fault window (`20261226T183404Z.json`). These exercises need replicated Calvin shards; they are not comparable to killing a sole 2PC shard process.
+**Fault runs at 2k/s.** E4 and the Calvin-only faults below were run at **2k/s**. That rate is the rate those scripts use. These directories do not search for the highest shared rate at which both Calvin and 2PC stay healthy under a leader kill.
 
-**Replication cost vs unreplicated** (`./bench/repl_cost.sh`, `bench/results/repl-cost-20261226T184327Z/points.jsonl`). At the historical unreplicated knee (**40k/s** offered, Zipf seed 1, escrow off), sim-fsync records about **40k** wall ok/s and roughly **33s** total CPU across one sequencer and four shards (`sim-fsync-20261226T013259Z`). The replicated layout at the same **40k/s** offered load **does not drain**: wall ok/s about **1.1k–3.9k** on the recorded points (Zipf/uniform seeds), success **3–18%**, dominated by `not_leader`, `rpc_error`, and `stream_error`. That is overload, not a matched knee. For a like-for-like steady point, the E4 grid at **2k/s** uses about **108s** CPU across three sequencers and twelve shard replicas on Calvin zipf seed 1 (`bench/results/e4-20261226T183430Z/20261226T183430Z.json`) while still meeting the sustain bar under kill. Replication multiplies processes and Raft work; unreplicated 40k/s remains far above replicated sustainable throughput on one load generator.
+**E4 failure comparison** (`bench/results/e4-20261228T160011Z`, commit `2fed12c`, dirty false). Zipf 1.2, 50% cross-shard, sim 1ms fsync, 500µs delay, hashed hot placement, **2k/s**, kill the Calvin sequencer leader or 2PC coordinator, client retries on. Twelve runs (Calvin and 2PC × Zipf and uniform × seeds 1–3) all drained and passed the checker. Calvin ok p99 on those kill runs was **1.12–1.72s**. 2PC ok p99 was **0.09–0.15s**.
+
+**Calvin-only faults** (`bench/results/e4-calvin-20261228T161402Z`, commit `2fed12c`, dirty false). Kill one shard replica and restart it: drained, checker pass, ok p99 **1.45s**. `SIGSTOP` the sequencer leader for 5s: drained, checker pass, ok p99 **2.08s**. These exercises need replicated Calvin shards; they are not comparable to killing a sole 2PC shard process.
+
+**Admission limits, fixed for every run below.** Inbox capacity **1024**, Raft epochs in flight **12**, epochs waiting on shard replies **12**, Raft apply backlog **8**, accepted payments not yet answered **1024**. Over the limit the sequencer rejects immediately with `overloaded`. Rejections count as failures. Goodput is successful payments per second. The load generator treats `overloaded` as retryable and, inside a retry window, backs off with jitter. The sustain and overload runs below used retries off. A 2PC deployment could use the same admission rule; the overload curve here is Calvin only.
+
+The limits were chosen once, before the all-seed sweep, against a 25k/s candidate. At 37.5k/s Zipf seed 1 on that candidate, accepted-payment p99 was **81ms**. The later all-seed Zipf rate is **27k/s**, so 1.5× of the measured rate is **40.5k/s**. The limits were not retuned after that measurement.
+
+**CheckQuorum.** At 43.5k/s, before this admission control, both settings collapsed: CheckQuorum off success **9.9%** (`bench/results/repl-cq-off-20261228T155514Z`), CheckQuorum on success **11.6%** (`bench/results/repl-cq-on-20261228T155849Z`). Both runs are commit `2fed12c`, dirty false. CheckQuorum stayed off.
+
+**Sustained rates after the fixes** (`bench/results/repl-sustain-postfix-20261228T170353Z`, commit `688ad6b`, dirty false). Sim 1ms fsync, 10s, retries off. Sustain bar: drained, drain &lt; 1s, p99 &lt; 100ms, success ≥ 0.99.
+
+| payer | seed 1 | seed 2 | seed 3 | all-seed |
+|---|---:|---:|---:|---:|
+| Zipf 1.2 | 27k/s | 28k/s | 28k/s | **27k/s** |
+| uniform | 26k/s | 24k/s | 24k/s | **24k/s** |
+
+Zipf seed 1 at 27k/s: 26978 ok/s, p99 46.1ms, drain 0.009s, success 0.9994. Seed 2 and seed 3 sustained 28k/s. Seed 1 failed 28k/s (success 0.797, p99 198ms). Uniform seed 1 sustained 26k/s and failed 28k/s. Uniform seeds 2 and 3 sustained 24k/s and failed 26k/s.
+
+Before these fixes, Zipf seed 1 sustained **26k/s** on the pre-pipeline tree (`bench/results/repl-diag-20261226T191600Z`). After pipelining and before the heartbeat and admission fixes, the all-seed Zipf rate was **25k/s** and Zipf seed 1 collapsed at **30k/s** (`bench/results/repl-sustain-clean-20261226T223207Z`: 4483 ok/s, 9 elections). The pre-admission 43.5k/s dual-loadgen run collapsed to success **9.0%** (`bench/results/repl-overload-20261226T232104Z`).
+
+**CPU at 25k/s Zipf seed 1.** Unreplicated sample (`bench/results/repl-diag-cpu-20261228T153459Z/cpu-unrepl-25k.summary`): machine mean **304%**, max **399%**; sequencer peak **95%**; four shards sum of peaks **97%**; loadgen peak **96%**. That unreplicated run was a healthy 25k/s point. Replicated sample from the same directory (`cpu-repl-25k.txt`), ignoring `go build` processes: loadgen peak **203%**; three sequencers sum of peaks **600%** (310%, 178%, 112%); twelve shard replicas sum of peaks **939%**. The replicated 25k/s sample itself did not sustain (4312 ok/s, success 0.22) — it is a CPU sample from the diagnosis run, not a knee. Replication puts three sequencers and twelve shard replicas on a 10-core laptop. At the healthy unreplicated 25k/s point the machine was busy but not past one core per process. The replicated sample's per-process peaks add up past the machine, so that collapsed run was CPU-heavy; the later sustained replicated runs were not re-sampled at 25k/s.
+
+On the sustained Zipf seed 1 run at 27k/s, process CPU time over the run was about **9.8s** on the leader sequencer, **1.7s** on each follower, and about **5s** on each of the twelve shard replicas.
+
+**Overload curve, Zipf seed 1, dual load generators** (commit `688ad6b`, dirty false). Offered rates are 1.0×, 1.25×, 1.5×, and 2.0× of the 27k/s all-seed Zipf rate. Goodput is combined successful payments divided by the 10s window. p50 and p99 are the worse of the two generators' successful-payment latencies. CPU is the peak sampled percent of one core. Each logged run elected one leader at startup and recorded no later election.
+
+| offered | goodput ok/s | success | ok p50 | ok p99 | leader changes after startup | loadgen peak | sequencer peak | shard peak |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 27.0k/s (1.0×) | 26215 | 97.0% | 14.7ms | 87.9ms | 0 | 56% | 110% | 54% |
+| 33.75k/s (1.25×) | 23699 | 70.0% | 31.7ms | 466ms | 0 | 61% | 107% | 60% |
+| 40.5k/s (1.5×) | 20453 | 50.4% | 36.9ms | 725ms | 0 | 67% | 110% | 89% |
+| 54.0k/s (2.0×) | 28809 | 53.3% | 43.9ms | 132ms | 0 | 85% | 126% | 61% |
+
+Result directories: `bench/results/repl-overload-postfix-27000-20261228T174051Z`, `bench/results/repl-overload-postfix-33750-20261228T173546Z`, `bench/results/repl-overload-postfix-40500-20261228T173720Z`, `bench/results/repl-overload-postfix-54000-20261228T173904Z`. An earlier 27k/s dual run in `bench/results/repl-overload-postfix-20261228T173127Z` reached success 99.4% and goodput 26888 ok/s; its sequencer logs were overwritten by a later start in the same directory, so the curve uses the rerun that kept its logs. That rerun's success rate is 97.0%, under the 99% sustain bar, even though the single-generator 27k/s sustain run passed.
+
+**The overload fix is partial.** The bar for calling overload fixed is: at 1.5× and 2.0×, goodput stays within about 80% of the sustained rate, and the leader does not change after startup. 80% of 27k/s is 21.6k/s. At **2.0×**, goodput **28809 ok/s** stays above that line and the leader did not change. At **1.5×**, goodput **20453 ok/s** is about **76%** of 27k/s, under the 80% line. The leader still did not change after startup, and the run drained, which is different from the pre-admission collapse to about 9% success. Accepted-payment p99 at 1.5× was **725ms**, and at 2.0× it was **132ms**. The limits were left unchanged.
+
+**Unfair comparison, labeled as such.** Replicated Calvin all-seed rates are **27k/s** Zipf and **24k/s** uniform. Unreplicated wait-die 2PC with escrow sustained **16k/s** Zipf and **20k/s** uniform on the sim 1ms sweep. That comparison favors Calvin's replication cost being ignored on the 2PC side, and it is not the headline Calvin-versus-2PC result. The headline comparison remains unreplicated on both sides.
 
 ```bash
 ./bench/e4.sh    # Calvin + 2PC leader/coordinator kill at 2k/s; OUT under bench/results/e4-*
-./bench/repl_cost.sh   # replicated Calvin 40k/s grid vs sim-fsync knees; requires AC and open lid
-PHASE=calvin-faults ./bench/e4.sh   # replica kill and SIGSTOP leader (see e4-20261226T183340Z)
+PHASE=calvin-faults ./bench/e4.sh   # replica kill and SIGSTOP leader
 ```
+
 
 ## Manual smoke test
 
