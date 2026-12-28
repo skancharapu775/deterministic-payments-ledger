@@ -323,7 +323,7 @@ func (b backlogReplica) ApplyBacklog() int             { return b.n }
 
 func TestOverloadedRejectsBeforeEnqueue(t *testing.T) {
 	s := &Sequencer{
-		inbox:    make(chan pending, 262144),
+		inbox:    make(chan pending, maxQueuedPayments),
 		inflight: make(chan struct{}, maxInflightEpochs),
 		stop:     make(chan struct{}),
 	}
@@ -338,7 +338,7 @@ func TestOverloadedRejectsBeforeEnqueue(t *testing.T) {
 		t.Fatalf("queued a rejected payment: inbox=%d", len(s.inbox))
 	}
 
-	s.inbox = make(chan pending, 262144)
+	s.inbox = make(chan pending, maxQueuedPayments)
 	for i := 0; i < maxInflightEpochs; i++ {
 		s.inflight <- struct{}{}
 	}
@@ -358,5 +358,30 @@ func TestOverloadedRejectsBeforeEnqueue(t *testing.T) {
 	}
 	if len(s.inbox) != 0 {
 		t.Fatal("apply-backlog rejection was queued")
+	}
+
+	s.cfg.Replica = backlogReplica{n: 0}
+	s.waiting = make(map[int64]*epochWait)
+	for i := 0; i < maxInflightEpochs; i++ {
+		s.waiting[int64(i+1)] = &epochWait{}
+	}
+	s.waitingN.Store(maxInflightEpochs)
+	out, err = s.await(context.Background(), &pb.Payment{IdempotencyKey: "waiting"})
+	if err != nil || out.reason != "overloaded" {
+		t.Fatalf("shard wait: err=%v reason=%q", err, out.reason)
+	}
+	if len(s.inbox) != 0 {
+		t.Fatal("shard-wait rejection was queued")
+	}
+
+	s.waiting = make(map[int64]*epochWait)
+	s.waitingN.Store(0)
+	s.outstanding.Store(maxOutstandingPayments)
+	out, err = s.await(context.Background(), &pb.Payment{IdempotencyKey: "outstanding"})
+	if err != nil || out.reason != "overloaded" {
+		t.Fatalf("outstanding: err=%v reason=%q", err, out.reason)
+	}
+	if len(s.inbox) != 0 {
+		t.Fatal("outstanding rejection was queued")
 	}
 }

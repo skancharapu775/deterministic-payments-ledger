@@ -414,3 +414,24 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - What I learned:
 - Status: resolved
 
+## BUG-041: loadgen started before the 1s election produced a leader
+- Date / milestone: 2026-12-28 / raft-failover
+- Symptom: A 25k/s zipf run with retries off finished at success 0.906. The first 900ms had zero successful payments and about 23k `rpc_error`s. After the leader appeared, the rest of the window succeeded and p99 stayed at 33ms.
+- How it was found: Admission retune probe `bench/results/repl-tune-20261228T161601Z`. Sequencer logs showed the first `became leader` about one second after listen. The timeline's first nine 100ms buckets had `ok: 0`.
+- Root cause: Election timeout is 1s. `bench_start_sequencer` returned once each replica accepted TCP, and loadgen started immediately. With `RETRY_WINDOW=0s` every payment before the first leader failed.
+- Fix: `bench_wait_leader` polls `leaderaddr` for up to 5s after the three sequencers listen. `run.sh` and `dual_loadgen_ceiling.sh` both start sequencers through that path.
+- Invariant protected: none
+- What I learned:
+- Status: resolved
+
+## BUG-042: admission limits left accepted payments queued for seconds
+- Date / milestone: 2026-12-28 / raft-failover
+- Symptom: With inflight 64, inbox 2048, and apply backlog 32, a 28k/s zipf run could still push accepted p99 into seconds. Shrinking inflight to 12 and the inbox check to 1024 was not enough: the inbox channel stayed at 262144, the inflight token was released when an epoch committed rather than when shards replied, and concurrent Submit calls could all pass the length check before any of them enqueued.
+- How it was found: Tune probes in `bench/results/repl-tune-20261228T161804Z` and `repl-tune-20261228T162235Z`. 28k zipf seed 1 drained in about 9s with accepted p99 around 8s and only one election.
+- Root cause: The queues that hold a client's wait were not hard-capped. Shard-acked epochs stayed in `waiting` after the Raft inflight slot was freed, and nothing counted payments already accepted but not yet answered.
+- Fix: Inbox capacity is 1024. Admission rejects at 12 in-flight Raft epochs, 12 epochs waiting on shards, apply backlog 8, or 1024 accepted payments not yet answered. The outstanding count is reserved before enqueue and released when the payment is answered or dropped. At 37.5k/s zipf seed 1, accepted p99 was 81ms.
+- Invariant protected: I3
+- What I learned:
+- Status: resolved
+
+

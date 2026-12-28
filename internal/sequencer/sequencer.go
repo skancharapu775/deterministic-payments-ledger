@@ -45,16 +45,25 @@ type Replica interface {
 	ApplyBacklog() int
 }
 
-// maxQueuedPayments is how many accepted payments may sit in the inbox
-// before Submit rejects. It is a couple of epoch-max batches, not the
-// channel capacity. Past it the client hears "overloaded" immediately.
-const maxQueuedPayments = 2048
+// maxQueuedPayments is the inbox capacity. Submit rejects once it is full.
+// At ~30k/s, 1024 payments is about 34ms of arrivals. Past it the client
+// hears "overloaded" immediately.
+const maxQueuedPayments = 1024
 
-const maxApplyBacklog = 32
+// maxApplyBacklog is committed epochs waiting on the apply loop. Eight
+// epochs is 40ms at the 5ms epoch period.
+const maxApplyBacklog = 8
 
-// maxInflightEpochs bounds how many unreplicated-to-shards epochs may sit in
-// Raft at once. Apply and send still run strictly in epoch order.
-const maxInflightEpochs = 64
+// maxInflightEpochs bounds both epochs still in Raft and epochs committed
+// but not yet acknowledged by every shard. Twelve epochs is about 60ms at a
+// 5ms epoch, inside the 100ms p99 bar. Apply and send stay in epoch order.
+const maxInflightEpochs = 12
+
+// maxOutstandingPayments caps accepted payments that have not yet been
+// answered. At 25k/s and a 30ms service time the sequencer holds about
+// 750 payments. 1024 leaves room for seed-to-seed jitter and rejects
+// before the queue can push accepted p99 through 100ms.
+const maxOutstandingPayments = 1024
 
 // RedirectError tells the client which address currently leads.
 func RedirectError(addr string) error {
@@ -138,9 +147,10 @@ const DefaultRebalanceEveryEpochs = 40
 // pending is one operation waiting for an epoch. reply and ctx are nil for
 // the sequencer's own operations, which nobody waits on.
 type pending struct {
-	ctx   context.Context
-	op    *pb.Payment
-	reply chan outcome
+	ctx      context.Context
+	op       *pb.Payment
+	reply    chan outcome
+	admitted bool
 }
 
 type outcome struct {
@@ -156,6 +166,7 @@ type outcome struct {
 // one, from the shard that executes the debit.
 type opWait struct {
 	reply     chan outcome // nil: nobody is waiting
+	admitted  bool
 	kind      pb.OpKind
 	reporters []int // shards whose report counts, each once
 	seen      []bool
@@ -210,6 +221,9 @@ type Sequencer struct {
 	propQueue [][]pending
 	inflight  chan struct{}
 
+	outstanding atomic.Int64
+	waitingN    atomic.Int64
+
 	sendMu   sync.Mutex
 	senders  []chan *pb.Epoch
 	sendWG   sync.WaitGroup
@@ -260,7 +274,7 @@ func Start(cfg Config) (*Sequencer, error) {
 	s := &Sequencer{
 		cfg:     cfg,
 		log:     log,
-		inbox:   make(chan pending, 262144),
+		inbox:   make(chan pending, maxQueuedPayments),
 		next:    1,
 		waiting: make(map[int64]*epochWait),
 		dropRNG: rand.New(rand.NewPCG(cfg.DropSeed, cfg.DropSeed^0x9e3779b97f4a7c15)),
@@ -489,6 +503,7 @@ func (s *Sequencer) BecomeFollower() {
 			if item.reply != nil {
 				item.reply <- outcome{reason: "not_leader"}
 			}
+			s.release(item.admitted)
 		}
 	}
 	for {
@@ -679,22 +694,51 @@ func (s *Sequencer) overloaded() bool {
 	if s.cfg.Replica != nil && s.cfg.Replica.ApplyBacklog() >= maxApplyBacklog {
 		return true
 	}
+	// Inflight is released when an epoch commits, before shards reply.
+	// The client wait lives in s.waiting, so admission has to count it.
+	if s.waitingN.Load() >= maxInflightEpochs {
+		return true
+	}
+	if s.outstanding.Load() >= maxOutstandingPayments {
+		return true
+	}
 	return false
+}
+
+func (s *Sequencer) admit() bool {
+	for {
+		n := s.outstanding.Load()
+		if n >= maxOutstandingPayments {
+			return false
+		}
+		if s.outstanding.CompareAndSwap(n, n+1) {
+			return true
+		}
+	}
+}
+
+func (s *Sequencer) release(admitted bool) {
+	if admitted {
+		s.outstanding.Add(-1)
+	}
 }
 
 // await sequences one operation and waits for its outcome.
 func (s *Sequencer) await(ctx context.Context, op *pb.Payment) (outcome, error) {
-	if s.overloaded() {
+	if s.overloaded() || !s.admit() {
 		return outcome{reason: "overloaded"}, nil
 	}
 	reply := make(chan outcome, 1)
 	select {
-	case s.inbox <- pending{ctx: ctx, op: op, reply: reply}:
+	case s.inbox <- pending{ctx: ctx, op: op, reply: reply, admitted: true}:
 	default:
+		s.release(true)
 		return outcome{reason: "overloaded"}, nil
 	case <-ctx.Done():
+		s.release(true)
 		return outcome{}, ctx.Err()
 	case <-s.stop:
+		s.release(true)
 		return outcome{}, fmt.Errorf("sequencer: stopped")
 	}
 	select {
@@ -727,6 +771,7 @@ func (s *Sequencer) loop() {
 		live := batch[:0]
 		for _, item := range batch {
 			if item.ctx != nil && item.ctx.Err() != nil {
+				s.release(item.admitted)
 				continue
 			}
 			live = append(live, item)
@@ -767,9 +812,11 @@ func (s *Sequencer) loop() {
 				if item.reply != nil {
 					item.reply <- outcome{reason: "not_leader"}
 				}
+				s.release(item.admitted)
 				continue
 			}
 			if item.ctx != nil && item.ctx.Err() != nil {
+				s.release(item.admitted)
 				continue
 			}
 			batch = append(batch, item)
@@ -797,6 +844,7 @@ func (s *Sequencer) closeEpoch(batch []pending) {
 				if item.reply != nil {
 					item.reply <- outcome{reason: "not_leader"}
 				}
+				s.release(item.admitted)
 			}
 			return
 		}
@@ -813,6 +861,7 @@ func (s *Sequencer) closeEpoch(batch []pending) {
 				if item.reply != nil {
 					item.reply <- outcome{reason: "log_error"}
 				}
+				s.release(item.admitted)
 			}
 			return
 		}
@@ -832,6 +881,7 @@ func (s *Sequencer) proposeReplicated(batch []pending) {
 			if item.reply != nil {
 				item.reply <- outcome{reason: "not_leader"}
 			}
+			s.release(item.admitted)
 		}
 		return
 	case s.inflight <- struct{}{}:
@@ -840,6 +890,7 @@ func (s *Sequencer) proposeReplicated(batch []pending) {
 			if item.reply != nil {
 				item.reply <- outcome{reason: "overloaded"}
 			}
+			s.release(item.admitted)
 		}
 		return
 	}
@@ -865,6 +916,7 @@ func (s *Sequencer) proposeReplicated(batch []pending) {
 			if item.reply != nil {
 				item.reply <- outcome{reason: "not_leader"}
 			}
+			s.release(item.admitted)
 		}
 	}
 }
@@ -889,7 +941,7 @@ func (s *Sequencer) armEpoch(ep *pb.Epoch, batch []pending) {
 	}
 	wait := &epochWait{ops: make([]*opWait, len(batch)), left: s.cfg.NumShards, seen: make([]bool, s.cfg.NumShards)}
 	for i, item := range batch {
-		w := &opWait{reply: item.reply, kind: item.op.GetKind(), ok: true, seen: make([]bool, s.cfg.NumShards)}
+		w := &opWait{reply: item.reply, admitted: item.admitted, kind: item.op.GetKind(), ok: true, seen: make([]bool, s.cfg.NumShards)}
 		switch w.kind {
 		case pb.OpKind_OP_TRANSFER:
 			w.reporters = []int{ReporterShard(s.table, item.op.GetFrom(), item.op.GetTo())}
@@ -900,6 +952,7 @@ func (s *Sequencer) armEpoch(ep *pb.Epoch, batch []pending) {
 		wait.ops[i] = w
 	}
 	s.waiting[ep.GetNumber()] = wait
+	s.waitingN.Add(1)
 	s.mu.Unlock()
 }
 
@@ -1016,6 +1069,15 @@ func (s *Sequencer) failEpoch(num int64, reason string) {
 	s.mu.Lock()
 	wait := s.waiting[num]
 	delete(s.waiting, num)
+	if wait != nil {
+		s.waitingN.Add(-1)
+		for _, w := range wait.ops {
+			if w.admitted {
+				w.admitted = false
+				s.release(true)
+			}
+		}
+	}
 	s.mu.Unlock()
 	if wait == nil {
 		return
@@ -1074,6 +1136,10 @@ func (s *Sequencer) noteShardBatch(shard int, batch *pb.EpochResult) {
 		case w.reply <- out:
 		default:
 		}
+		if w.admitted {
+			w.admitted = false
+			s.release(true)
+		}
 	}
 	for _, rq := range batch.GetRebalanceRequests() {
 		s.queueRebalance(rq.GetAccount(), int(rq.GetShard()))
@@ -1082,6 +1148,7 @@ func (s *Sequencer) noteShardBatch(shard int, batch *pb.EpochResult) {
 		wait.left--
 		if wait.left <= 0 {
 			delete(s.waiting, batch.GetEpoch())
+			s.waitingN.Add(-1)
 		}
 		return
 	}
@@ -1090,6 +1157,7 @@ func (s *Sequencer) noteShardBatch(shard int, batch *pb.EpochResult) {
 		wait.left--
 		if wait.left <= 0 {
 			delete(s.waiting, batch.GetEpoch())
+			s.waitingN.Add(-1)
 		}
 	}
 }

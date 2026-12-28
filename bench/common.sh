@@ -254,6 +254,27 @@ bench_start_sequencer() {
     fi
     BENCH_SEQUENCER_ADDR+="$addr"
   done
+  # Election timeout is 1s. Loadgen with retries off fails every payment
+  # until a leader exists, so wait before the measured window starts.
+  bench_wait_leader
+}
+
+# bench_wait_leader blocks until a sequencer reports a leader address.
+bench_wait_leader() {
+  local i leader
+  if [[ ! -x "$ROOT/bin/leaderaddr" ]]; then
+    go build -o "$ROOT/bin/leaderaddr" ./cmd/leaderaddr
+  fi
+  for ((i = 0; i < 50; i++)); do
+    leader="$("$ROOT/bin/leaderaddr" -addrs "$BENCH_SEQUENCER_ADDR" 2>/dev/null || true)"
+    if [[ -n "$leader" ]]; then
+      echo "bench: leader $leader"
+      return 0
+    fi
+    sleep 0.1
+  done
+  echo "bench: no raft leader within 5s" >&2
+  return 1
 }
 
 # bench_collect_epoch_log copies the longest replica epoch log to the checker path.
