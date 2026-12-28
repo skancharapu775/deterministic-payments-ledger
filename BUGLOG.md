@@ -498,7 +498,7 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Date / milestone: 2026-12-28 / adaptive-epochs
 - Symptom: After BUG-048, replicated Zipf seed 1 at 27k/s logged 3063 epochs, mean 78 payments, and finished at 23863 ok/s, success 0.884, p99 81 ms. Unreplicated adaptive 27k/s on the same commit sustained 26996 ok/s with mean 116 payments per epoch. Main sustained the replicated point at 26995 ok/s with 1900 epochs.
 - How it was found: `bench/results/m5-repl-sustain-recheck-20261228T211203Z`, `bench/results/m5-unrepl-recheck-20261228T211437Z`, and `bench/results/m5-repl-control-main-20261228T210903Z`.
-- Root cause: Idle close keyed off the last dequeue, and every Submit rebuilt the 20 ms offer window under a mutex. On the replicated path the loop fell behind, idle and size close fired on short batches, and the extra epochs kept the run overloaded.
+- Root cause: Idle close keyed off the last dequeue, and every Submit rebuilt the 20 ms offer window under a mutex. On the replicated path the loop fell behind, idle and size close fired on short batches, and the extra epochs kept the run overloaded. A later close-reason run showed the remaining miss: at 25k–34k offered, 531 of 862 closes were idle closes after 200–400µs pauses, with batches well below the size target. Those pauses are normal under load, and each short epoch adds Raft and apply work until admission rejects.
 - Fix:
 - Invariant protected: none
 - What I learned:

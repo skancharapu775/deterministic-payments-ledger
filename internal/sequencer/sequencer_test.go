@@ -439,6 +439,15 @@ func TestAdaptiveCloseRules(t *testing.T) {
 	if !s.shouldClose(batch, now.Add(-2*time.Millisecond), now, now.Add(-2*time.Millisecond), arrivalRate(arrivals, now), capDur, now) {
 		t.Fatal("size target did not close a busy epoch")
 	}
+
+	s.lastOfferNs.Store(now.Add(-400 * time.Microsecond).UnixNano())
+	if s.shouldClose(one, now.Add(-400*time.Microsecond), now.Add(-400*time.Microsecond), now.Add(-2*time.Millisecond), 27000, capDur, now) {
+		t.Fatal("high-rate jitter closed the epoch as idle")
+	}
+	s.lastOfferNs.Store(now.Add(-2 * time.Millisecond).UnixNano())
+	if !s.shouldClose(one, now.Add(-2*time.Millisecond), now.Add(-2*time.Millisecond), now.Add(-3*time.Millisecond), 27000, capDur, now) {
+		t.Fatal("high-rate idle gap did not close a quiet epoch")
+	}
 }
 
 func TestSizeTargetGrowsWithRate(t *testing.T) {

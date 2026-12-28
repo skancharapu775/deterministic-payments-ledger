@@ -161,6 +161,15 @@ const DefaultRebalanceEveryEpochs = 200
 // DefaultIdleGap is the quiet time that closes a low-load epoch.
 const DefaultIdleGap = 200 * time.Microsecond
 
+// highRateIdle is the offered rate above which a short pause is treated as
+// jitter. The idle gap then grows to highRateIdleGap so a busy stream stays
+// open until the size target or the 5ms cap.
+const highRateIdle = 15000
+
+// highRateIdleGap is long enough to ignore replicated scheduling pauses and
+// still shorter than the 5ms epoch cap.
+const highRateIdleGap = 2 * time.Millisecond
+
 // defaultMinEpochGap is used when the epoch log has no simulated sync latency.
 const defaultMinEpochGap = time.Millisecond
 
@@ -993,6 +1002,25 @@ func (s *Sequencer) maxApply() int {
 	return maxApplyBacklog
 }
 
+func (s *Sequencer) idleGap(rate float64) time.Duration {
+	gap := s.cfg.IdleGap
+	if gap <= 0 {
+		gap = DefaultIdleGap
+	}
+	if rate >= highRateIdle && gap < highRateIdleGap {
+		return highRateIdleGap
+	}
+	return gap
+}
+
+func (s *Sequencer) idleDue(rate float64, now time.Time) bool {
+	last := s.lastOfferNs.Load()
+	if last == 0 || len(s.inbox) != 0 {
+		return false
+	}
+	return now.UnixNano()-last >= s.idleGap(rate).Nanoseconds()
+}
+
 func sizeTarget(rate float64, cap time.Duration, epochMax int) int {
 	n := int(rate * cap.Seconds())
 	if n < 1 {
@@ -1034,9 +1062,11 @@ func (s *Sequencer) shouldClose(batch []pending, opened, lastArrival, lastClose 
 	if target := sizeTarget(rate, capDur, s.cfg.EpochMax); target >= 2 && len(batch) >= target {
 		return true
 	}
-	// Idle means no Submit has arrived for IdleGap. Dequeue time is the
-	// wrong clock: the loop can be busy while new payments are arriving.
-	if last := s.lastOfferNs.Load(); last != 0 && now.UnixNano()-last >= s.cfg.IdleGap.Nanoseconds() && len(s.inbox) == 0 {
+	// Idle means no Submit has arrived for the idle gap. Dequeue time is
+	// the wrong clock: the loop can be busy while new payments are arriving.
+	// At a high offered rate a 200µs pause is normal jitter, and closing on
+	// it splits the batch the size target is filling.
+	if s.idleDue(rate, now) {
 		return true
 	}
 	if !opened.IsZero() && now.Sub(opened) >= capDur {
@@ -1063,7 +1093,7 @@ func (s *Sequencer) nextCloseWait(batch []pending, opened, lastArrival, lastClos
 		}
 	}
 	if last := s.lastOfferNs.Load(); last != 0 {
-		idleLeft := s.cfg.IdleGap - time.Duration(now.UnixNano()-last)
+		idleLeft := s.idleGap(rate) - time.Duration(now.UnixNano()-last)
 		if idleLeft < wait {
 			wait = idleLeft
 		}
