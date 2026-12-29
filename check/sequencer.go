@@ -141,7 +141,7 @@ func EvaluateSequencer(dumps []Dump, epochs []*pb.Epoch, p Params) Report {
 		}
 	}
 	add(i3)
-	inv5, dups := checkI5(epochs, replayed, p.DedupeEpochs)
+	inv5, dups := checkI5(epochs, replayed, p)
 	add(inv5)
 	add(checkI6(dumps))
 	if p.Replicas > 1 {
@@ -192,8 +192,21 @@ func EvaluateSequencer(dumps []Dump, epochs []*pb.Epoch, p Params) Report {
 // reference to the AppliedTable, and compares the result with what the
 // replayed tables decided. It returns the invariant and the number of
 // duplicates seen.
-func checkI5(epochs []*pb.Epoch, r *Replayed, window int64) (Invariant, int) {
+func checkI5(epochs []*pb.Epoch, r *Replayed, p Params) (Invariant, int) {
+	window := p.DedupeEpochs
+	dedupeWindow := p.DedupeWindow
+	if dedupeWindow <= 0 {
+		dedupeWindow = exec.DefaultDedupeWindow
+	}
+	useTime := false
+	for _, ep := range epochs {
+		if ep.GetClosedUnixNano() != 0 {
+			useTime = true
+			break
+		}
+	}
 	lastApplied := make(map[string]int64)
+	lastTime := make(map[string]int64)
 	var problems []string
 	var duplicates, retried int
 	keyCount := make(map[string]int)
@@ -208,25 +221,44 @@ func checkI5(epochs []*pb.Epoch, r *Replayed, window int64) (Invariant, int) {
 				retried++
 			}
 			at, seen := lastApplied[key]
-			wantDup := seen && ep.GetNumber()-at <= window
+			var wantDup bool
+			if useTime {
+				prev, ok := lastTime[key]
+				wantDup = ok && ep.GetClosedUnixNano()-prev <= dedupeWindow.Nanoseconds()
+			} else {
+				wantDup = seen && ep.GetNumber()-at <= window
+			}
 			got := r.Outcomes[OpID{Epoch: ep.GetNumber(), Index: i}]
 			switch {
 			case wantDup && !got.Duplicate:
-				problems = append(problems, fmt.Sprintf("key %q applied in epoch %d and again in epoch %d, inside the %d-epoch window", key, at, ep.GetNumber(), window))
+				if useTime {
+					problems = append(problems, fmt.Sprintf("key %q applied in epoch %d and again in epoch %d, inside the %s window", key, at, ep.GetNumber(), dedupeWindow))
+				} else {
+					problems = append(problems, fmt.Sprintf("key %q applied in epoch %d and again in epoch %d, inside the %d-epoch window", key, at, ep.GetNumber(), window))
+				}
 			case !wantDup && got.Duplicate:
-				problems = append(problems, fmt.Sprintf("key %q in epoch %d answered as a duplicate but was not applied within %d epochs", key, ep.GetNumber(), window))
+				if useTime {
+					problems = append(problems, fmt.Sprintf("key %q in epoch %d answered as a duplicate but was not applied within %s", key, ep.GetNumber(), dedupeWindow))
+				} else {
+					problems = append(problems, fmt.Sprintf("key %q in epoch %d answered as a duplicate but was not applied within %d epochs", key, ep.GetNumber(), window))
+				}
 			}
 			if got.Duplicate {
 				duplicates++
 			} else {
 				lastApplied[key] = ep.GetNumber()
+				lastTime[key] = ep.GetClosedUnixNano()
 			}
 		}
 	}
 	inv := Invariant{ID: "I5"}
 	if len(problems) == 0 {
 		inv.Pass = true
-		inv.Detail = fmt.Sprintf("%d keys seen again, %d duplicate occurrences, none applied twice within the %d-epoch window", retried, duplicates, window)
+		if useTime {
+			inv.Detail = fmt.Sprintf("%d keys seen again, %d duplicate occurrences, none applied twice within the %s window", retried, duplicates, dedupeWindow)
+		} else {
+			inv.Detail = fmt.Sprintf("%d keys seen again, %d duplicate occurrences, none applied twice within the %d-epoch window", retried, duplicates, window)
+		}
 		return inv, duplicates
 	}
 	sort.Strings(problems)

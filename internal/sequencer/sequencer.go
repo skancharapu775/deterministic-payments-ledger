@@ -51,19 +51,20 @@ type Replica interface {
 // hears "overloaded" immediately.
 const maxQueuedPayments = 1024
 
-// maxApplyBacklog is the floor on committed epochs waiting on the apply
-// loop. Eight epochs is 40ms at the 5ms epoch period. A shorter minimum
-// epoch gap raises the live cap so the same 40ms still fits.
+// maxApplyBacklog is the Milestone 4 apply-backlog count at 5ms epochs.
+// Admission itself uses applyBacklogWindow.
 const maxApplyBacklog = 8
 
-// maxInflightEpochs is the floor on epochs still in Raft and epochs
-// committed but not yet acknowledged by every shard. Twelve epochs is
-// about 60ms at a 5ms epoch, inside the 100ms p99 bar. Apply and send
-// stay in epoch order. A shorter minimum epoch gap raises the live cap
-// so those 60ms still fit.
+// maxInflightEpochs is the Milestone 4 in-flight count at 5ms epochs.
+// Admission itself uses inflightWindow.
 const maxInflightEpochs = 12
 
+// inflightWindow is queued epoch work the sequencer will hold. At 5ms
+// epochs this is 12 epochs, the Milestone 4 value.
 const inflightWindow = 60 * time.Millisecond
+
+// applyBacklogWindow is committed work waiting on the apply loop. At 5ms
+// epochs this is 8 epochs, the Milestone 4 value.
 const applyBacklogWindow = 40 * time.Millisecond
 
 // maxOutstandingPayments caps accepted payments that have not yet been
@@ -255,6 +256,7 @@ type Sequencer struct {
 
 	outstanding atomic.Int64
 	waitingN    atomic.Int64
+	lastCloseNs atomic.Int64
 
 	// offers records every Submit arrival, including payments admission
 	// rejects. The size target uses this rate so a burst of overloaded
@@ -326,8 +328,8 @@ func Start(cfg Config) (*Sequencer, error) {
 	if err != nil {
 		return nil, err
 	}
-	inflightLimit := scaledEpochCap(inflightWindow, cfg.MinEpochGap, maxInflightEpochs)
-	applyLimit := scaledEpochCap(applyBacklogWindow, cfg.MinEpochGap, maxApplyBacklog)
+	inflightLimit := epochSlots(inflightWindow, cfg.MinEpochGap)
+	applyLimit := epochSlots(applyBacklogWindow, cfg.MinEpochGap)
 	s := &Sequencer{
 		cfg:     cfg,
 		log:     log,
@@ -747,15 +749,10 @@ func (s *Sequencer) overloaded() bool {
 	if len(s.inbox) >= maxQueuedPayments {
 		return true
 	}
-	if len(s.inflight) >= s.maxInflight() {
+	if s.inflightBusy() {
 		return true
 	}
-	if s.cfg.Replica != nil && s.cfg.Replica.ApplyBacklog() >= s.maxApply() {
-		return true
-	}
-	// Inflight is released when an epoch commits, before shards reply.
-	// The client wait lives in s.waiting, so admission has to count it.
-	if s.waitingN.Load() >= int64(s.maxInflight()) {
+	if s.applyBusy() {
 		return true
 	}
 	if s.outstanding.Load() >= maxOutstandingPayments {
@@ -956,15 +953,16 @@ func arrivalRate(arrivals []time.Time, now time.Time) float64 {
 	return float64(len(arrivals)-1) / span
 }
 
-// scaledEpochCap keeps an epoch-count limit covering the same wall time
-// when epochs can close faster than the old 5 ms period.
-func scaledEpochCap(window, gap time.Duration, floor int) int {
+// epochSlots is how many epochs fit in window at gap. The inflight channel
+// is sized from the minimum gap so a short epoch can still fill the time
+// window. At 5ms, 60ms is 12 slots and 40ms is 8 slots.
+func epochSlots(window, gap time.Duration) int {
 	if gap <= 0 {
-		gap = defaultMinEpochGap
+		gap = 5 * time.Millisecond
 	}
 	n := int(window / gap)
-	if n < floor {
-		n = floor
+	if n < 1 {
+		n = 1
 	}
 	return n
 }
@@ -990,16 +988,51 @@ func (s *Sequencer) liveEpochGap() time.Duration {
 
 func (s *Sequencer) maxInflight() int {
 	if s.inflightLimit > 0 {
-		return scaledEpochCap(inflightWindow, s.liveEpochGap(), maxInflightEpochs)
+		return epochSlots(inflightWindow, s.liveEpochGap())
 	}
 	return maxInflightEpochs
 }
 
 func (s *Sequencer) maxApply() int {
 	if s.applyLimit > 0 {
-		return scaledEpochCap(applyBacklogWindow, s.liveEpochGap(), maxApplyBacklog)
+		return epochSlots(applyBacklogWindow, s.liveEpochGap())
 	}
 	return maxApplyBacklog
+}
+
+func (s *Sequencer) inflightBusy() bool {
+	n := s.waitingN.Load()
+	if queued := int64(len(s.inflight)); queued > n {
+		n = queued
+	}
+	if s.inflightLimit <= 0 {
+		return n >= int64(maxInflightEpochs)
+	}
+	return time.Duration(n)*s.liveEpochGap() >= inflightWindow
+}
+
+func (s *Sequencer) applyBusy() bool {
+	if s.cfg.Replica == nil {
+		return false
+	}
+	n := s.cfg.Replica.ApplyBacklog()
+	if s.applyLimit <= 0 {
+		return n >= maxApplyBacklog
+	}
+	return time.Duration(n)*s.liveEpochGap() >= applyBacklogWindow
+}
+
+func (s *Sequencer) stampClose() int64 {
+	now := time.Now().UnixNano()
+	for {
+		last := s.lastCloseNs.Load()
+		if now <= last {
+			now = last + 1
+		}
+		if s.lastCloseNs.CompareAndSwap(last, now) {
+			return now
+		}
+	}
 }
 
 func (s *Sequencer) idleGap(rate float64) time.Duration {
@@ -1134,7 +1167,7 @@ func (s *Sequencer) closeEpoch(batch []pending) {
 		num := s.next
 		s.next++
 		s.mu.Unlock()
-		ep = &pb.Epoch{Number: num, Payments: payments, Term: 1}
+		ep = &pb.Epoch{Number: num, Payments: payments, Term: 1, ClosedUnixNano: s.stampClose()}
 		if err := s.RecordCommitted(ep); err != nil {
 			for _, item := range batch {
 				if item.reply != nil {
@@ -1154,7 +1187,7 @@ func (s *Sequencer) closeEpoch(batch []pending) {
 }
 
 func (s *Sequencer) proposeReplicated(batch []pending) {
-	if len(s.inflight) >= s.maxInflight() {
+	if s.inflightBusy() {
 		for _, item := range batch {
 			if item.reply != nil {
 				item.reply <- outcome{reason: "overloaded"}

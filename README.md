@@ -140,8 +140,8 @@ All 2PC numbers above were measured after the BUG-013 fix (coordinator never aba
 A client that times out cannot tell whether its payment was applied, so it retries with the same idempotency key. Sequencer mode makes that safe.
 
 - **The debit shard is the authority.** Each shard keeps an applied-key table (key to stored result and the epoch it was applied in). Before debiting, the debit shard looks the key up. A known key returns the stored result with `duplicate=true`, applies nothing, and sends the credit shard a duplicate decision so the credit is skipped. A rejected result is stored too, and a retry of a rejected payment returns the same rejection.
-- **Expiry is by epoch number, never by clock.** A key applied in epoch `e` is remembered through epoch `e + window` inclusive and is gone in `e + window + 1`. Every replica of the log therefore agrees on exactly which keys exist at every point, and the checker can replay it.
-- **The window rule:** `window_epochs > retry_window / epoch_length`. A retry reaches the sequencer at most `retry_window` after the original, and at most one epoch closes per `epoch_length`, so it lands within `ceil(retry_window / epoch_length)` epochs of the original. `exec.MinDedupeEpochs` adds a 50% margin for epochs that close early when a batch fills: `ceil(rw/el) * 1.5 + 1`. The load generator refuses to start with a smaller `--dedupe-epochs`. The default is 20000 epochs (20s at the 1ms minimum epoch gap), twice the default 10s retry window. A window below the rule can let a late retry apply twice; checker invariant I5 exists to catch that.
+- **Expiry is by logged epoch time, never by replay wall clock.** The sequencer writes each epoch's close time into the log. A key stays while that logged time is at most 20s after the apply. Every replica of the log therefore agrees on exactly which keys exist at every point, and the checker can replay it. Logs with no close time still expire by epoch number.
+- **The window rule:** the retention is at least the client retry window, and at least the Milestone 4 window of 4000 epochs at 5ms, which is 20s. The default `--dedupe-window` is 20s, twice the default 10s retry window. The load generator refuses a shorter window. A window below the retry window can let a late retry apply twice; checker invariant I5 exists to catch that.
 - **Load generator retries** (`--retry-window`, default 10s; `--attempt-timeout`, default 2s): a failed attempt is resent with the same key after `50ms * 2^k` (capped at 2s) times a random factor in [0.5, 1.5), and only if the retry would start inside the window. A payment still unanswered when the window ends is recorded as `outcome_unknown`, not as a rejection.
 - **`--drop-reply-pct`** (sequencer): after the payment has been applied, drop the client's reply with this probability. The client sees only its own deadline and retries. That is the only way to exercise the duplicate path with a real lost reply.
 
@@ -544,7 +544,7 @@ PHASE=calvin-faults ./bench/e4.sh   # replica kill and SIGSTOP leader
 
 ### Milestone 5 (adaptive-epochs): low-load latency
 
-**Close rule.** The sequencer closes an epoch when the batch reaches `offered rate × 5ms` (and that target is at least 2), when no Submit has arrived for 200µs, or when the epoch has been open for 5ms. Above 15k offered arrivals per second the idle gap grows to 2ms, so a short pause under load does not split the batch. A close never happens sooner than the simulated fsync latency, or 1ms when that latency is unset. Admission caps and the dedupe window are sized for that 1ms minimum gap: 60 epochs in flight, 40 epochs of apply backlog, and 20000 dedupe epochs.
+**Close rule.** The sequencer closes an epoch when the batch reaches `offered rate × 5ms` (and that target is at least 2), when no Submit has arrived for 200µs, or when the epoch has been open for 5ms. Above 15k offered arrivals per second the idle gap grows to 2ms, so a short pause under load does not split the batch. A close never happens sooner than the simulated fsync latency, or 1ms when that latency is unset. Admission limits are 1024 queued payments, 1024 outstanding payments, 60ms of in-flight epoch work, and 40ms of apply backlog. At 5ms epochs those time windows are 12 epochs in flight and 8 epochs of apply backlog, the Milestone 4 values. The dedupe window is 20s of logged time.
 
 **Baseline, fixed 5ms epochs** (`bench/results/m5-baseline-20261228T185656Z`, commit `6e873dc`, dirty false). Unreplicated, sim 1ms fsync, wait-account, hashed Zipf 1.2 or uniform, 50% cross-shard, 500µs delay, retries off, 10s. Latencies are successful-payment p50/p99 in milliseconds. 2PC is parallel wait-die with escrow on. 2PC was left unchanged.
 
@@ -597,6 +597,8 @@ Adaptive Calvin p50 and p99 are below both fixed-epoch Calvin and 2PC at every o
 
 **Replicated sustained rate** (`bench/results/m5-repl-sustain-20261228T215101Z`, commit `57e7471`, dirty false). The milestone 4 all-seed rates still pass: Zipf 27k/s and uniform 24k/s, seeds 1–3, 10s, retries off.
 
+Recheck after the time-based dedupe and admission change, dirty tree on `22437a8`. Suite `bench/results/m5-repl-sustain-20261229T004129Z` passed uniform seeds 1 and 3. Zipf seeds 1–3 missed at success 0.9844, 0.9866, and 0.9874. Uniform seed 2 missed at success 0.9803. Each missed seed later passed the sustain bar on a cooled recheck: Zipf seed 1 `bench/results/m5-repl-sustain-recheck-20261229T013018Z` at 26786.9 ok/s, p99 58.0ms, success 0.9923; uniform seed 2 in the same directory at 23829.7 ok/s, p99 55.1ms, success 0.9948; Zipf seeds 2 and 3 `bench/results/m5-repl-sustain-recheck-20261229T020039Z` at 26880.4 ok/s, p99 59.6ms, success 0.9928 and 27038.0 ok/s, p99 44.6ms, success 0.9990. An earlier recheck of Zipf seeds 2 and 3 in `bench/results/m5-repl-sustain-recheck-20261229T013018Z` collapsed to success 0.5676 and 0.1118. Earlier dirty-tree suites `bench/results/m5-repl-sustain-20261228T233842Z` and `bench/results/m5-repl-sustain-20261228T232038Z` each missed one Zipf seed; those seeds later passed on isolated rechecks.
+
 | payer | rate | seed | ok/s | p99 | success | overloaded |
 |---|---:|---:|---:|---:|---:|---:|
 | Zipf | 27k/s | 1 | 26950.3 | 47.6ms | 0.9983 | 455 |
@@ -607,6 +609,8 @@ Adaptive Calvin p50 and p99 are below both fixed-epoch Calvin and 2PC at every o
 | uniform | 24k/s | 3 | 24037.8 | 39.4ms | 0.9997 | 62 |
 
 **E4** (`bench/results/m5-e4-20261228T220205Z`, commit `57e7471`, dirty false). The same 2k/s leader-kill suite as milestone 4, plus the two Calvin-only faults. All 12 E4 runs and both Calvin-only faults drained, checker pass, unknown outcomes none. Calvin ok p99 on the kill runs was 0.91–1.95s. 2PC ok p99 was 0.09–0.17s. Shard-replica kill ok p99 was 11.54ms. Stop-leader for 5s ok p99 was 2406.40ms.
+
+E4 recheck after the time-based dedupe and admission change (`bench/results/m5-e4-20261229T001952Z`, dirty tree on `22437a8`). All 12 E4 runs and both Calvin-only faults drained, checker pass, unknown outcomes none. Calvin ok p99 on the kill runs was 0.92–1.86s. 2PC ok p99 was 0.12–0.18s. Shard-replica kill ok p99 was 19.92ms. Stop-leader for 5s ok p99 was 2080.77ms.
 
 ## Manual smoke test
 

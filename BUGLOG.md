@@ -504,4 +504,25 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - What I learned:
 - Status: resolved
 
+## BUG-050: dedupe window shrank with shorter epochs
+- Date / milestone: 2026-12-28 / adaptive-epochs
+- Symptom: Idempotency keys expired after a count of epochs. Adaptive close can emit an epoch every 1ms, so a window sized in epochs covers less real time than the same count at 5ms. A slow retry could then miss the stored result and apply again.
+- How it was found: Review of the E4 fix on adaptive-epochs. The branch default was 20000 epochs, which is 20s only while epochs stay at the 1ms minimum gap.
+- Root cause: `AppliedTable.Expire` dropped keys by epoch number. Epoch length is no longer fixed, so an epoch count is not a retention bound.
+- Fix: Sequencer shards expire keys after 20s of logged epoch close time, at least as long as the Milestone 4 window of 4000 epochs at 5ms. A retry after 20s at 1ms epochs returns the stored result.
+- Invariant protected: I5
+- What I learned:
+- Status: resolved
+
+## BUG-051: admission caps were still epoch counts
+- Date / milestone: 2026-12-28 / adaptive-epochs
+- Symptom: In-flight and apply-backlog limits were epoch counts scaled from a live gap. The configured values changed meaning when epoch length changed, even though the Milestone 4 limits were 12 in flight and 8 of apply backlog at 5ms.
+- How it was found: Review of the E4 fix on adaptive-epochs.
+- Root cause: Admission compared queue lengths with epoch-count caps derived from 60ms and 40ms windows.
+- Fix: Admission limits are 1024 queued payments, 1024 outstanding payments, 60ms of in-flight epoch work, and 40ms of apply backlog. At 5ms epochs those windows are 12 and 8, the Milestone 4 values.
+- Invariant protected: none
+- What I learned:
+- Status: resolved
+
+
 

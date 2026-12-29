@@ -30,10 +30,12 @@ type Payment struct {
 }
 
 // Epoch is a numbered batch. Numbers increase by one with no gaps.
+// ClosedUnixNano is the sequencer close time written into the log.
 type Epoch struct {
-	Number   int64
-	Term     uint64
-	Payments []Payment
+	Number         int64
+	Term           uint64
+	ClosedUnixNano int64
+	Payments       []Payment
 }
 
 // PayResult is the outcome of one payment, reported by the payer's shard.
@@ -192,9 +194,12 @@ type Engine struct {
 	drawn             map[string]bool  // account -> a debit touched this slice since the last request
 	lastAsk           map[string]int64 // account -> epoch of the last request
 	lastEpoch         int64
-	// DedupeEpochs is how many epochs an idempotency key is remembered.
-	// Expiry is by epoch number, so every replica of the log agrees on it.
+	// DedupeEpochs is the fallback window for epochs with no close time.
+	// DedupeWindow is the retention used when the epoch log carries a close
+	// timestamp. Both are driven by the log, so every replica agrees.
 	DedupeEpochs int64
+	DedupeWindow time.Duration
+	epochTime    int64
 	decisions    *decisionBox
 	pending      map[int][]Decision
 	// WaitMode is "shard" or "account". Shard mode waits for a missing
@@ -219,8 +224,11 @@ type Engine struct {
 type Options struct {
 	// Overrides replaces the starting balance of the named accounts.
 	Overrides map[string]int64
-	// DedupeEpochs is the idempotency-key window; zero uses the default.
+	// DedupeEpochs is the fallback idempotency-key window; zero uses the default.
 	DedupeEpochs int64
+	// DedupeWindow is how long a timestamped epoch log remembers a key.
+	// Zero uses exec.DefaultDedupeWindow.
+	DedupeWindow time.Duration
 	// RebalanceThreshold enables on-demand rebalance requests; see Engine.
 	RebalanceThreshold float64
 	// RebalanceCooldownEpochs is the least number of epochs between requests
@@ -261,6 +269,10 @@ func NewEngineWith(shardID, numShards, accountsPerShard int, startingBalance int
 	if window <= 0 {
 		window = exec.DefaultDedupeEpochs
 	}
+	dedupeWindow := opts.DedupeWindow
+	if dedupeWindow <= 0 {
+		dedupeWindow = exec.DefaultDedupeWindow
+	}
 	cooldown := opts.RebalanceCooldownEpochs
 	if cooldown <= 0 {
 		cooldown = DefaultRebalanceCooldown
@@ -275,6 +287,7 @@ func NewEngineWith(shardID, numShards, accountsPerShard int, startingBalance int
 		State:        st,
 		Table:        escrow.NewTable(numShards),
 		DedupeEpochs: window,
+		DedupeWindow: dedupeWindow,
 
 		RebalanceThreshold: opts.RebalanceThreshold,
 		RebalanceCooldown:  cooldown,
@@ -389,7 +402,12 @@ func (e *Engine) DeliverDecision(d Decision) {
 // result, applies nothing, and sends the credit shard a duplicate decision so
 // the credit is skipped.
 func (e *Engine) ApplyEpoch(ep Epoch) []PayResult {
-	e.State.Applied.Expire(ep.Number, e.DedupeEpochs)
+	e.epochTime = ep.ClosedUnixNano
+	if ep.ClosedUnixNano != 0 {
+		e.State.Applied.ExpireBefore(ep.ClosedUnixNano, e.DedupeWindow)
+	} else {
+		e.State.Applied.Expire(ep.Number, e.DedupeEpochs)
+	}
 	e.lastEpoch = ep.Number
 	e.lastWait = WaitStats{}
 	e.waitDir = 0
@@ -513,7 +531,7 @@ func (e *Engine) applyTransfer(epoch int64, idx int32, p Payment) (PayResult, bo
 		}
 		res := escrow.ApplyLocal(e.State, e.Table, p.From, p.To, p.Amount)
 		e.noteDraw(p.From)
-		e.State.Applied.Record(p.Key, res.OK, res.Reason, epoch)
+		e.State.Applied.RecordAt(p.Key, res.OK, res.Reason, epoch, e.epochTime)
 		return PayResult{Index: idx, OK: res.OK, Reason: res.Reason}, true
 	case r.Debit == e.ShardID:
 		d := Decision{Epoch: epoch, Index: idx, From: p.From, To: p.To, Amount: p.Amount}
@@ -525,7 +543,7 @@ func (e *Engine) applyTransfer(epoch int64, idx int32, p Payment) (PayResult, bo
 		}
 		res := escrow.Debit(e.State, e.Table, p.From, p.Amount)
 		e.noteDraw(p.From)
-		e.State.Applied.Record(p.Key, res.OK, res.Reason, epoch)
+		e.State.Applied.RecordAt(p.Key, res.OK, res.Reason, epoch, e.epochTime)
 		d.OK, d.Reason = res.OK, res.Reason
 		e.bufferDecision(r.Credit, d)
 		e.noteDir(1)

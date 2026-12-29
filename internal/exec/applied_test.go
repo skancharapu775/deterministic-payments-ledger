@@ -77,6 +77,20 @@ func TestAppliedTableReappliedKeyKeepsNewEntry(t *testing.T) {
 	}
 }
 
+func TestAppliedTableRemembersThroughTimeWindow(t *testing.T) {
+	tab := NewAppliedTable()
+	t0 := int64(1_000_000_000)
+	tab.RecordAt("k", true, "", 1, t0)
+	tab.ExpireBefore(t0+DefaultDedupeWindow.Nanoseconds(), DefaultDedupeWindow)
+	if _, ok := tab.Lookup("k"); !ok {
+		t.Fatal("key expired at the window edge")
+	}
+	tab.ExpireBefore(t0+DefaultDedupeWindow.Nanoseconds()+1, DefaultDedupeWindow)
+	if _, ok := tab.Lookup("k"); ok {
+		t.Fatal("key survived past the time window")
+	}
+}
+
 func TestMinDedupeEpochsExceedsRetryWindowInEpochs(t *testing.T) {
 	// 10s window, 1ms minimum epoch gap: 10000 epochs, so the minimum must
 	// exceed it with a margin, and the default must clear the minimum.

@@ -358,7 +358,7 @@ func (s *Server) ExchangeChecks(ctx context.Context, batch *pb.DecisionBatch) (*
 // EpochFromProto converts a logged epoch into the engine's form. The shards
 // and any replay of the epoch log use this one conversion.
 func EpochFromProto(ep *pb.Epoch) Epoch {
-	converted := Epoch{Number: ep.GetNumber(), Term: ep.GetTerm()}
+	converted := Epoch{Number: ep.GetNumber(), Term: ep.GetTerm(), ClosedUnixNano: ep.GetClosedUnixNano()}
 	for _, p := range ep.GetPayments() {
 		converted.Payments = append(converted.Payments, Payment{
 			Key:       p.GetIdempotencyKey(),

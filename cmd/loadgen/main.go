@@ -42,7 +42,8 @@ func main() {
 	maxDrain := flag.Duration("max-drain", 60*time.Second, "stop waiting for in-flight requests this long after the load window and mark the run saturated; 0 waits forever")
 	retryWindow := flag.Duration("retry-window", 10*time.Second, "sequencer mode: retry a failed transfer with the same key for this long, then count it as an unknown outcome; 0 disables retries")
 	attemptTimeout := flag.Duration("attempt-timeout", 2*time.Second, "sequencer mode: per-attempt deadline when retrying")
-	dedupeEpochs := flag.Int64("dedupe-epochs", exec.DefaultDedupeEpochs, "the shards' dedupe window, checked against retry-window and recorded")
+	dedupeEpochs := flag.Int64("dedupe-epochs", exec.DefaultDedupeEpochs, "the shards' fallback dedupe window, recorded")
+	dedupeWindow := flag.Duration("dedupe-window", exec.DefaultDedupeWindow, "the shards' dedupe retention, checked against retry-window and recorded")
 	dropReplyPct := flag.Float64("drop-reply-pct", 0, "the sequencer's reply drop rate, recorded in the result config")
 	escrowMode := flag.String("escrow", "", "the escrow mode the sequencer runs, recorded in the result config")
 	hotAccounts := flag.Int("hot-accounts", 0, "the number of hot accounts, recorded in the result config")
@@ -99,15 +100,9 @@ func main() {
 	}
 
 	if execMode == loadgen.ModeSequencer && *retryWindow > 0 {
-		// Adaptive close can emit an epoch every 1ms, even when the cap is
-		// --epoch-ms. The dedupe check uses that shorter gap.
-		epochLen := time.Duration(*epochMs) * time.Millisecond
-		if epochLen <= 0 || epochLen > time.Millisecond {
-			epochLen = time.Millisecond
-		}
-		if min := exec.MinDedupeEpochs(*retryWindow, epochLen); *dedupeEpochs < min {
-			log.Fatalf("loadgen: --dedupe-epochs=%d is below %d, the minimum for retry-window %s at %s epochs (window_epochs > retry_window / epoch_length); a late retry could apply twice",
-				*dedupeEpochs, min, *retryWindow, epochLen)
+		if *dedupeWindow < *retryWindow {
+			log.Fatalf("loadgen: --dedupe-window=%s is shorter than retry-window %s; a late retry could apply twice",
+				*dedupeWindow, *retryWindow)
 		}
 	}
 

@@ -157,7 +157,7 @@ func (s *Server) DumpState(ctx context.Context, _ *pb.Empty) (*pb.State, error) 
 	if len(res.Applied) > 0 {
 		st.Applied = make(map[string]*pb.AppliedRecord, len(res.Applied))
 		for k, v := range res.Applied {
-			st.Applied[k] = &pb.AppliedRecord{Ok: v.OK, Reason: v.Reason, Epoch: v.Epoch}
+			st.Applied[k] = &pb.AppliedRecord{Ok: v.OK, Reason: v.Reason, Epoch: v.Epoch, AppliedUnixNano: v.AppliedAt}
 		}
 	}
 	s.termMu.Lock()

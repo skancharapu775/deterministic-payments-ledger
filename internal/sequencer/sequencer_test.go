@@ -520,27 +520,47 @@ func TestOfferedRateIgnoresRejectedArrivals(t *testing.T) {
 }
 
 func TestAdmissionCapsCoverTheMinimumEpochGap(t *testing.T) {
-	if got := scaledEpochCap(inflightWindow, time.Millisecond, maxInflightEpochs); got != 60 {
-		t.Fatalf("1ms inflight cap = %d, want 60", got)
+	if inflightWindow != 60*time.Millisecond || applyBacklogWindow != 40*time.Millisecond {
+		t.Fatalf("admission windows = %s/%s, want 60ms/40ms", inflightWindow, applyBacklogWindow)
 	}
-	if got := scaledEpochCap(applyBacklogWindow, time.Millisecond, maxApplyBacklog); got != 40 {
-		t.Fatalf("1ms apply cap = %d, want 40", got)
+	if epochSlots(inflightWindow, 5*time.Millisecond) != maxInflightEpochs {
+		t.Fatalf("5ms inflight slots = %d, want Milestone 4 value %d", epochSlots(inflightWindow, 5*time.Millisecond), maxInflightEpochs)
 	}
-	if got := scaledEpochCap(inflightWindow, 5*time.Millisecond, maxInflightEpochs); got != 12 {
-		t.Fatalf("5ms inflight cap = %d, want 12", got)
+	if epochSlots(applyBacklogWindow, 5*time.Millisecond) != maxApplyBacklog {
+		t.Fatalf("5ms apply slots = %d, want Milestone 4 value %d", epochSlots(applyBacklogWindow, 5*time.Millisecond), maxApplyBacklog)
+	}
+	if maxQueuedPayments != 1024 || maxOutstandingPayments != 1024 {
+		t.Fatalf("payment caps = %d/%d, want 1024/1024", maxQueuedPayments, maxOutstandingPayments)
 	}
 
 	s := &Sequencer{
 		cfg:           Config{EpochMs: 5, MinEpochGap: time.Millisecond},
-		inflightLimit: 60,
-		applyLimit:    40,
+		inflightLimit: epochSlots(inflightWindow, time.Millisecond),
+		applyLimit:    epochSlots(applyBacklogWindow, time.Millisecond),
+		inflight:      make(chan struct{}, 60),
 	}
 	s.epochGapNs.Store(int64(time.Millisecond))
 	if s.maxInflight() != 60 || s.maxApply() != 40 {
-		t.Fatalf("1ms live caps = %d/%d, want 60/40", s.maxInflight(), s.maxApply())
+		t.Fatalf("1ms live slots = %d/%d, want 60/40", s.maxInflight(), s.maxApply())
+	}
+	s.waitingN.Store(59)
+	if s.inflightBusy() {
+		t.Fatal("59ms of queued work should still admit at a 1ms gap")
+	}
+	s.waitingN.Store(60)
+	if !s.inflightBusy() {
+		t.Fatal("60ms of queued work should reject")
 	}
 	s.epochGapNs.Store(int64(5 * time.Millisecond))
 	if s.maxInflight() != 12 || s.maxApply() != 8 {
-		t.Fatalf("5ms live caps = %d/%d, want 12/8", s.maxInflight(), s.maxApply())
+		t.Fatalf("5ms live slots = %d/%d, want 12/8", s.maxInflight(), s.maxApply())
+	}
+	s.waitingN.Store(11)
+	if s.inflightBusy() {
+		t.Fatal("11 epochs at 5ms should still admit")
+	}
+	s.waitingN.Store(12)
+	if !s.inflightBusy() {
+		t.Fatal("12 epochs at 5ms should reject, matching Milestone 4")
 	}
 }

@@ -91,6 +91,9 @@ message AppliedRecord {
   bool ok = 1;
   string reason = 2;
   int64 epoch = 3;
+  // applied_unix_nano is the logged close time of the epoch that applied
+  // the key. Expiry uses this stamp, not the epoch number.
+  int64 applied_unix_nano = 4;
 }
 
 // State is a shard's deterministic state. slices holds this shard's slice of
@@ -149,6 +152,10 @@ message Epoch {
   uint64 term = 3;
   // proposal_id matches a leader's in-flight proposal to its commit.
   uint64 proposal_id = 4;
+  // closed_unix_nano is the sequencer's close time for this epoch. It is
+  // written into the log so every shard and the checker expire idempotency
+  // keys by the same elapsed time, independent of epoch length.
+  int64 closed_unix_nano = 5;
 }
 
 message FetchEpochsRequest {
