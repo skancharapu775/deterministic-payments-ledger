@@ -13,6 +13,32 @@ func TestCheck2PCI5AllowsSameKeyOnTwoShards(t *testing.T) {
 	}
 }
 
+func TestOldGlobalI5FlagsCrossShardKey(t *testing.T) {
+	// daf4b3d and 0f5157b counted a client key once across every shard.
+	// The seed-3 bisect logs held "3-1" and "3-17" once on each participant.
+	logs := [][]map[string]any{
+		{{"kind": "committed", "key": "3-1", "txn": "c0-3"}},
+		{{"kind": "committed", "key": "3-1", "txn": "c0-3"}},
+	}
+	seen := map[string]int{}
+	failed := false
+	for _, recs := range logs {
+		for _, rec := range recs {
+			key, _ := rec["key"].(string)
+			seen[key]++
+			if seen[key] == 2 {
+				failed = true
+			}
+		}
+	}
+	if !failed {
+		t.Fatal("old global I5 did not flag the cross-shard key")
+	}
+	if inv := Check2PCI5(logs); !inv.Pass {
+		t.Fatalf("per-shard I5 rejected a paired commit: %s", inv.Detail)
+	}
+}
+
 func TestCheck2PCI5CatchesSameShardReplay(t *testing.T) {
 	logs := [][]map[string]any{
 		{

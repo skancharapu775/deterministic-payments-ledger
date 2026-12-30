@@ -504,4 +504,14 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - What I learned:
 - Status: resolved
 
+## BUG-050: seed-3 bisect I5 failures were a cross-shard key counted twice
+- Date / milestone: 2026-12-30 / twopc-lean-recovery
+- Symptom: The Zipf 16k seed-3 bisect runs on `daf4b3d` and `0f5157b` failed I5: `key "3-1" applied twice (shard 1)` and `key "3-17" applied twice (shard 1)`. I2 totals still matched.
+- How it was found: Recheck of those bisect checker files against the shard logs in `bench/results/bisect-seed3-daf4b3d-20261230T152851Z` and `bench/results/bisect-seed3-0f5157b-20261230T152608Z`.
+- Root cause: No retry or recovery path re-applied a committed transfer. Key `3-1` is txn `c0-3`, committed once on shard 0 and once on shard 1. Key `3-17` is txn `c0-10`, committed once on shard 0 and once on shard 1. `daf4b3d` already made Commit idempotent by txn id. The checker on those commits counted each client key once across every shard, so the payee's copy of a cross-shard key looked like a second apply. BUG-024 recorded the same false positive. The per-shard I5 fix is `fcdc712`, which is on main and on this branch. The bisect built the checker from the commit under test, so `daf4b3d` and `0f5157b` still ran the global count. `0f5157b` is before `fcdc712`.
+- Fix: I5 keys on `(shard, key)`. `TestOldGlobalI5FlagsCrossShardKey` reproduces the old count. `TestRetriedAndInquiryCommitApplyOnce` retries Commit after the shard has committed and races a live Commit with an inquiry-driven Commit; each side applies once and per-shard I5 passes.
+- Invariant protected: I5
+- What I learned:
+- Status: resolved
+
 
