@@ -59,6 +59,7 @@ type Server struct {
 
 	coordMu       sync.Mutex
 	coordAddrs    []string
+	coordIDs      []string
 	coordConns    []*grpc.ClientConn
 	coordClients  []pb.CoordinatorClient
 	maxHold       int64

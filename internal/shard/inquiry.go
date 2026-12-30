@@ -2,6 +2,7 @@ package shard
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"google.golang.org/grpc"
@@ -28,13 +29,15 @@ func (s *Server) SetCoordinators(addrs []string) {
 	defer s.coordMu.Unlock()
 	s.closeCoordinatorsLocked()
 	s.coordAddrs = append([]string(nil), addrs...)
+	s.coordIDs = make([]string, 0, len(addrs))
 	s.coordClients = make([]pb.CoordinatorClient, 0, len(addrs))
 	s.coordConns = make([]*grpc.ClientConn, 0, len(addrs))
-	for _, addr := range addrs {
+	for i, addr := range addrs {
 		conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
 		if err != nil {
 			continue
 		}
+		s.coordIDs = append(s.coordIDs, fmt.Sprintf("c%d", i))
 		s.coordConns = append(s.coordConns, conn)
 		s.coordClients = append(s.coordClients, pb.NewCoordinatorClient(conn))
 	}
@@ -46,6 +49,7 @@ func (s *Server) closeCoordinatorsLocked() {
 	}
 	s.coordConns = nil
 	s.coordClients = nil
+	s.coordIDs = nil
 }
 
 // watchPrepared asks the coordinator after a timeout if this prepare still
@@ -137,11 +141,37 @@ func (s *Server) stopWatch(txn string) {
 	}
 }
 
+func txnOwner(txn string) string {
+	for i := len(txn) - 1; i >= 0; i-- {
+		if txn[i] == '-' {
+			if i == 0 {
+				return ""
+			}
+			return txn[:i]
+		}
+	}
+	return ""
+}
+
 func (s *Server) askCoordinator(txn, account string) (string, bool) {
 	s.coordMu.Lock()
 	clients := append([]pb.CoordinatorClient(nil), s.coordClients...)
+	ids := append([]string(nil), s.coordIDs...)
 	s.coordMu.Unlock()
-	for _, client := range clients {
+	owner := txnOwner(txn)
+	askedOwner := false
+	sawUnknown := false
+	for i, client := range clients {
+		id := ""
+		if i < len(ids) {
+			id = ids[i]
+		}
+		if owner != "" && id != "" && id != owner {
+			continue
+		}
+		if owner != "" && id == owner {
+			askedOwner = true
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 		ack, err := client.QueryTxn(ctx, &pb.TxnAccount{TxnId: txn, Account: account})
 		cancel()
@@ -149,12 +179,20 @@ func (s *Server) askCoordinator(txn, account string) (string, bool) {
 			continue
 		}
 		if ack.GetReason() == "unknown" {
-			return "unknown", true
+			// A non-owner does not know this transaction. Keep looking.
+			sawUnknown = true
+			continue
 		}
 		if ack.GetOk() {
 			return "commit", true
 		}
 		return "abort", true
+	}
+	if owner != "" && !askedOwner {
+		return "", false
+	}
+	if sawUnknown {
+		return "unknown", true
 	}
 	return "", false
 }

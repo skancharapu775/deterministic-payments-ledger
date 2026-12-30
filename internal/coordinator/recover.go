@@ -145,6 +145,9 @@ func (c *Coordinator) FinishRecovery() error {
 		if d.kind != "commit" && d.kind != "ack" {
 			continue
 		}
+		if !c.owns(txn) {
+			continue
+		}
 		committed[txn] = struct{}{}
 		if d.ack {
 			continue
@@ -166,6 +169,9 @@ func (c *Coordinator) FinishRecovery() error {
 	for _, txn := range c.recoverOrder {
 		d := c.recoverByTxn[txn]
 		if d.kind != "prepare" {
+			continue
+		}
+		if !c.owns(txn) {
 			continue
 		}
 		if _, ok := committed[txn]; ok {
@@ -191,6 +197,12 @@ func (c *Coordinator) presumedAbortPrepared(ctx context.Context, committed map[s
 				continue
 			}
 			if _, ok := committed[txn]; ok {
+				continue
+			}
+			// Another coordinator owns this prepare. Its live process or
+			// its own recovery resolves it. Aborting it here can undo a
+			// commit that coordinator is still sending.
+			if !c.owns(txn) {
 				continue
 			}
 			orphans[txn] = prep.GetAccount()
@@ -257,6 +269,19 @@ func (c *Coordinator) QueryTxn(ctx context.Context, req *pb.TxnAccount) (*pb.Txn
 	default:
 		return &pb.TxnAck{Ok: false, Reason: "unknown"}, nil
 	}
+}
+
+// txnOwner is the coordinator id tagged on the transaction id ("c0-17").
+func txnOwner(txn string) string {
+	i := strings.LastIndex(txn, "-")
+	if i <= 0 {
+		return ""
+	}
+	return txn[:i]
+}
+
+func (c *Coordinator) owns(txn string) bool {
+	return txnOwner(txn) == c.id
 }
 
 func (c *Coordinator) remember(txn, kind string) {

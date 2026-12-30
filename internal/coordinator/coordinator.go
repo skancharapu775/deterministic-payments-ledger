@@ -227,10 +227,12 @@ func (c *Coordinator) crossShard(ctx context.Context, req *pb.TransferRequest, f
 	committing := false
 	defer func() {
 		if !committing {
-			// Presumed abort: the decision is not logged. Both participants
-			// are aborted together, and each abort is retried until the shard answers.
-			abortCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-			defer cancel()
+			// Record abort before the Abort RPCs so a concurrent inquiry
+			// cannot see "unknown" and later observe a commit of this txn.
+			c.remember(txn, "abort")
+			// Live abort retries until the shard answers. A 10s cutoff
+			// left locks held after wait-die death or a canceled prepare.
+			abortCtx := context.WithoutCancel(ctx)
 			var aborts sync.WaitGroup
 			aborts.Add(2)
 			go func() {
@@ -309,6 +311,12 @@ func (c *Coordinator) crossShard(ctx context.Context, req *pb.TransferRequest, f
 		// The client gave up while we held both locks. Release them
 		// rather than commit a transfer nobody is waiting for.
 		return nil, false, status.FromContextError(err).Err()
+	}
+	c.mu.Lock()
+	decided := c.decided[txn]
+	c.mu.Unlock()
+	if decided == "abort" {
+		return &pb.TransferResult{Ok: false, Reason: "aborted"}, false, nil
 	}
 
 	// Both prepares succeeded, so the transfer is decided. Finish both

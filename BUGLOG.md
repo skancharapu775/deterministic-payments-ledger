@@ -444,4 +444,44 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - What I learned:
 - Status: resolved
 
+## BUG-044: coordinator recovery presumed-aborted another coordinator's prepares
+- Date / milestone: 2026-12-30 / twopc-lean-recovery
+- Symptom: Restarting one coordinator could abort prepares owned by the other coordinator, including transactions whose commits were still in flight.
+- How it was found: Safety review of presumed-abort recovery after the seed-3 diagnosis. `ListPrepared` returns every yes-vote on the shard.
+- Root cause: Recovery treated every prepared lock with no commit in this coordinator's log as an orphan. Transaction ids are tagged `c0-N` / `c1-N`, but recovery ignored the tag. This bug has been on main since Milestone 4 (`daf4b3d`).
+- Fix: Recovery presumed-aborts only transactions whose id is owned by this coordinator. Prepares owned by the other coordinator are left for that coordinator or its own recovery.
+- Invariant protected: I2, ATOMIC
+- What I learned:
+- Status: resolved
+
+## BUG-045: inquiry treated a non-owner "unknown" as the end of the search
+- Date / milestone: 2026-12-30 / twopc-lean-recovery
+- Symptom: A prepared lock could keep waiting, or act on the wrong coordinator, because the first coordinator to answer "unknown" stopped the query.
+- How it was found: Same safety review. `askCoordinator` returned `"unknown"` on the first unknown answer.
+- Root cause: Inquiry asked coordinators in address order and treated any unknown as authoritative. A non-owner does not know the transaction. This bug has been on main since Milestone 4 (`daf4b3d`).
+- Fix: Inquiry asks the owning coordinator named by the transaction id. Unknown from a non-owner does not stop the search.
+- Invariant protected: I2
+- What I learned:
+- Status: resolved
+
+## BUG-046: a live abort was invisible to QueryTxn and could stop after 10s
+- Date / milestone: 2026-12-30 / twopc-lean-recovery
+- Symptom: After wait-die death, a failed prepare, or a canceled prepare, QueryTxn still answered "unknown". Live Abort also gave up after 10s, which could leave a lock held.
+- How it was found: Safety review of the abort path. The live coordinator remembered `"prepare"` and never recorded `"abort"`.
+- Root cause: The abort decision lived only in the Abort RPCs. Inquiry could not learn abort, and a 10s abort timeout could abandon the release. This bug has been on main since Milestone 4 (`daf4b3d`).
+- Fix: The coordinator records `"abort"` in `decided` before sending Abort, refuses to commit that transaction afterward, and retries live Abort until the shard answers.
+- Invariant protected: I2, ATOMIC
+- What I learned:
+- Status: resolved
+
+## BUG-047: the 2PC checker did not pair debit with credit
+- Date / milestone: 2026-12-30 / twopc-lean-recovery
+- Symptom: A debit without its credit, or a credit without its debit, was only visible if I2's total moved. The checker did not pair the two sides of a cross-shard commit.
+- How it was found: Safety review of `cmd/check` in 2PC mode. I3 said I2 covers conservation; I5 only checked per-shard double applies.
+- Root cause: No invariant grouped committed shard-log records by transaction id. This gap has been on main since Milestone 4, when 2PC shard logs started recording commit keys.
+- Fix: ATOMIC pairs every cross-shard commit by txn id and requires exactly two sides. The checker fails a half-applied transaction even if some other error left the total unchanged.
+- Invariant protected: ATOMIC
+- What I learned:
+- Status: resolved
+
 
