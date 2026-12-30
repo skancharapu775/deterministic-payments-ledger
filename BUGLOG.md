@@ -474,6 +474,16 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - What I learned:
 - Status: resolved
 
+## BUG-048: prepared-lock holds recorded no transaction timeline
+- Date / milestone: 2026-12-30 / twopc-lean-recovery
+- Symptom: A 4.17s shard-0 hold on the lean-recovery seed-3 run could not be tied to a transaction. `holds.json` stored only the maximum and the total.
+- How it was found: Seed-3 diagnosis on `twopc-lean-recovery`. Shard prepare and commit logs have no timestamps.
+- Root cause: Hold recording kept durations only. The events that make up a hold were not written down.
+- Fix: Each shard records the longest hold with txn id and timestamps for prepare received, PREPARED durable, vote sent, commit or abort received, and release. The coordinator ack record carries decision-durable and commit-sent timestamps.
+- Invariant protected: none
+- What I learned:
+- Status: resolved
+
 ## BUG-047: the 2PC checker did not pair debit with credit
 - Date / milestone: 2026-12-30 / twopc-lean-recovery
 - Symptom: A debit without its credit, or a credit without its debit, was only visible if I2's total moved. The checker did not pair the two sides of a cross-shard commit.

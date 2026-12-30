@@ -337,6 +337,8 @@ func (c *Coordinator) crossShard(ctx context.Context, req *pb.TransferRequest, f
 	c.remember(txn, "commit")
 	committing = true
 	commitCtx := context.WithoutCancel(ctx)
+	decisionNS := time.Now().UnixNano()
+	commitSentNS := decisionNS
 	// Both shards already voted yes. Send the two commits together; each
 	// one is still retried until that shard answers.
 	var c1, c2 *pb.TxnAck
@@ -354,7 +356,10 @@ func (c *Coordinator) crossShard(ctx context.Context, req *pb.TransferRequest, f
 	if c.decision != nil {
 		// The ack rides the next group-commit batch. Recovery treats a
 		// missing ack as an unacked commit and resends; Commit is idempotent.
-		_ = c.decision.AppendNoSync(map[string]any{"kind": "ack", "txn": txn, "from": req.GetFrom(), "to": req.GetTo()})
+		_ = c.decision.AppendNoSync(map[string]any{
+			"kind": "ack", "txn": txn, "from": req.GetFrom(), "to": req.GetTo(),
+			"decision_ns": decisionNS, "commit_sent_ns": commitSentNS,
+		})
 	}
 	if !c1.GetOk() || !c2.GetOk() {
 		// Commit is idempotent and both sides hold the lock, so this

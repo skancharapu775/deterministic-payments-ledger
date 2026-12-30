@@ -6,7 +6,7 @@ package shard
 
 import (
 	"context"
-	"fmt"
+	"encoding/json"
 	"os"
 	"sync"
 	"time"
@@ -64,6 +64,7 @@ type Server struct {
 	coordClients  []pb.CoordinatorClient
 	maxHold       int64
 	totalHold     int64
+	maxTrace      holdTrace
 	holdStatsPath string
 
 	watchMu  sync.Mutex
@@ -172,7 +173,14 @@ func (s *Server) DumpState(ctx context.Context, _ *pb.Empty) (*pb.State, error) 
 	s.termMu.Unlock()
 	if s.mode == "2pc" && s.holdStatsPath != "" {
 		maxHold, total := s.HoldStats()
-		_ = os.WriteFile(s.holdStatsPath, []byte(fmt.Sprintf("{\"max_hold_us\":%d,\"total_hold_us\":%d}\n", maxHold, total)), 0o644)
+		body, err := json.Marshal(map[string]any{
+			"max_hold_us":   maxHold,
+			"total_hold_us": total,
+			"max_hold":      s.maxTrace,
+		})
+		if err == nil {
+			_ = os.WriteFile(s.holdStatsPath, append(body, '\n'), 0o644)
+		}
 	}
 	return st, nil
 }

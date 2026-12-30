@@ -57,6 +57,7 @@ type twopcOp struct {
 	policy    string
 	timestamp int64
 	key       string
+	received  time.Time
 	read      exec.Command
 	reply     chan exec.Result
 	holds     chan holdStats
@@ -70,6 +71,19 @@ type preparedTxn struct {
 
 type holdStats struct {
 	maxUS, totalUS int64
+	trace          holdTrace
+}
+
+type holdTrace struct {
+	Txn               string `json:"txn"`
+	Account           string `json:"account"`
+	HoldUS            int64  `json:"hold_us"`
+	PrepareReceivedNS int64  `json:"prepare_received_ns"`
+	PreparedDurableNS int64  `json:"prepared_durable_ns"`
+	VoteSentNS        int64  `json:"vote_sent_ns"`
+	OutcomeReceivedNS int64  `json:"outcome_received_ns"`
+	ReleasedNS        int64  `json:"released_ns"`
+	Outcome           string `json:"outcome"`
 }
 
 type prepared struct {
@@ -78,9 +92,12 @@ type prepared struct {
 	amount  int64
 	// escrow means this prepare used a hot-account reservation or an
 	// unlocked hot credit, and did not take the exclusive lock.
-	escrow bool
-	key    string
-	since  time.Time
+	escrow   bool
+	key      string
+	since    time.Time
+	received time.Time
+	durable  time.Time
+	voted    time.Time
 }
 
 type committedKey struct {
@@ -118,6 +135,7 @@ type twopcState struct {
 	commitSeq int64
 	dedupe    int64
 	holds     []int64
+	maxTrace  holdTrace
 }
 
 type durableReply struct {
@@ -240,7 +258,7 @@ func run2PC(stop <-chan struct{}, state *exec.State, ops <-chan twopcOp, reads <
 					}
 				}
 				if op.holds != nil {
-					op.holds <- holdStats{maxUS: maxUS, totalUS: totalUS}
+					op.holds <- holdStats{maxUS: maxUS, totalUS: totalUS, trace: ex.maxTrace}
 				}
 				continue
 			}
@@ -427,7 +445,12 @@ func (ex *twopcState) prepare(op twopcOp) exec.Result {
 	} else if !ex.locks.Acquire(op.account, op.txn) {
 		return exec.Result{OK: false, Reason: "locked"}
 	}
-	ex.preps[op.txn] = prepared{account: op.account, debit: op.debit, amount: op.amount, escrow: useEscrow, key: op.key, since: time.Now()}
+	now := time.Now()
+	received := op.received
+	if received.IsZero() {
+		received = now
+	}
+	ex.preps[op.txn] = prepared{account: op.account, debit: op.debit, amount: op.amount, escrow: useEscrow, key: op.key, since: now, received: received}
 	ex.stamp[op.txn] = op.timestamp
 	// A waiter that parked while this account was free to wait for the
 	// previous holder must be reconsidered now. Otherwise a younger
@@ -445,6 +468,10 @@ func (ex *twopcState) prepare(op twopcOp) exec.Result {
 		}, true)
 		return exec.Result{}
 	}
+	prep := ex.preps[op.txn]
+	prep.durable = time.Now()
+	prep.voted = prep.durable
+	ex.preps[op.txn] = prep
 	return exec.Result{OK: true}
 }
 
@@ -478,6 +505,9 @@ func (ex *twopcState) finishDurable(d durableReply) {
 			ex.reply(op, exec.Result{OK: false, Reason: "log_error"})
 			return
 		}
+		prep.durable = time.Now()
+		prep.voted = prep.durable
+		ex.preps[op.txn] = prep
 		ex.reply(op, exec.Result{OK: true})
 	case twopcCommit:
 		// The balance change is already applied. Release the lock only
@@ -560,7 +590,7 @@ func (ex *twopcState) commit(op twopcOp) exec.Result {
 	if prep.escrow && prep.debit {
 		ex.reserved[prep.account] -= prep.amount
 	}
-	ex.noteHold(prep)
+	ex.noteHold(op, prep, "commit")
 	delete(ex.preps, op.txn)
 	delete(ex.stamp, op.txn)
 	ex.committed[op.txn] = struct{}{}
@@ -599,7 +629,7 @@ func (ex *twopcState) abort(op twopcOp) exec.Result {
 	if prep.escrow && prep.debit {
 		ex.reserved[prep.account] -= prep.amount
 	}
-	ex.noteHold(prep)
+	ex.noteHold(op, prep, "abort")
 	delete(ex.preps, op.txn)
 	delete(ex.stamp, op.txn)
 	if !prep.escrow {
@@ -733,6 +763,7 @@ func (s *Server) Prepare(ctx context.Context, req *pb.PrepareRequest) (*pb.Prepa
 		policy:    req.GetLockPolicy(),
 		timestamp: req.GetTimestamp(),
 		key:       req.GetIdempotencyKey(),
+		received:  time.Now(),
 	})
 	if err != nil {
 		return nil, err
@@ -748,7 +779,7 @@ func (s *Server) Commit(ctx context.Context, req *pb.TxnAccount) (*pb.TxnAck, er
 	if s.mode != "2pc" {
 		return nil, status.Error(codes.FailedPrecondition, "Commit requires 2pc mode")
 	}
-	res, err := s.submitOp(ctx, twopcOp{kind: twopcCommit, txn: req.GetTxnId(), account: req.GetAccount()})
+	res, err := s.submitOp(ctx, twopcOp{kind: twopcCommit, txn: req.GetTxnId(), account: req.GetAccount(), received: time.Now()})
 	if err != nil {
 		return nil, err
 	}
@@ -761,7 +792,7 @@ func (s *Server) Abort(ctx context.Context, req *pb.TxnAccount) (*pb.TxnAck, err
 	if s.mode != "2pc" {
 		return nil, status.Error(codes.FailedPrecondition, "Abort requires 2pc mode")
 	}
-	res, err := s.submitOp(ctx, twopcOp{kind: twopcAbort, txn: req.GetTxnId(), account: req.GetAccount()})
+	res, err := s.submitOp(ctx, twopcOp{kind: twopcAbort, txn: req.GetTxnId(), account: req.GetAccount(), received: time.Now()})
 	if err != nil {
 		return nil, err
 	}
@@ -849,12 +880,30 @@ func (ex *twopcState) recordKey(key string, ok bool, reason string) {
 	}
 }
 
-func (ex *twopcState) noteHold(prep prepared) {
+func (ex *twopcState) noteHold(op twopcOp, prep prepared, outcome string) {
 	if prep.since.IsZero() {
 		return
 	}
-	us := time.Since(prep.since).Microseconds()
+	now := time.Now()
+	us := now.Sub(prep.since).Microseconds()
 	ex.holds = append(ex.holds, us)
+	if us >= ex.maxTrace.HoldUS {
+		received := op.received
+		if received.IsZero() {
+			received = now
+		}
+		ex.maxTrace = holdTrace{
+			Txn:               op.txn,
+			Account:           prep.account,
+			HoldUS:            us,
+			PrepareReceivedNS: prep.received.UnixNano(),
+			PreparedDurableNS: prep.durable.UnixNano(),
+			VoteSentNS:        prep.voted.UnixNano(),
+			OutcomeReceivedNS: received.UnixNano(),
+			ReleasedNS:        now.UnixNano(),
+			Outcome:           outcome,
+		}
+	}
 }
 
 // HoldStats returns the longest and total prepared-lock hold times in microseconds.
@@ -871,6 +920,7 @@ func (s *Server) HoldStats() (maxHold, total int64) {
 	select {
 	case st := <-ch:
 		s.maxHold, s.totalHold = st.maxUS, st.totalUS
+		s.maxTrace = st.trace
 		return st.maxUS, st.totalUS
 	case <-s.stop:
 		return s.maxHold, s.totalHold
