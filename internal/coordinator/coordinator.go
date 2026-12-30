@@ -1,6 +1,7 @@
 // Package coordinator runs the 2PC baseline. Same-shard transfers take one
 // hop. Cross-shard transfers prepare both accounts in account-ID order, then
-// commit or abort both. Coordinator crash recovery is out of scope.
+// commit or abort both. A crash before the commit decision is durable is an
+// abort. Recovery resends durable commits and presumed-aborts leftover prepares.
 package coordinator
 
 import (
@@ -53,6 +54,8 @@ type Coordinator struct {
 	decided      map[string]string
 	recoverOrder []string
 	recoverByTxn map[string]*decisionRec
+	recoverMu    sync.Mutex
+	recoverDone  chan struct{}
 }
 
 // OpenDecisionLog records each commit decision before commits are sent.
@@ -173,6 +176,9 @@ func (c *Coordinator) RestartStats() (attempts, restarts uint64) {
 
 // Transfer executes one payment.
 func (c *Coordinator) Transfer(ctx context.Context, req *pb.TransferRequest) (*pb.TransferResult, error) {
+	if err := c.waitRecovery(ctx); err != nil {
+		return nil, err
+	}
 	if req == nil {
 		return &pb.TransferResult{Ok: false, Reason: "invalid_amount"}, nil
 	}
@@ -212,25 +218,21 @@ func (c *Coordinator) crossShard(ctx context.Context, req *pb.TransferRequest, f
 		return nil, false, status.FromContextError(err).Err()
 	}
 	txn := fmt.Sprintf("%s-%d", c.id, c.seq.Add(1))
-	if c.decision != nil {
-		_ = c.decision.Append(map[string]any{
-			"kind": "prepare",
-			"txn":  txn,
-			"from": req.GetFrom(),
-			"to":   req.GetTo(),
-			"key":  req.GetIdempotencyKey(),
-		})
-	}
+	// Presumed abort: a crash before the commit decision is durable is an
+	// abort. Recovery finds in-doubt prepares on the shards, so this path
+	// does not force a prepare record.
 	c.remember(txn, "prepare")
 	// Until the commit phase starts, any exit (failed prepare, RPC error,
 	// or the client giving up) aborts both sides so no lock is left held.
 	committing := false
 	defer func() {
 		if !committing {
-			// Presumed abort: the decision is not logged. Both participants
-			// are aborted together, and each abort is retried until the shard answers.
-			abortCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-			defer cancel()
+			// Record abort before the Abort RPCs so a concurrent inquiry
+			// cannot see "unknown" and later observe a commit of this txn.
+			c.remember(txn, "abort")
+			// Live abort retries until the shard answers. A 10s cutoff
+			// left locks held after wait-die death or a canceled prepare.
+			abortCtx := context.WithoutCancel(ctx)
 			var aborts sync.WaitGroup
 			aborts.Add(2)
 			go func() {
@@ -310,6 +312,12 @@ func (c *Coordinator) crossShard(ctx context.Context, req *pb.TransferRequest, f
 		// rather than commit a transfer nobody is waiting for.
 		return nil, false, status.FromContextError(err).Err()
 	}
+	c.mu.Lock()
+	decided := c.decided[txn]
+	c.mu.Unlock()
+	if decided == "abort" {
+		return &pb.TransferResult{Ok: false, Reason: "aborted"}, false, nil
+	}
 
 	// Both prepares succeeded, so the transfer is decided. Finish both
 	// commits no matter how long it takes or whether the client is still
@@ -329,8 +337,10 @@ func (c *Coordinator) crossShard(ctx context.Context, req *pb.TransferRequest, f
 	c.remember(txn, "commit")
 	committing = true
 	commitCtx := context.WithoutCancel(ctx)
+	decisionNS := time.Now().UnixNano()
 	// Both shards already voted yes. Send the two commits together; each
 	// one is still retried until that shard answers.
+	commitSentNS := time.Now().UnixNano()
 	var c1, c2 *pb.TxnAck
 	var commits sync.WaitGroup
 	commits.Add(2)
@@ -344,7 +354,12 @@ func (c *Coordinator) crossShard(ctx context.Context, req *pb.TransferRequest, f
 	}()
 	commits.Wait()
 	if c.decision != nil {
-		_ = c.decision.Append(map[string]any{"kind": "ack", "txn": txn, "from": req.GetFrom(), "to": req.GetTo()})
+		// The ack rides the next group-commit batch. Recovery treats a
+		// missing ack as an unacked commit and resends; Commit is idempotent.
+		_ = c.decision.AppendNoSync(map[string]any{
+			"kind": "ack", "txn": txn, "from": req.GetFrom(), "to": req.GetTo(),
+			"decision_ns": decisionNS, "commit_sent_ns": commitSentNS,
+		})
 	}
 	if !c1.GetOk() || !c2.GetOk() {
 		// Commit is idempotent and both sides hold the lock, so this

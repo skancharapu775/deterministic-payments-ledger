@@ -30,6 +30,10 @@ service Ledger {
   rpc Prepare(PrepareRequest) returns (PrepareResult);
   rpc Commit(TxnAccount) returns (TxnAck);
   rpc Abort(TxnAccount) returns (TxnAck);
+  // ListPrepared returns cross-shard transactions that voted yes and have
+  // not yet committed or aborted. Coordinator recovery uses this to
+  // presumed-abort prepares that never received a durable commit decision.
+  rpc ListPrepared(Empty) returns (PreparedList);
 }
 
 // Sequencer orders transfers into epochs and returns each payment's result.
@@ -245,4 +249,13 @@ message TxnAccount {
 message TxnAck {
   bool ok = 1;
   string reason = 2;
+}
+
+message PreparedTxn {
+  string txn_id = 1;
+  string account = 2;
+}
+
+message PreparedList {
+  repeated PreparedTxn txns = 1;
 }

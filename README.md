@@ -477,7 +477,7 @@ go run ./cmd/check -addrs 127.0.0.1:50051,127.0.0.1:50052,127.0.0.1:50053,127.0.
 
 **Fault runs at 2k/s.** E4 and the Calvin-only faults below were run at **2k/s**. That rate is the rate those scripts use. These directories do not search for the highest shared rate at which both Calvin and 2PC stay healthy under a leader kill.
 
-**E4 failure comparison** (`bench/results/e4-20261228T160011Z`, commit `2fed12c`, dirty false). Zipf 1.2, 50% cross-shard, sim 1ms fsync, 500µs delay, hashed hot placement, **2k/s**, kill the Calvin sequencer leader or 2PC coordinator, client retries on. Twelve runs (Calvin and 2PC × Zipf and uniform × seeds 1–3) all drained and passed the checker. Calvin ok p99 on those kill runs was **1.12–1.72s**. 2PC ok p99 was **0.09–0.15s**.
+**E4 failure comparison.** Zipf 1.2, 50% cross-shard, sim 1ms fsync, 500µs delay, hashed hot placement, **2k/s**, kill the Calvin sequencer leader or 2PC coordinator, client retries on. Twelve runs (Calvin and 2PC × Zipf and uniform × seeds 1–3). The Milestone 4 directory (`bench/results/e4-20261228T160011Z`, commit `2fed12c`, dirty false) drained and passed the checker. Calvin ok p99 on those kill runs was **1.12–1.72s**. 2PC ok p99 was **0.09–0.15s**. Those 2PC numbers were measured with the broken Milestone 4 recovery path. The rerun on this branch (`bench/results/e4-twopc-lean-20261230T161921Z`) drained all 12 runs and passed the checker, including ATOMIC. Calvin ok p99 was **0.99–1.82s**. 2PC ok p99 was **0.072–0.075s**.
 
 **Calvin-only faults** (`bench/results/e4-calvin-20261228T161402Z`, commit `2fed12c`, dirty false). Kill one shard replica and restart it: drained, checker pass, ok p99 **1.45s**. `SIGSTOP` the sequencer leader for 5s: drained, checker pass, ok p99 **2.08s**. These exercises need replicated Calvin shards; they are not comparable to killing a sole 2PC shard process.
 
@@ -535,6 +535,30 @@ Pilot directories: `bench/results/repl-overload-postfix-27000-20261228T174051Z`,
 **The overload result on this laptop.** On the 30s three-seed curve, mean goodput at **1.5×** is **11985 ok/s** and at **2.0×** is **12663 ok/s**. Those goodput figures are limited by the laptop's CPU. The claimed overload result is zero leader changes after startup on all 12 runs, and an explicit `overloaded` rejection for every failed payment. The limits were left unchanged.
 
 **Unfair comparison, labeled as such.** Replicated Calvin all-seed rates are **27k/s** Zipf and **24k/s** uniform. Unreplicated wait-die 2PC with escrow sustained **16k/s** Zipf and **20k/s** uniform on the sim 1ms sweep. That comparison favors Calvin's replication cost being ignored on the 2PC side, and it is not the headline Calvin-versus-2PC result. The headline comparison remains unreplicated on both sides.
+
+### 2PC regression in Milestone 4
+
+`daf4b3d` broke the 2PC path that Milestone 3 had sustained. It forced a prepare record before every cross-shard prepare and a forced ack after every commit. Prepared-lock inquiry asked coordinators in address order and treated the first `"unknown"` as final, so a live abort could never be resolved. Recovery presumed-aborted prepares owned by the other coordinator. The I5 failures on the seed-3 bisect runs were a checker false positive: a cross-shard commit writes the same client key on both participants, and I5 counted that key once across every shard (BUG-050). The regression showed up first as a fairness and low-load check against the Milestone 3 headline, then the Zipf 16k seed-3 bisect from `ed6de06` to `af02760` named `daf4b3d` as the first bad commit. The Milestone 3 headline 2PC numbers are reproduced on this branch in `bench/results/twopc-lean-headline-20261230T162923Z`.
+
+### 2PC lean recovery
+
+Coordinator recovery on main since Milestone 4 (`daf4b3d`) forced a prepare record before every cross-shard prepare and a forced ack after every commit, and it added prepared-lock inquiry. Presumed abort keeps the commit decision durable and does not need those extra forced writes. Recovery now presumed-aborts only transactions tagged with this coordinator's id. Inquiry asks the owning coordinator. A live abort is recorded before Abort is sent. The checker pairs every cross-shard debit with its credit (`ATOMIC`).
+
+The Zipf 16k seed-3 bisect from `ed6de06` to `af02760` found first bad commit `daf4b3d` (`2pc: recover coordinators and make retries idempotent`). That commit added recovery, QueryTxn, inquiry, and idempotent retries. It did not put Commit/Abort on the Prepare queue; that queue was already shared on Milestone 3.
+
+Headline wait-die 2PC with escrow, sim 1ms fsync, 15s, single pass (`bench/results/twopc-lean-headline-20261230T162923Z`). All six points drained, success 1, checker pass including ATOMIC. p99 is milliseconds.
+
+| workload | seed | Milestone 3 p99 | this branch p99 |
+|---|---:|---:|---:|
+| Zipf 16k/s | 1 | 49.57 | 20.93 |
+| Zipf 16k/s | 2 | 24.56 | 21.10 |
+| Zipf 16k/s | 3 | 26.29 | 25.98 |
+| uniform 20k/s | 1 | 17.50 | 39.39 |
+| uniform 20k/s | 2 | 19.60 | 16.59 |
+| uniform 20k/s | 3 | 45.86 | 16.09 |
+
+E4 at 2k/s with coordinator kill (`bench/results/e4-twopc-lean-20261230T161921Z`) drained all 12 runs and passed the checker. Milestone 4 E4 2PC numbers and adaptive-epochs 2PC low-load numbers used the affected recovery path. See BUG-043 through BUG-050.
+
 
 ```bash
 ./bench/e4.sh    # Calvin + 2PC leader/coordinator kill at 2k/s; OUT under bench/results/e4-*

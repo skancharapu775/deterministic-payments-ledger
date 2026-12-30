@@ -84,7 +84,7 @@ func main() {
 	case *mode == "2pc":
 		rep = check.EvaluateDumps(dumps, params)
 		rep.Invariants = append(rep.Invariants,
-			check.Invariant{ID: "I3", Pass: rep.Pass, Detail: "2PC has no epoch log; I2 covers conservation"},
+			check.Invariant{ID: "I3", Pass: rep.Pass, Detail: "2PC has no epoch log; I2 covers conservation and ATOMIC pairs debit with credit"},
 			check.Invariant{ID: "I4", Pass: true, Detail: "2PC shards are single-copy"},
 			check.Invariant{ID: "I6", Pass: true, Detail: "2PC shards apply no Raft terms"},
 		)
@@ -104,6 +104,9 @@ func main() {
 				inv := check.Check2PCI5(logs)
 				rep.Invariants = append(rep.Invariants, inv)
 				rep.Pass = rep.Pass && inv.Pass
+				atomic := check.Check2PCAtomic(logs)
+				rep.Invariants = append(rep.Invariants, atomic)
+				rep.Pass = rep.Pass && atomic.Pass
 			}
 		} else {
 			rep.Invariants = append(rep.Invariants, check.Invariant{ID: "I5", Detail: "2PC mode requires --twopc-logs"})

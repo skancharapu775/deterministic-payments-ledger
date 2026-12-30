@@ -27,8 +27,8 @@ type decisionRec struct {
 	ack  bool
 }
 
-// Recover reads the decision log, resends unacked commits, and aborts any
-// prepare that never received a decision.
+// Recover reads the decision log, resends unacked commits, and presumed-aborts
+// prepares that never received a durable commit decision.
 func (c *Coordinator) Recover(path string, sync bool, maxDelay, simLatency time.Duration) error {
 	if err := c.LoadDecisions(path, sync, maxDelay, simLatency); err != nil {
 		return err
@@ -90,24 +90,66 @@ func (c *Coordinator) LoadDecisions(path string, sync bool, maxDelay, simLatency
 	c.decision = w
 	c.recoverOrder = order
 	c.recoverByTxn = byTxn
+	c.beginRecovery()
 	return nil
 }
 
-// FinishRecovery resends unacked commits and presumed-aborts undecided prepares.
+// beginRecovery holds new transfers until FinishRecovery completes.
+// QueryTxn stays available so prepared shards can inquire while the
+// coordinator is already listening.
+func (c *Coordinator) beginRecovery() {
+	c.recoverMu.Lock()
+	defer c.recoverMu.Unlock()
+	if c.recoverDone == nil {
+		c.recoverDone = make(chan struct{})
+	}
+}
+
+func (c *Coordinator) endRecovery() {
+	c.recoverMu.Lock()
+	defer c.recoverMu.Unlock()
+	if c.recoverDone != nil {
+		close(c.recoverDone)
+		c.recoverDone = nil
+	}
+}
+
+func (c *Coordinator) waitRecovery(ctx context.Context) error {
+	c.recoverMu.Lock()
+	done := c.recoverDone
+	c.recoverMu.Unlock()
+	if done == nil {
+		return nil
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return status.FromContextError(ctx.Err()).Err()
+	}
+}
+
+// FinishRecovery resends durable commits, then presumed-aborts prepares that
+// have no commit decision. Prepare records are not required: a crash before
+// the commit decision is durable is an abort, and the shards still hold the
+// prepared locks.
 func (c *Coordinator) FinishRecovery() error {
+	defer c.endRecovery()
 	ctx, cancel := context.WithTimeout(context.Background(), recoverTimeout)
 	defer cancel()
 	var wg stdsync.WaitGroup
 	sem := make(chan struct{}, 32)
+	committed := map[string]struct{}{}
 	for _, txn := range c.recoverOrder {
 		d := c.recoverByTxn[txn]
-		switch d.kind {
-		case "commit":
-			if d.ack {
-				continue
-			}
-		case "prepare":
-		default:
+		if d.kind != "commit" && d.kind != "ack" {
+			continue
+		}
+		if !c.owns(txn) {
+			continue
+		}
+		committed[txn] = struct{}{}
+		if d.ack {
 			continue
 		}
 		wg.Add(1)
@@ -115,12 +157,67 @@ func (c *Coordinator) FinishRecovery() error {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			if d.kind == "commit" {
-				c.resendCommit(ctx, d)
-				return
-			}
-			c.presumedAbort(ctx, d)
+			c.resendCommit(ctx, d)
 		}(d)
+	}
+	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// Older logs may still contain prepare records. Abort those too when
+	// no commit decision followed.
+	for _, txn := range c.recoverOrder {
+		d := c.recoverByTxn[txn]
+		if d.kind != "prepare" {
+			continue
+		}
+		if !c.owns(txn) {
+			continue
+		}
+		if _, ok := committed[txn]; ok {
+			continue
+		}
+		c.presumedAbort(ctx, d)
+	}
+	return c.presumedAbortPrepared(ctx, committed)
+}
+
+// presumedAbortPrepared asks every shard for locks that voted yes and have
+// no durable commit decision, then aborts those transactions on every shard.
+func (c *Coordinator) presumedAbortPrepared(ctx context.Context, committed map[string]struct{}) error {
+	orphans := map[string]string{}
+	for _, shard := range c.shards {
+		list, err := shard.ListPrepared(ctx, &pb.Empty{})
+		if err != nil {
+			return err
+		}
+		for _, prep := range list.GetTxns() {
+			txn := prep.GetTxnId()
+			if txn == "" {
+				continue
+			}
+			if _, ok := committed[txn]; ok {
+				continue
+			}
+			// Another coordinator owns this prepare. Its live process or
+			// its own recovery resolves it. Aborting it here can undo a
+			// commit that coordinator is still sending.
+			if !c.owns(txn) {
+				continue
+			}
+			orphans[txn] = prep.GetAccount()
+		}
+	}
+	var wg stdsync.WaitGroup
+	sem := make(chan struct{}, 32)
+	for txn, account := range orphans {
+		wg.Add(1)
+		go func(txn, account string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			c.presumedAbortTxn(ctx, txn, account)
+		}(txn, account)
 	}
 	wg.Wait()
 	return ctx.Err()
@@ -136,7 +233,7 @@ func (c *Coordinator) resendCommit(ctx context.Context, d *decisionRec) {
 	}
 	c.remember(d.txn, "commit")
 	if c.decision != nil {
-		_ = c.decision.Append(map[string]any{"kind": "ack", "txn": d.txn, "from": d.from, "to": d.to})
+		_ = c.decision.AppendNoSync(map[string]any{"kind": "ack", "txn": d.txn, "from": d.from, "to": d.to})
 	}
 }
 
@@ -146,9 +243,13 @@ func (c *Coordinator) presumedAbort(ctx context.Context, d *decisionRec) {
 	abortUntilDone(ctx, c.shards[fromShard], d.txn, d.from)
 	abortUntilDone(ctx, c.shards[toShard], d.txn, d.to)
 	c.remember(d.txn, "abort")
-	if c.decision != nil {
-		_ = c.decision.Append(map[string]any{"kind": "abort", "txn": d.txn, "from": d.from, "to": d.to})
+}
+
+func (c *Coordinator) presumedAbortTxn(ctx context.Context, txn, account string) {
+	for _, shard := range c.shards {
+		abortUntilDone(ctx, shard, txn, account)
 	}
+	c.remember(txn, "abort")
 }
 
 // QueryTxn reports the coordinator's decision for a prepared transaction.
@@ -168,6 +269,19 @@ func (c *Coordinator) QueryTxn(ctx context.Context, req *pb.TxnAccount) (*pb.Txn
 	default:
 		return &pb.TxnAck{Ok: false, Reason: "unknown"}, nil
 	}
+}
+
+// txnOwner is the coordinator id tagged on the transaction id ("c0-17").
+func txnOwner(txn string) string {
+	i := strings.LastIndex(txn, "-")
+	if i <= 0 {
+		return ""
+	}
+	return txn[:i]
+}
+
+func (c *Coordinator) owns(txn string) bool {
+	return txnOwner(txn) == c.id
 }
 
 func (c *Coordinator) remember(txn, kind string) {
