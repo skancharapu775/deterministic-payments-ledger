@@ -72,6 +72,7 @@ type preparedTxn struct {
 type holdStats struct {
 	maxUS, totalUS int64
 	trace          holdTrace
+	long           []holdTrace
 }
 
 type holdTrace struct {
@@ -136,6 +137,7 @@ type twopcState struct {
 	dedupe    int64
 	holds     []int64
 	maxTrace  holdTrace
+	longHolds []holdTrace
 }
 
 type durableReply struct {
@@ -258,7 +260,7 @@ func run2PC(stop <-chan struct{}, state *exec.State, ops <-chan twopcOp, reads <
 					}
 				}
 				if op.holds != nil {
-					op.holds <- holdStats{maxUS: maxUS, totalUS: totalUS, trace: ex.maxTrace}
+					op.holds <- holdStats{maxUS: maxUS, totalUS: totalUS, trace: ex.maxTrace, long: append([]holdTrace(nil), ex.longHolds...)}
 				}
 				continue
 			}
@@ -892,7 +894,7 @@ func (ex *twopcState) noteHold(op twopcOp, prep prepared, outcome string) {
 		if received.IsZero() {
 			received = now
 		}
-		ex.maxTrace = holdTrace{
+		trace := holdTrace{
 			Txn:               op.txn,
 			Account:           prep.account,
 			HoldUS:            us,
@@ -902,6 +904,10 @@ func (ex *twopcState) noteHold(op twopcOp, prep prepared, outcome string) {
 			OutcomeReceivedNS: received.UnixNano(),
 			ReleasedNS:        now.UnixNano(),
 			Outcome:           outcome,
+		}
+		ex.maxTrace = trace
+		if us >= 100_000 && len(ex.longHolds) < 64 {
+			ex.longHolds = append(ex.longHolds, trace)
 		}
 	}
 }
@@ -921,6 +927,7 @@ func (s *Server) HoldStats() (maxHold, total int64) {
 	case st := <-ch:
 		s.maxHold, s.totalHold = st.maxUS, st.totalUS
 		s.maxTrace = st.trace
+		s.longHolds = st.long
 		return st.maxUS, st.totalUS
 	case <-s.stop:
 		return s.maxHold, s.totalHold

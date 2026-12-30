@@ -338,9 +338,9 @@ func (c *Coordinator) crossShard(ctx context.Context, req *pb.TransferRequest, f
 	committing = true
 	commitCtx := context.WithoutCancel(ctx)
 	decisionNS := time.Now().UnixNano()
-	commitSentNS := decisionNS
 	// Both shards already voted yes. Send the two commits together; each
 	// one is still retried until that shard answers.
+	commitSentNS := time.Now().UnixNano()
 	var c1, c2 *pb.TxnAck
 	var commits sync.WaitGroup
 	commits.Add(2)

@@ -65,6 +65,7 @@ type Server struct {
 	maxHold       int64
 	totalHold     int64
 	maxTrace      holdTrace
+	longHolds     []holdTrace
 	holdStatsPath string
 
 	watchMu  sync.Mutex
@@ -177,6 +178,7 @@ func (s *Server) DumpState(ctx context.Context, _ *pb.Empty) (*pb.State, error) 
 			"max_hold_us":   maxHold,
 			"total_hold_us": total,
 			"max_hold":      s.maxTrace,
+			"long_holds":    s.longHolds,
 		})
 		if err == nil {
 			_ = os.WriteFile(s.holdStatsPath, append(body, '\n'), 0o644)

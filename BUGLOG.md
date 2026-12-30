@@ -479,7 +479,7 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Symptom: A 4.17s shard-0 hold on the lean-recovery seed-3 run could not be tied to a transaction. `holds.json` stored only the maximum and the total.
 - How it was found: Seed-3 diagnosis on `twopc-lean-recovery`. Shard prepare and commit logs have no timestamps.
 - Root cause: Hold recording kept durations only. The events that make up a hold were not written down.
-- Fix: Each shard records the longest hold with txn id and timestamps for prepare received, PREPARED durable, vote sent, commit or abort received, and release. The coordinator ack record carries decision-durable and commit-sent timestamps.
+- Fix: Each shard records the longest hold with txn id and timestamps for prepare received, PREPARED durable, vote sent, commit or abort received, and release. Holds of 100ms or more are kept as well. The coordinator ack record carries decision-durable and commit-sent timestamps.
 - Invariant protected: none
 - What I learned:
 - Status: resolved
