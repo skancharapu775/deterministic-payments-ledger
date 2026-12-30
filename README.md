@@ -536,6 +536,26 @@ Pilot directories: `bench/results/repl-overload-postfix-27000-20261228T174051Z`,
 
 **Unfair comparison, labeled as such.** Replicated Calvin all-seed rates are **27k/s** Zipf and **24k/s** uniform. Unreplicated wait-die 2PC with escrow sustained **16k/s** Zipf and **20k/s** uniform on the sim 1ms sweep. That comparison favors Calvin's replication cost being ignored on the 2PC side, and it is not the headline Calvin-versus-2PC result. The headline comparison remains unreplicated on both sides.
 
+### 2PC lean recovery
+
+Coordinator recovery on main since Milestone 4 (`daf4b3d`) forced a prepare record before every cross-shard prepare and a forced ack after every commit, and it added prepared-lock inquiry. Presumed abort keeps the commit decision durable and does not need those extra forced writes. Recovery now presumed-aborts only transactions tagged with this coordinator's id. Inquiry asks the owning coordinator. A live abort is recorded before Abort is sent. The checker pairs every cross-shard debit with its credit (`ATOMIC`).
+
+The Zipf 16k seed-3 bisect from `ed6de06` to `af02760` found first bad commit `daf4b3d` (`2pc: recover coordinators and make retries idempotent`). That commit added recovery, QueryTxn, inquiry, and idempotent retries. It did not put Commit/Abort on the Prepare queue; that queue was already shared on Milestone 3.
+
+Headline wait-die 2PC with escrow, sim 1ms fsync, 15s, single pass (`bench/results/twopc-lean-headline-20261230T162923Z`). All six points drained, success 1, checker pass including ATOMIC. p99 is milliseconds.
+
+| workload | seed | Milestone 3 p99 | this branch p99 |
+|---|---:|---:|---:|
+| Zipf 16k/s | 1 | 49.57 | 20.93 |
+| Zipf 16k/s | 2 | 24.56 | 21.10 |
+| Zipf 16k/s | 3 | 26.29 | 25.98 |
+| uniform 20k/s | 1 | 17.50 | 39.39 |
+| uniform 20k/s | 2 | 19.60 | 16.59 |
+| uniform 20k/s | 3 | 45.86 | 16.09 |
+
+E4 at 2k/s with coordinator kill (`bench/results/e4-twopc-lean-20261230T161921Z`) drained all 12 runs and passed the checker. Milestone 4 E4 2PC numbers and adaptive-epochs 2PC low-load numbers used the affected recovery path. See BUG-043 through BUG-049.
+
+
 ```bash
 ./bench/e4.sh    # Calvin + 2PC leader/coordinator kill at 2k/s; OUT under bench/results/e4-*
 PHASE=calvin-faults ./bench/e4.sh   # replica kill and SIGSTOP leader

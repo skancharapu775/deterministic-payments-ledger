@@ -494,4 +494,14 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - What I learned:
 - Status: resolved
 
+## BUG-049: Zipf 16k seed 3 collapsed after prepared-lock inquiry started
+- Date / milestone: 2026-12-30 / twopc-lean-recovery
+- Symptom: After lean durability (`2ae42a0`), Milestone 3 headline Zipf 16k seed 3 still saturated. A rerun on `2ae42a0` had success 0.861, p99 28.9s, and p99 first crossed 100ms at 1.9s, just after the 1s inquiry timeout. Seeds 1 and 2 on the earlier lean headline drained.
+- How it was found: Seed-3 bisect from good `ed6de06` to bad `af02760`. First bad commit `daf4b3d`. Parent `2e59d9d` drained seed 3 at p99 17.1ms. Lean recovery removed the forced prepare and ack writes from `daf4b3d`, and seed 3 still failed.
+- Root cause: `daf4b3d` left prepared-lock inquiry on the live path. Inquiry asked coordinators in address order and stopped at the first `"unknown"`. A live abort was not recorded in `decided`, so QueryTxn answered `"unknown"` after wait-die death. Live Abort also gave up after 10s. Those bugs have been on main since Milestone 4 (`daf4b3d`). Commit and Abort already shared the Prepare queue on Milestone 3 and on `2e59d9d`; `daf4b3d` did not introduce that queue. After the safety fixes, Zipf 16k seed 3 drained at p99 26.0ms. Hold traces on that run show the longest hold waiting for Commit, with release within about 1ms of Commit arrival.
+- Fix: Inquiry asks the owning coordinator. A live abort is recorded before Abort is sent, and Abort retries until the shard answers. No durability rule changed. Earlier results that used the affected 2PC path: Milestone 4 E4 2PC numbers (`bench/results/e4-20261228T160011Z`, 2PC ok p99 0.09–0.15s) and adaptive-epochs 2PC low-load numbers (`bench/results/m5-2pc-lowload-20261229T175329Z`, `bench/results/m5-2pc-m3cfg-20261230T010134Z`).
+- Invariant protected: I2, ATOMIC
+- What I learned:
+- Status: resolved
+
 
