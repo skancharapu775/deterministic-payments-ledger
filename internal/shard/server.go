@@ -64,6 +64,9 @@ type Server struct {
 	maxHold       int64
 	totalHold     int64
 	holdStatsPath string
+
+	watchMu  sync.Mutex
+	watching map[string]chan struct{}
 }
 
 // SetHoldStatsPath writes prepared-lock hold times on each DumpState.

@@ -71,7 +71,7 @@ func TestPreparedLockAsksCoordinatorOnSharedConnection(t *testing.T) {
 	if err != nil || !prep.GetOk() {
 		t.Fatalf("prepare = %+v %v", prep, err)
 	}
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		if coord.queries.Load() > 0 {
 			break

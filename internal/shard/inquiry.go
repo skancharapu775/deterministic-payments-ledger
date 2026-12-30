@@ -10,7 +10,15 @@ import (
 	pb "github.com/skancharapu775/deterministic-payments-ledger/internal/proto"
 )
 
-const prepareInquiryAfter = 200 * time.Millisecond
+// prepareInquiryAfter is well above a normal prepared-lock hold. Inquiry is
+// only for a coordinator that disappeared; the live path commits or aborts
+// long before this timeout.
+const prepareInquiryAfter = time.Second
+
+const (
+	prepareInquiryBackoffMin = 200 * time.Millisecond
+	prepareInquiryBackoffMax = 2 * time.Second
+)
 
 // SetCoordinators tells a 2PC shard where to ask about a prepared lock.
 // Connections are opened once and reused. A new connection per inquiry
@@ -42,27 +50,58 @@ func (s *Server) closeCoordinatorsLocked() {
 
 // watchPrepared asks the coordinator after a timeout if this prepare still
 // has no outcome. The lock stays held until Commit or Abort arrives.
+// At most one watcher runs per transaction.
 func (s *Server) watchPrepared(txn, account string) {
 	if len(s.coordAddrs) == 0 {
 		return
 	}
+	s.watchMu.Lock()
+	if s.watching == nil {
+		s.watching = map[string]chan struct{}{}
+	}
+	if _, ok := s.watching[txn]; ok {
+		s.watchMu.Unlock()
+		return
+	}
+	done := make(chan struct{})
+	s.watching[txn] = done
+	s.watchMu.Unlock()
 	go func() {
+		defer s.unwatch(txn, done)
 		timer := time.NewTimer(prepareInquiryAfter)
 		defer timer.Stop()
 		select {
 		case <-s.stop:
 			return
+		case <-done:
+			return
 		case <-timer.C:
 		}
+		backoff := prepareInquiryBackoffMin
 		for {
 			select {
 			case <-s.stop:
 				return
+			case <-done:
+				return
 			default:
 			}
 			decision, ok := s.askCoordinator(txn, account)
-			if !ok {
-				time.Sleep(50 * time.Millisecond)
+			if !ok || decision == "unknown" {
+				timer := time.NewTimer(backoff)
+				select {
+				case <-s.stop:
+					timer.Stop()
+					return
+				case <-done:
+					timer.Stop()
+					return
+				case <-timer.C:
+				}
+				backoff *= 2
+				if backoff > prepareInquiryBackoffMax {
+					backoff = prepareInquiryBackoffMax
+				}
 				continue
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -70,15 +109,32 @@ func (s *Server) watchPrepared(txn, account string) {
 				_, _ = s.Commit(ctx, &pb.TxnAccount{TxnId: txn, Account: account})
 			} else if decision == "abort" {
 				_, _ = s.Abort(ctx, &pb.TxnAccount{TxnId: txn, Account: account})
-			} else {
-				cancel()
-				time.Sleep(50 * time.Millisecond)
-				continue
 			}
 			cancel()
 			return
 		}
 	}()
+}
+
+func (s *Server) unwatch(txn string, done chan struct{}) {
+	s.watchMu.Lock()
+	defer s.watchMu.Unlock()
+	if s.watching[txn] == done {
+		delete(s.watching, txn)
+	}
+}
+
+// stopWatch ends the inquiry for txn after Commit or Abort arrives.
+func (s *Server) stopWatch(txn string) {
+	s.watchMu.Lock()
+	done, ok := s.watching[txn]
+	if ok {
+		delete(s.watching, txn)
+	}
+	s.watchMu.Unlock()
+	if ok {
+		close(done)
+	}
 }
 
 func (s *Server) askCoordinator(txn, account string) (string, bool) {

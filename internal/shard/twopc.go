@@ -40,6 +40,7 @@ const (
 	twopcTransfer
 	twopcRead
 	twopcHolds
+	twopcListPrepared
 )
 
 type twopcOp struct {
@@ -59,6 +60,12 @@ type twopcOp struct {
 	read      exec.Command
 	reply     chan exec.Result
 	holds     chan holdStats
+	prepared  chan []preparedTxn
+}
+
+type preparedTxn struct {
+	txn     string
+	account string
 }
 
 type holdStats struct {
@@ -234,6 +241,16 @@ func run2PC(stop <-chan struct{}, state *exec.State, ops <-chan twopcOp, reads <
 				}
 				if op.holds != nil {
 					op.holds <- holdStats{maxUS: maxUS, totalUS: totalUS}
+				}
+				continue
+			}
+			if op.kind == twopcListPrepared {
+				out := make([]preparedTxn, 0, len(ex.preps))
+				for txn, prep := range ex.preps {
+					out = append(out, preparedTxn{txn: txn, account: prep.account})
+				}
+				if op.prepared != nil {
+					op.prepared <- out
 				}
 				continue
 			}
@@ -735,6 +752,7 @@ func (s *Server) Commit(ctx context.Context, req *pb.TxnAccount) (*pb.TxnAck, er
 	if err != nil {
 		return nil, err
 	}
+	s.stopWatch(req.GetTxnId())
 	return &pb.TxnAck{Ok: res.OK, Reason: res.Reason}, nil
 }
 
@@ -747,7 +765,36 @@ func (s *Server) Abort(ctx context.Context, req *pb.TxnAccount) (*pb.TxnAck, err
 	if err != nil {
 		return nil, err
 	}
+	s.stopWatch(req.GetTxnId())
 	return &pb.TxnAck{Ok: res.OK, Reason: res.Reason}, nil
+}
+
+// ListPrepared returns transactions that voted yes and have not finished.
+func (s *Server) ListPrepared(ctx context.Context, _ *pb.Empty) (*pb.PreparedList, error) {
+	if s.mode != "2pc" {
+		return &pb.PreparedList{}, nil
+	}
+	ch := make(chan []preparedTxn, 1)
+	select {
+	case s.ops <- twopcOp{kind: twopcListPrepared, prepared: ch}:
+	case <-ctx.Done():
+		return nil, status.FromContextError(ctx.Err()).Err()
+	case <-s.stop:
+		return &pb.PreparedList{}, nil
+	}
+	var preps []preparedTxn
+	select {
+	case preps = <-ch:
+	case <-ctx.Done():
+		return nil, status.FromContextError(ctx.Err()).Err()
+	case <-s.stop:
+		return &pb.PreparedList{}, nil
+	}
+	out := &pb.PreparedList{Txns: make([]*pb.PreparedTxn, 0, len(preps))}
+	for _, prep := range preps {
+		out.Txns = append(out.Txns, &pb.PreparedTxn{TxnId: prep.txn, Account: prep.account})
+	}
+	return out, nil
 }
 
 func (s *Server) transfer2PC(ctx context.Context, req *pb.TransferRequest) (*pb.TransferResult, error) {

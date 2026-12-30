@@ -1,6 +1,7 @@
 // Package coordinator runs the 2PC baseline. Same-shard transfers take one
 // hop. Cross-shard transfers prepare both accounts in account-ID order, then
-// commit or abort both. Coordinator crash recovery is out of scope.
+// commit or abort both. A crash before the commit decision is durable is an
+// abort. Recovery resends durable commits and presumed-aborts leftover prepares.
 package coordinator
 
 import (
@@ -53,6 +54,8 @@ type Coordinator struct {
 	decided      map[string]string
 	recoverOrder []string
 	recoverByTxn map[string]*decisionRec
+	recoverMu    sync.Mutex
+	recoverDone  chan struct{}
 }
 
 // OpenDecisionLog records each commit decision before commits are sent.
@@ -173,6 +176,9 @@ func (c *Coordinator) RestartStats() (attempts, restarts uint64) {
 
 // Transfer executes one payment.
 func (c *Coordinator) Transfer(ctx context.Context, req *pb.TransferRequest) (*pb.TransferResult, error) {
+	if err := c.waitRecovery(ctx); err != nil {
+		return nil, err
+	}
 	if req == nil {
 		return &pb.TransferResult{Ok: false, Reason: "invalid_amount"}, nil
 	}
@@ -212,15 +218,9 @@ func (c *Coordinator) crossShard(ctx context.Context, req *pb.TransferRequest, f
 		return nil, false, status.FromContextError(err).Err()
 	}
 	txn := fmt.Sprintf("%s-%d", c.id, c.seq.Add(1))
-	if c.decision != nil {
-		_ = c.decision.Append(map[string]any{
-			"kind": "prepare",
-			"txn":  txn,
-			"from": req.GetFrom(),
-			"to":   req.GetTo(),
-			"key":  req.GetIdempotencyKey(),
-		})
-	}
+	// Presumed abort: a crash before the commit decision is durable is an
+	// abort. Recovery finds in-doubt prepares on the shards, so this path
+	// does not force a prepare record.
 	c.remember(txn, "prepare")
 	// Until the commit phase starts, any exit (failed prepare, RPC error,
 	// or the client giving up) aborts both sides so no lock is left held.
@@ -344,7 +344,9 @@ func (c *Coordinator) crossShard(ctx context.Context, req *pb.TransferRequest, f
 	}()
 	commits.Wait()
 	if c.decision != nil {
-		_ = c.decision.Append(map[string]any{"kind": "ack", "txn": txn, "from": req.GetFrom(), "to": req.GetTo()})
+		// The ack rides the next group-commit batch. Recovery treats a
+		// missing ack as an unacked commit and resends; Commit is idempotent.
+		_ = c.decision.AppendNoSync(map[string]any{"kind": "ack", "txn": txn, "from": req.GetFrom(), "to": req.GetTo()})
 	}
 	if !c1.GetOk() || !c2.GetOk() {
 		// Commit is idempotent and both sides hold the lock, so this

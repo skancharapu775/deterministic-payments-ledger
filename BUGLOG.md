@@ -434,4 +434,14 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - What I learned:
 - Status: resolved
 
+## BUG-043: coordinator recovery forced writes that presumed abort does not need
+- Date / milestone: 2026-12-29 / twopc-lean-recovery
+- Symptom: Wait-die 2PC with escrow on main no longer reaches the Milestone 3 headline. That headline sustained Zipf 16k/s at p99 49.6ms. On the current recovery path, Zipf 5k/s already misses the sustain bar and Zipf 10k/s saturates.
+- How it was found: Milestone 5 2PC low-load reruns, then a Milestone 3 headline-config rerun on adaptive-epochs (`bench/results/m5-2pc-m3cfg-20261230T010134Z`).
+- Root cause: Coordinator recovery wrote a forced prepare record before every cross-shard prepare, and a forced ack after every commit. Prepared-lock inquiry also queried the coordinator after 200ms, inside normal hold time under load. Presumed abort only needs the commit decision to be durable. A crash before that decision is abort. The prepare record was how recovery found in-doubt transactions.
+- Fix: No forced coordinator write before prepares. The commit decision stays forced before commits are sent. The ack record is written without its own sync. Recovery used to find in-doubt transactions from the prepare records. Those records are gone, so recovery now resends durable commits, then lists prepared locks on the shards and presumed-aborts any prepare that has no commit decision. New transfers wait until that scan finishes, so recovery cannot abort a live prepare. Inquiry waits 1s, backs off, keeps one in-flight query per transaction, and stops when Commit or Abort arrives. Shard PREPARED stays durable before voting yes.
+- Invariant protected: I2
+- What I learned:
+- Status: resolved
+
 
