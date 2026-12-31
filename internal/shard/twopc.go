@@ -107,6 +107,13 @@ type committedKey struct {
 	seq    int64
 }
 
+// keyRef is one recorded key in commit order. Expiry pops from the front
+// instead of scanning the whole key map.
+type keyRef struct {
+	seq int64
+	key string
+}
+
 type twopcState struct {
 	state     *exec.State
 	locks     *exec.Locks
@@ -133,6 +140,8 @@ type twopcState struct {
 	inflight  int
 	awaiting  bool
 	keys      map[string]committedKey
+	keyOrder  []keyRef
+	keyHead   int
 	commitSeq int64
 	dedupe    int64
 	holds     []int64
@@ -872,13 +881,24 @@ func (ex *twopcState) recordKey(key string, ok bool, reason string) {
 	}
 	ex.commitSeq++
 	ex.keys[key] = committedKey{ok: ok, reason: reason, seq: ex.commitSeq}
+	ex.keyOrder = append(ex.keyOrder, keyRef{seq: ex.commitSeq, key: key})
 	if ex.dedupe <= 0 {
 		return
 	}
-	for k, rec := range ex.keys {
-		if ex.commitSeq-rec.seq > ex.dedupe {
-			delete(ex.keys, k)
+	// A key recorded at seq S stays while commitSeq-S <= dedupe. Once
+	// commitSeq-S > dedupe the front entries are gone. Each entry is
+	// appended once and popped once, so expiry is amortized O(1).
+	cutoff := ex.commitSeq - ex.dedupe
+	for ex.keyHead < len(ex.keyOrder) && ex.keyOrder[ex.keyHead].seq < cutoff {
+		ref := ex.keyOrder[ex.keyHead]
+		if rec, ok := ex.keys[ref.key]; ok && rec.seq == ref.seq {
+			delete(ex.keys, ref.key)
 		}
+		ex.keyHead++
+	}
+	if ex.keyHead > 4096 && ex.keyHead*2 > len(ex.keyOrder) {
+		ex.keyOrder = append([]keyRef(nil), ex.keyOrder[ex.keyHead:]...)
+		ex.keyHead = 0
 	}
 }
 

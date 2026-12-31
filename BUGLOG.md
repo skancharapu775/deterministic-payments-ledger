@@ -603,3 +603,13 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Invariant protected: none
 - What I learned:
 - Status: resolved
+
+## BUG-060: 2PC key expiry scanned the whole map on every commit
+- Date / milestone: 2026-12-30 / adaptive-epochs
+- Symptom: On this branch, wait-die 2PC with escrow saturated at Zipf 10k/s and 16k/s, with p99 of tens of seconds and prepared-lock holds of 13–48s. The same Zipf seed 2 points on `4ddebb9` drained at p99 12.50ms and 19.78ms. 1k/s and 5k/s on this branch still drained.
+- How it was found: Zipf seed 2 crossover `bench/results/m5-2pc-crossover-20261230T224901Z`. Headline and low-load harnesses both collapsed on this branch. The `4ddebb9` controls drained. Hold traces showed a prompt vote and a multi-second wait for commit or abort.
+- Root cause: Adaptive epochs raised `exec.DefaultDedupeEpochs` from 4000 to 20000. 2PC uses that constant as its commit-sequence window. `recordKey` then scanned every live key on every commit and deleted the expired ones. At 10k/s and above the single-threaded shard executor fell behind, commits queued, and prepared locks stayed held.
+- Fix: (commit hash)
+- Invariant protected: I5
+- What I learned:
+- Status: open
