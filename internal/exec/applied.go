@@ -6,14 +6,15 @@ import (
 	"time"
 )
 
-// DefaultDedupeEpochs is the 2PC commit-sequence window and the fallback
-// for logs that carry no epoch close time. Sequencer shards expire keys by
+// DefaultDedupeEpochs is the fallback epoch window for logs that carry no
+// epoch close time. Sequencer shards and 2PC shards expire keys by
 // DefaultDedupeWindow instead.
 const DefaultDedupeEpochs int64 = 20000
 
-// DefaultDedupeWindow is how long a sequencer shard remembers an
-// idempotency key. Milestone 4 remembered 4000 epochs at 5ms, which is 20s.
-// The window is elapsed logged time, so a shorter epoch cannot shrink it.
+// DefaultDedupeWindow is how long a shard remembers an idempotency key.
+// Milestone 3 remembered 4000 epochs at 5ms, which is 20s. Sequencer shards
+// use elapsed logged time, so a shorter epoch cannot shrink the window.
+// 2PC shards use wall-clock time, independent of Calvin's epoch length.
 const DefaultDedupeWindow = 20 * time.Second
 
 // OldDedupeWindow is the Milestone 4 retention in real time: 4000 epochs

@@ -619,8 +619,8 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Symptom: After BUG-060, 2PC still remembered a key for 20000 later commits on that shard. That count is not a duration, and it changed when adaptive epochs raised `DefaultDedupeEpochs` from 4000 to 20000. Milestone 3's real-time retention was 20s.
 - How it was found: Review of the 2PC dedupe window before the knee reproduction. `run2PC` set `dedupe` from `exec.DefaultDedupeEpochs`, and expiry compared commit sequence numbers.
 - Root cause: 2PC reused Calvin's epoch-count constant as a commit-sequence window. Calvin's epoch length is not 2PC's clock, so the retained real time moved with offered rate and with the epoch constant.
-- Fix: (commit hash)
+- Fix: 565656c5be9dfe1c565b5c9160ea9136cc9c6c2e. 2PC expires a key after 20s of wall time, independent of Calvin's epoch length.
 - Invariant protected: I5
 - What I learned:
-- Status: open
+- Status: resolved
 
