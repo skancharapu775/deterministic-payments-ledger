@@ -28,6 +28,7 @@ const (
 	Ledger_Prepare_FullMethodName        = "/ledger.v1.Ledger/Prepare"
 	Ledger_Commit_FullMethodName         = "/ledger.v1.Ledger/Commit"
 	Ledger_Abort_FullMethodName          = "/ledger.v1.Ledger/Abort"
+	Ledger_ListPrepared_FullMethodName   = "/ledger.v1.Ledger/ListPrepared"
 )
 
 // LedgerClient is the client API for Ledger service.
@@ -56,6 +57,10 @@ type LedgerClient interface {
 	Prepare(ctx context.Context, in *PrepareRequest, opts ...grpc.CallOption) (*PrepareResult, error)
 	Commit(ctx context.Context, in *TxnAccount, opts ...grpc.CallOption) (*TxnAck, error)
 	Abort(ctx context.Context, in *TxnAccount, opts ...grpc.CallOption) (*TxnAck, error)
+	// ListPrepared returns cross-shard transactions that voted yes and have
+	// not yet committed or aborted. Coordinator recovery uses this to
+	// presumed-abort prepares that never received a durable commit decision.
+	ListPrepared(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*PreparedList, error)
 }
 
 type ledgerClient struct {
@@ -159,6 +164,16 @@ func (c *ledgerClient) Abort(ctx context.Context, in *TxnAccount, opts ...grpc.C
 	return out, nil
 }
 
+func (c *ledgerClient) ListPrepared(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*PreparedList, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PreparedList)
+	err := c.cc.Invoke(ctx, Ledger_ListPrepared_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // LedgerServer is the server API for Ledger service.
 // All implementations must embed UnimplementedLedgerServer
 // for forward compatibility.
@@ -185,6 +200,10 @@ type LedgerServer interface {
 	Prepare(context.Context, *PrepareRequest) (*PrepareResult, error)
 	Commit(context.Context, *TxnAccount) (*TxnAck, error)
 	Abort(context.Context, *TxnAccount) (*TxnAck, error)
+	// ListPrepared returns cross-shard transactions that voted yes and have
+	// not yet committed or aborted. Coordinator recovery uses this to
+	// presumed-abort prepares that never received a durable commit decision.
+	ListPrepared(context.Context, *Empty) (*PreparedList, error)
 	mustEmbedUnimplementedLedgerServer()
 }
 
@@ -221,6 +240,9 @@ func (UnimplementedLedgerServer) Commit(context.Context, *TxnAccount) (*TxnAck, 
 }
 func (UnimplementedLedgerServer) Abort(context.Context, *TxnAccount) (*TxnAck, error) {
 	return nil, status.Error(codes.Unimplemented, "method Abort not implemented")
+}
+func (UnimplementedLedgerServer) ListPrepared(context.Context, *Empty) (*PreparedList, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListPrepared not implemented")
 }
 func (UnimplementedLedgerServer) mustEmbedUnimplementedLedgerServer() {}
 func (UnimplementedLedgerServer) testEmbeddedByValue()                {}
@@ -394,6 +416,24 @@ func _Ledger_Abort_Handler(srv interface{}, ctx context.Context, dec func(interf
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Ledger_ListPrepared_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(Empty)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(LedgerServer).ListPrepared(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Ledger_ListPrepared_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(LedgerServer).ListPrepared(ctx, req.(*Empty))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // Ledger_ServiceDesc is the grpc.ServiceDesc for Ledger service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -432,6 +472,10 @@ var Ledger_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Abort",
 			Handler:    _Ledger_Abort_Handler,
+		},
+		{
+			MethodName: "ListPrepared",
+			Handler:    _Ledger_ListPrepared_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

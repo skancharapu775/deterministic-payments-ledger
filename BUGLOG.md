@@ -434,4 +434,84 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - What I learned:
 - Status: resolved
 
+## BUG-043: coordinator recovery forced writes that presumed abort does not need
+- Date / milestone: 2026-12-29 / twopc-lean-recovery
+- Symptom: Wait-die 2PC with escrow on main no longer reaches the Milestone 3 headline. That headline sustained Zipf 16k/s at p99 49.6ms. On the current recovery path, Zipf 5k/s already misses the sustain bar and Zipf 10k/s saturates.
+- How it was found: Milestone 5 2PC low-load reruns, then a Milestone 3 headline-config rerun on adaptive-epochs (`bench/results/m5-2pc-m3cfg-20261230T010134Z`).
+- Root cause: Coordinator recovery wrote a forced prepare record before every cross-shard prepare, and a forced ack after every commit. Prepared-lock inquiry also queried the coordinator after 200ms, inside normal hold time under load. Presumed abort only needs the commit decision to be durable. A crash before that decision is abort. The prepare record was how recovery found in-doubt transactions.
+- Fix: No forced coordinator write before prepares. The commit decision stays forced before commits are sent. The ack record is written without its own sync. Recovery used to find in-doubt transactions from the prepare records. Those records are gone, so recovery now resends durable commits, then lists prepared locks on the shards and presumed-aborts any prepare that has no commit decision. New transfers wait until that scan finishes, so recovery cannot abort a live prepare. Inquiry waits 1s, backs off, keeps one in-flight query per transaction, and stops when Commit or Abort arrives. Shard PREPARED stays durable before voting yes.
+- Invariant protected: I2
+- What I learned:
+- Status: resolved
+
+## BUG-044: coordinator recovery presumed-aborted another coordinator's prepares
+- Date / milestone: 2026-12-30 / twopc-lean-recovery
+- Symptom: Restarting one coordinator could abort prepares owned by the other coordinator, including transactions whose commits were still in flight.
+- How it was found: Safety review of presumed-abort recovery after the seed-3 diagnosis. `ListPrepared` returns every yes-vote on the shard.
+- Root cause: Recovery treated every prepared lock with no commit in this coordinator's log as an orphan. Transaction ids are tagged `c0-N` / `c1-N`, but recovery ignored the tag. This bug has been on main since Milestone 4 (`daf4b3d`).
+- Fix: Recovery presumed-aborts only transactions whose id is owned by this coordinator. Prepares owned by the other coordinator are left for that coordinator or its own recovery.
+- Invariant protected: I2, ATOMIC
+- What I learned:
+- Status: resolved
+
+## BUG-045: inquiry treated a non-owner "unknown" as the end of the search
+- Date / milestone: 2026-12-30 / twopc-lean-recovery
+- Symptom: A prepared lock could keep waiting, or act on the wrong coordinator, because the first coordinator to answer "unknown" stopped the query.
+- How it was found: Same safety review. `askCoordinator` returned `"unknown"` on the first unknown answer.
+- Root cause: Inquiry asked coordinators in address order and treated any unknown as authoritative. A non-owner does not know the transaction. This bug has been on main since Milestone 4 (`daf4b3d`).
+- Fix: Inquiry asks the owning coordinator named by the transaction id. Unknown from a non-owner does not stop the search.
+- Invariant protected: I2
+- What I learned:
+- Status: resolved
+
+## BUG-046: a live abort was invisible to QueryTxn and could stop after 10s
+- Date / milestone: 2026-12-30 / twopc-lean-recovery
+- Symptom: After wait-die death, a failed prepare, or a canceled prepare, QueryTxn still answered "unknown". Live Abort also gave up after 10s, which could leave a lock held.
+- How it was found: Safety review of the abort path. The live coordinator remembered `"prepare"` and never recorded `"abort"`.
+- Root cause: The abort decision lived only in the Abort RPCs. Inquiry could not learn abort, and a 10s abort timeout could abandon the release. This bug has been on main since Milestone 4 (`daf4b3d`).
+- Fix: The coordinator records `"abort"` in `decided` before sending Abort, refuses to commit that transaction afterward, and retries live Abort until the shard answers.
+- Invariant protected: I2, ATOMIC
+- What I learned:
+- Status: resolved
+
+## BUG-048: prepared-lock holds recorded no transaction timeline
+- Date / milestone: 2026-12-30 / twopc-lean-recovery
+- Symptom: A 4.17s shard-0 hold on the lean-recovery seed-3 run could not be tied to a transaction. `holds.json` stored only the maximum and the total.
+- How it was found: Seed-3 diagnosis on `twopc-lean-recovery`. Shard prepare and commit logs have no timestamps.
+- Root cause: Hold recording kept durations only. The events that make up a hold were not written down.
+- Fix: Each shard records the longest hold with txn id and timestamps for prepare received, PREPARED durable, vote sent, commit or abort received, and release. Holds of 100ms or more are kept as well. The coordinator ack record carries decision-durable and commit-sent timestamps.
+- Invariant protected: none
+- What I learned:
+- Status: resolved
+
+## BUG-047: the 2PC checker did not pair debit with credit
+- Date / milestone: 2026-12-30 / twopc-lean-recovery
+- Symptom: A debit without its credit, or a credit without its debit, was only visible if I2's total moved. The checker did not pair the two sides of a cross-shard commit.
+- How it was found: Safety review of `cmd/check` in 2PC mode. I3 said I2 covers conservation; I5 only checked per-shard double applies.
+- Root cause: No invariant grouped committed shard-log records by transaction id. This gap has been on main since Milestone 4, when 2PC shard logs started recording commit keys.
+- Fix: ATOMIC pairs every cross-shard commit by txn id and requires exactly two sides. The checker fails a half-applied transaction even if some other error left the total unchanged.
+- Invariant protected: ATOMIC
+- What I learned:
+- Status: resolved
+
+## BUG-049: Zipf 16k seed 3 collapsed after prepared-lock inquiry started
+- Date / milestone: 2026-12-30 / twopc-lean-recovery
+- Symptom: After lean durability (`2ae42a0`), Milestone 3 headline Zipf 16k seed 3 still saturated. A rerun on `2ae42a0` had success 0.861, p99 28.9s, and p99 first crossed 100ms at 1.9s, just after the 1s inquiry timeout. Seeds 1 and 2 on the earlier lean headline drained.
+- How it was found: Seed-3 bisect from good `ed6de06` to bad `af02760`. First bad commit `daf4b3d`. Parent `2e59d9d` drained seed 3 at p99 17.1ms. Lean recovery removed the forced prepare and ack writes from `daf4b3d`, and seed 3 still failed.
+- Root cause: `daf4b3d` left prepared-lock inquiry on the live path. Inquiry asked coordinators in address order and stopped at the first `"unknown"`. A live abort was not recorded in `decided`, so QueryTxn answered `"unknown"` after wait-die death. Live Abort also gave up after 10s. Those bugs have been on main since Milestone 4 (`daf4b3d`). Commit and Abort already shared the Prepare queue on Milestone 3 and on `2e59d9d`; `daf4b3d` did not introduce that queue. After the safety fixes, Zipf 16k seed 3 drained at p99 26.0ms. Hold traces on that run show the longest hold waiting for Commit, with release within about 1ms of Commit arrival.
+- Fix: Inquiry asks the owning coordinator. A live abort is recorded before Abort is sent, and Abort retries until the shard answers. No durability rule changed. Earlier results that used the affected 2PC path: Milestone 4 E4 2PC numbers (`bench/results/e4-20261228T160011Z`, 2PC ok p99 0.09–0.15s) and adaptive-epochs 2PC low-load numbers (`bench/results/m5-2pc-lowload-20261229T175329Z`, `bench/results/m5-2pc-m3cfg-20261230T010134Z`).
+- Invariant protected: I2, ATOMIC
+- What I learned:
+- Status: resolved
+
+## BUG-050: seed-3 bisect I5 failures were a cross-shard key counted twice
+- Date / milestone: 2026-12-30 / twopc-lean-recovery
+- Symptom: The Zipf 16k seed-3 bisect runs on `daf4b3d` and `0f5157b` failed I5: `key "3-1" applied twice (shard 1)` and `key "3-17" applied twice (shard 1)`. I2 totals still matched.
+- How it was found: Recheck of those bisect checker files against the shard logs in `bench/results/bisect-seed3-daf4b3d-20261230T152851Z` and `bench/results/bisect-seed3-0f5157b-20261230T152608Z`.
+- Root cause: No retry or recovery path re-applied a committed transfer. Key `3-1` is txn `c0-3`, committed once on shard 0 and once on shard 1. Key `3-17` is txn `c0-10`, committed once on shard 0 and once on shard 1. `daf4b3d` already made Commit idempotent by txn id. The checker on those commits counted each client key once across every shard, so the payee's copy of a cross-shard key looked like a second apply. BUG-024 recorded the same false positive. The per-shard I5 fix is `fcdc712`, which is on main and on this branch. The bisect built the checker from the commit under test, so `daf4b3d` and `0f5157b` still ran the global count. `0f5157b` is before `fcdc712`.
+- Fix: I5 keys on `(shard, key)`. `TestOldGlobalI5FlagsCrossShardKey` reproduces the old count. `TestRetriedAndInquiryCommitApplyOnce` retries Commit after the shard has committed and races a live Commit with an inquiry-driven Commit; each side applies once and per-shard I5 passes.
+- Invariant protected: I5
+- What I learned:
+- Status: resolved
+
 

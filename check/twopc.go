@@ -43,3 +43,57 @@ func Check2PCI5(logs [][]map[string]any) Invariant {
 	inv.Detail = problems[0]
 	return inv
 }
+
+// Check2PCAtomic pairs every cross-shard debit with its credit by txn id.
+// A committed record with an account is one side of a cross-shard transfer.
+// Same-shard transfers write from and to on one record and are skipped.
+func Check2PCAtomic(logs [][]map[string]any) Invariant {
+	inv := Invariant{ID: "ATOMIC"}
+	type sides struct {
+		n   int
+		key string
+	}
+	byTxn := map[string]*sides{}
+	for _, recs := range logs {
+		for _, rec := range recs {
+			kind, _ := rec["kind"].(string)
+			if kind != "committed" {
+				continue
+			}
+			account, _ := rec["account"].(string)
+			if account == "" {
+				continue
+			}
+			txn, _ := rec["txn"].(string)
+			if txn == "" {
+				inv.Detail = "cross-shard commit missing txn id"
+				return inv
+			}
+			s := byTxn[txn]
+			if s == nil {
+				s = &sides{}
+				byTxn[txn] = s
+			}
+			s.n++
+			if key, _ := rec["key"].(string); key != "" {
+				if s.key == "" {
+					s.key = key
+				} else if s.key != key {
+					inv.Detail = fmt.Sprintf("txn %s committed under keys %q and %q", txn, s.key, key)
+					return inv
+				}
+			}
+		}
+	}
+	paired := 0
+	for txn, s := range byTxn {
+		if s.n != 2 {
+			inv.Detail = fmt.Sprintf("txn %s has %d cross-shard commit sides, want 2", txn, s.n)
+			return inv
+		}
+		paired++
+	}
+	inv.Pass = true
+	inv.Detail = fmt.Sprintf("%d cross-shard transactions paired debit with credit", paired)
+	return inv
+}
