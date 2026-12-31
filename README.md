@@ -2,7 +2,27 @@
 
 A sharded in-memory payments ledger in Go. Milestone 1 is same-shard transfers. Milestone 2 adds cross-shard transfers two ways: a Calvin-style sequencer with deterministic shard execution, and a two-phase commit (2PC) baseline. Both modes share one open-loop load generator and checker.
 
-**Headline.** Calvin **wait-account** with hashed Zipf 1.2, sized hot balances, 50% cross-shard, 500µs delay, retries off, and **simulated 1ms per-node fsync** sustained at least **40k/s** on all three seeds (escrow on or off). That 40k/s point is the **single load generator limit**. The strongest **2PC** variant on the same Zipf workload (parallel wait-die) sustained **16k/s** with escrow on and **1k/s** with escrow off. At simulated **3ms**, Calvin wait-account still sustained at least **40k/s** on all three seeds; wait-die 2PC sustained **6k/s** with escrow on and no measured Zipf rate with escrow off (1k/s failed). Sustained means status drained, drain < 1s, p99 < 100ms, and success ≥ 0.99. Source: `bench/results/sim-fsync-20261226T013259Z/points.jsonl`.
+**Headline.** Unreplicated Calvin **wait-account** with escrow on, hashed Zipf 1.2 or uniform, sized hot balances, 50% cross-shard, 500µs delay, retries off, and simulated fsync. Highest rate that all three seeds sustained, single pass, 15s. Sustained means status drained, drain < 1s, p99 < 100ms, and success ≥ 0.99. The strongest **2PC** variant is parallel wait-die. Calvin used one load generator at every measured rate; a second generator was not required. Sources: `bench/results/headline-calvin-20261231T164940Z/points.jsonl`, `bench/results/headline-2pc-20261231T134634Z/points.jsonl`, `bench/results/headline-2pc-rest-20261231T160509Z/points.jsonl`, `bench/results/headline-2pc-escrow-off-20261231T235051Z/points.jsonl`. Drivers: `bench/headline-calvin-knee.sh`, `bench/headline-2pc-knee.sh`, `bench/headline-unrepl-run.sh`, `bench/headline-unrepl-dual.sh`, `bench/headline-settle.sh`.
+
+| sim fsync | payer | Calvin wait-account escrow on | wait-die 2PC escrow on | Calvin / 2PC |
+|---|---|---:|---:|---:|
+| 1ms | Zipf | 90k/s | 18k/s | 5.00 |
+| 1ms | uniform | 42k/s | 26k/s | 1.62 |
+| 3ms | Zipf | 62k/s | 8k/s | 7.75 |
+| 3ms | uniform | 66k/s | 24k/s | 2.75 |
+
+Wait-die 2PC with escrow off, Zipf, sim 1ms: **1k/s** on all three seeds. 2k/s seed 1 drained with drain 9.22s and p99 12.5s.
+
+**Superseded headline (Milestone 3).** These earlier numbers used a 2PC path that still scanned the whole idempotency-key map on every commit, with a 4000-commit window. Calvin Zipf was reported at the single load generator's 40k/s cap.
+
+| sim fsync | payer | Calvin wait-account | wait-die 2PC escrow on | wait-die 2PC escrow off |
+|---|---|---:|---:|---:|
+| 1ms | Zipf | at least 40k/s | 16k/s | 1k/s |
+| 1ms | uniform | 40k/s | 20k/s | |
+| 3ms | Zipf | at least 40k/s | 6k/s | 1k/s failed |
+| 3ms | uniform | 30k/s | 12k/s | |
+
+Milestone 3 source: `bench/results/sim-fsync-20261226T013259Z/points.jsonl`.
 
 The Milestone 3 fairness table below is **wait-shard** sequencing (not wait-account) and remains the labelled comparison for escrow slicing at real fsync through **16k/s** sequencer escrow-on.
 
@@ -471,7 +491,7 @@ go run ./cmd/check -addrs 127.0.0.1:50051,127.0.0.1:50052,127.0.0.1:50053,127.0.
 
 **Topology.** Three Raft sequencer replicas and three Calvin shard replicas per shard (`bench/run.sh` with `SHARD_REPLICAS=3`). 2PC runs still use single-copy shards with durable logs; coordinator failover is separate from Calvin replica replication. An epoch is acknowledged only after a majority has it durably in the Raft log. The leader may send heartbeats and appends while it persists its own Ready; followers still persist before they respond. Election timeout is 1s, heartbeat is 10ms, and PreVote is on. CheckQuorum stays off.
 
-**Headline comparison stays unreplicated.** Calvin wait-account versus 2PC on this machine is still the unreplicated sim-fsync result: Calvin **40k/s**, wait-die 2PC **16k/s** Zipf with escrow on and **1k/s** with escrow off (`bench/results/sim-fsync-20261226T013259Z/points.jsonl`). The replicated numbers below are a separate measurement.
+**Headline comparison stays unreplicated.** Calvin wait-account versus 2PC on this machine is the unreplicated sim-fsync result in the headline table at the top of this file. The Milestone 3 figures (Calvin **40k/s**, wait-die 2PC **16k/s** Zipf with escrow on and **1k/s** with escrow off) are in the superseded table. The replicated numbers below are a separate measurement.
 
 **Machine.** Apple M5, 10 cores: **4 performance** and **6 efficiency**. CPU samples use 100% = one core. Replicated runs are CPU-bound on this laptop.
 
@@ -534,7 +554,7 @@ Pilot directories: `bench/results/repl-overload-postfix-27000-20261228T174051Z`,
 
 **The overload result on this laptop.** On the 30s three-seed curve, mean goodput at **1.5×** is **11985 ok/s** and at **2.0×** is **12663 ok/s**. Those goodput figures are limited by the laptop's CPU. The claimed overload result is zero leader changes after startup on all 12 runs, and an explicit `overloaded` rejection for every failed payment. The limits were left unchanged.
 
-**Unfair comparison, labeled as such.** Replicated Calvin all-seed rates are **27k/s** Zipf and **24k/s** uniform. Unreplicated wait-die 2PC with escrow sustained **16k/s** Zipf and **20k/s** uniform on the sim 1ms sweep. That comparison favors Calvin's replication cost being ignored on the 2PC side, and it is not the headline Calvin-versus-2PC result. The headline comparison remains unreplicated on both sides.
+**Unfair comparison, labeled as such.** Replicated Calvin all-seed rates are **27k/s** Zipf and **24k/s** uniform. Unreplicated wait-die 2PC with escrow sustained **18k/s** Zipf and **26k/s** uniform on the remasured sim 1ms sweep. That comparison favors Calvin's replication cost being ignored on the 2PC side, and it is not the headline Calvin-versus-2PC result. The headline comparison remains unreplicated on both sides.
 
 ### 2PC regression in Milestone 4
 
@@ -571,6 +591,8 @@ PHASE=calvin-faults ./bench/e4.sh   # replica kill and SIGSTOP leader
 ### Milestone 5 (adaptive-epochs): low-load latency
 
 **Measurement corrections.** On this branch, 2PC reused Calvin's `DefaultDedupeEpochs` after that constant rose from 4000 to 20000, and `recordKey` scanned the whole key map on every commit. That slowed 2PC. It was found by tracing prepared-lock holds and a Zipf seed 2 crossover against `4ddebb9`, and it was fixed in `c5fea10`. 2PC now remembers a key for 20s of wall time, independent of Calvin's epoch length.
+
+Milestone 3's 2PC also had that O(n) key scan, with the smaller 4000-commit window. The headline table at the top of this file is the remasurement on current main after that fix. Milestone 3 also reported Calvin Zipf at the single load generator's 40k/s cap; the remasurement stepped Calvin up until a seed failed, and one generator offered every rate that ran.
 
 **Low-load latency, adaptive Calvin against 2PC.** Adaptive Calvin numbers stay as measured on `0145007` (`bench/results/m5-adaptive-lowload-20261229T175329Z`, dirty false, 10s). The Calvin path was not changed. 2PC was rerun on current code (`bench/results/m5-2pc-knee-20261231T041239Z`, commit `565656c`, dirty false) with the Milestone 3 headline config: parallel wait-die, escrow on, wait-account, hashed Zipf 1.2 or uniform, 50% cross-shard, 500µs delay, sim 1ms fsync, retries off, 15s, max-drain 20s, seeds 1–3, single pass. Latencies are successful-payment p50/p99 in milliseconds. Every 2PC run drained and passed the checker, including ATOMIC.
 
