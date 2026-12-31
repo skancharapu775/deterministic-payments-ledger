@@ -105,6 +105,7 @@ type committedKey struct {
 	ok     bool
 	reason string
 	seq    int64
+	at     int64 // unix nano when this record was stored
 }
 
 // keyRef is one recorded key in commit order. Expiry pops from the front
@@ -112,6 +113,7 @@ type committedKey struct {
 type keyRef struct {
 	seq int64
 	key string
+	at  int64
 }
 
 type twopcState struct {
@@ -143,10 +145,14 @@ type twopcState struct {
 	keyOrder  []keyRef
 	keyHead   int
 	commitSeq int64
-	dedupe    int64
-	holds     []int64
-	maxTrace  holdTrace
-	longHolds []holdTrace
+	// dedupeWindow is how long a 2PC shard remembers a committed key.
+	// It is wall-clock time, independent of Calvin's epoch length.
+	// Zero disables expiry.
+	dedupeWindow time.Duration
+	now          func() time.Time
+	holds        []int64
+	maxTrace     holdTrace
+	longHolds    []holdTrace
 }
 
 type durableReply struct {
@@ -234,20 +240,20 @@ func Start2PCEscrowSimulated(shardID, numShards, accountsPerShard int, startingB
 
 func run2PC(stop <-chan struct{}, state *exec.State, ops <-chan twopcOp, reads <-chan exec.Command, log *durablelog.Writer, escrow bool, hot map[string]struct{}) {
 	ex := &twopcState{
-		state:      state,
-		locks:      exec.NewLocks(),
-		preps:      make(map[string]prepared),
-		committed:  make(map[string]struct{}),
-		commitWait: make(map[string][]twopcOp),
-		aborted:    make(map[string]struct{}),
-		stamp:      make(map[string]int64),
-		keys:       make(map[string]committedKey),
-		dedupe:     exec.DefaultDedupeEpochs,
-		log:        log,
-		escrow:     escrow,
-		hot:        hot,
-		reserved:   make(map[string]int64),
-		durable:    make(chan durableReply, 4096),
+		state:        state,
+		locks:        exec.NewLocks(),
+		preps:        make(map[string]prepared),
+		committed:    make(map[string]struct{}),
+		commitWait:   make(map[string][]twopcOp),
+		aborted:      make(map[string]struct{}),
+		stamp:        make(map[string]int64),
+		keys:         make(map[string]committedKey),
+		dedupeWindow: exec.DefaultDedupeWindow,
+		log:          log,
+		escrow:       escrow,
+		hot:          hot,
+		reserved:     make(map[string]int64),
+		durable:      make(chan durableReply, 4096),
 	}
 	for {
 		select {
@@ -861,6 +867,13 @@ func (s *Server) transfer2PC(ctx context.Context, req *pb.TransferRequest) (*pb.
 	return &pb.TransferResult{Ok: res.OK, Reason: res.Reason, Duplicate: res.Duplicate}, nil
 }
 
+func (ex *twopcState) nowNano() int64 {
+	if ex.now != nil {
+		return ex.now().UnixNano()
+	}
+	return time.Now().UnixNano()
+}
+
 func (ex *twopcState) lookupKey(key string) (committedKey, bool) {
 	if key == "" || ex.keys == nil {
 		return committedKey{}, false
@@ -869,7 +882,7 @@ func (ex *twopcState) lookupKey(key string) (committedKey, bool) {
 	if !ok {
 		return committedKey{}, false
 	}
-	if ex.dedupe > 0 && ex.commitSeq-rec.seq > ex.dedupe {
+	if ex.dedupeWindow > 0 && ex.nowNano()-rec.at > ex.dedupeWindow.Nanoseconds() {
 		return committedKey{}, false
 	}
 	return rec, true
@@ -880,20 +893,28 @@ func (ex *twopcState) recordKey(key string, ok bool, reason string) {
 		return
 	}
 	ex.commitSeq++
-	ex.keys[key] = committedKey{ok: ok, reason: reason, seq: ex.commitSeq}
-	ex.keyOrder = append(ex.keyOrder, keyRef{seq: ex.commitSeq, key: key})
-	if ex.dedupe <= 0 {
+	at := ex.nowNano()
+	ex.keys[key] = committedKey{ok: ok, reason: reason, seq: ex.commitSeq, at: at}
+	ex.keyOrder = append(ex.keyOrder, keyRef{seq: ex.commitSeq, key: key, at: at})
+	if ex.dedupeWindow <= 0 {
 		return
 	}
-	// A key recorded at seq S stays while commitSeq-S <= dedupe. Once
-	// commitSeq-S > dedupe the front entries are gone. Each entry is
-	// appended once and popped once, so expiry is amortized O(1).
-	cutoff := ex.commitSeq - ex.dedupe
-	for ex.keyHead < len(ex.keyOrder) && ex.keyOrder[ex.keyHead].seq < cutoff {
+	// A key stays while its age is at most the window. Entries are in
+	// commit order, so expiry pops from the front. Each entry is appended
+	// once and popped once, and the cost does not grow with the number of
+	// retained keys.
+	cutoff := at - ex.dedupeWindow.Nanoseconds()
+	for ex.keyHead < len(ex.keyOrder) {
 		ref := ex.keyOrder[ex.keyHead]
-		if rec, ok := ex.keys[ref.key]; ok && rec.seq == ref.seq {
-			delete(ex.keys, ref.key)
+		rec, live := ex.keys[ref.key]
+		if !live || rec.seq != ref.seq {
+			ex.keyHead++
+			continue
 		}
+		if ref.at >= cutoff {
+			break
+		}
+		delete(ex.keys, ref.key)
 		ex.keyHead++
 	}
 	if ex.keyHead > 4096 && ex.keyHead*2 > len(ex.keyOrder) {
