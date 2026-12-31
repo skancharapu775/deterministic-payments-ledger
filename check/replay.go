@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/escrow"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/exec"
@@ -18,8 +19,11 @@ type Params struct {
 	StartingBalance  int64
 	// Overrides are the per-account starting balances (the sized hot accounts).
 	Overrides map[string]int64
-	// DedupeEpochs is the shards' idempotency-key window.
+	// DedupeEpochs is the fallback window for logs with no close time.
 	DedupeEpochs int64
+	// DedupeWindow is the shards' idempotency-key retention when the log
+	// carries epoch close times. Zero uses exec.DefaultDedupeWindow.
+	DedupeWindow time.Duration
 	// Replicas is the number of processes per shard. I4 compares their digests.
 	Replicas int
 }
@@ -48,7 +52,7 @@ func DumpFromProto(st *pb.State) Dump {
 		d.Balances = map[string]int64{}
 	}
 	for k, v := range st.GetApplied() {
-		d.Applied[k] = exec.AppliedEntry{OK: v.GetOk(), Reason: v.GetReason(), Epoch: v.GetEpoch()}
+		d.Applied[k] = exec.AppliedEntry{OK: v.GetOk(), Reason: v.GetReason(), Epoch: v.GetEpoch(), AppliedAt: v.GetAppliedUnixNano()}
 	}
 	d.TermLog = append([]*pb.TermApply(nil), st.GetTermLog()...)
 	d.Digest = st.GetDigest()
@@ -109,10 +113,18 @@ func ReplayLog(epochs []*pb.Epoch, p Params, noEscrow bool) (*Replayed, error) {
 	}
 	table := escrow.NewTable(n)
 	r := &Replayed{States: states, Outcomes: make(map[OpID]Outcome)}
+	window := p.DedupeWindow
+	if window <= 0 {
+		window = exec.DefaultDedupeWindow
+	}
 	for _, ep := range epochs {
 		r.Counts.Epochs++
 		for _, st := range states {
-			st.Applied.Expire(ep.GetNumber(), p.DedupeEpochs)
+			if ep.GetClosedUnixNano() != 0 {
+				st.Applied.ExpireBefore(ep.GetClosedUnixNano(), window)
+			} else {
+				st.Applied.Expire(ep.GetNumber(), p.DedupeEpochs)
+			}
 		}
 		for i, op := range ep.GetPayments() {
 			id := OpID{Epoch: ep.GetNumber(), Index: i}
@@ -131,7 +143,7 @@ func ReplayLog(epochs []*pb.Epoch, p Params, noEscrow bool) (*Replayed, error) {
 				r.Counts.Reads++
 			default:
 				r.Counts.Transfers++
-				r.Outcomes[id] = replayTransfer(states, table, op, ep.GetNumber())
+				r.Outcomes[id] = replayTransfer(states, table, op, ep.GetNumber(), ep.GetClosedUnixNano())
 			}
 		}
 	}
@@ -159,7 +171,7 @@ func replayRebalance(states []*exec.State, t *escrow.Table, op *pb.Payment) {
 	_ = exec.RebalanceGive(states[recipient], op.GetAccount(), amt)
 }
 
-func replayTransfer(states []*exec.State, t *escrow.Table, op *pb.Payment, epoch int64) Outcome {
+func replayTransfer(states []*exec.State, t *escrow.Table, op *pb.Payment, epoch, appliedAt int64) Outcome {
 	route := t.Route(op.GetFrom(), op.GetTo())
 	debit := states[route.Debit]
 	key := op.GetIdempotencyKey()
@@ -175,7 +187,7 @@ func replayTransfer(states []*exec.State, t *escrow.Table, op *pb.Payment, epoch
 			_ = escrow.Credit(states[route.Credit], t, op.GetTo(), op.GetAmountCents())
 		}
 	}
-	debit.Applied.Record(key, res.OK, res.Reason, epoch)
+	debit.Applied.RecordAt(key, res.OK, res.Reason, epoch, appliedAt)
 	return Outcome{OK: res.OK, Reason: res.Reason}
 }
 

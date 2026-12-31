@@ -51,14 +51,15 @@ type Node struct {
 	rn    raft.Node
 	seq   *sequencer.Sequencer
 
-	mu        sync.Mutex
-	committed []*pb.Epoch
-	waiters   map[uint64]chan proposeResult
-	nextProp  atomic.Uint64
-	lead      atomic.Uint64
-	term      atomic.Uint64
-	leader    atomic.Bool
-	paused    atomic.Bool
+	mu          sync.Mutex
+	committed   []*pb.Epoch
+	waiters     map[uint64]chan proposeResult
+	lastCloseNs int64
+	nextProp    atomic.Uint64
+	lead        atomic.Uint64
+	term        atomic.Uint64
+	leader      atomic.Bool
+	paused      atomic.Bool
 
 	peerMu sync.Mutex
 	peers  map[uint64]pb.RaftTransportClient
@@ -218,7 +219,14 @@ func (n *Node) propose(payments []*pb.Payment, wait bool) (uint64, chan proposeR
 		return 0, nil, sequencer.ErrNotLeader
 	}
 	id := n.nextProp.Add(1)
-	payload, err := proto.Marshal(&pb.Epoch{Payments: payments, ProposalId: id})
+	closed := time.Now().UnixNano()
+	n.mu.Lock()
+	if closed <= n.lastCloseNs {
+		closed = n.lastCloseNs + 1
+	}
+	n.lastCloseNs = closed
+	n.mu.Unlock()
+	payload, err := proto.Marshal(&pb.Epoch{Payments: payments, ProposalId: id, ClosedUnixNano: closed})
 	if err != nil {
 		return 0, nil, err
 	}

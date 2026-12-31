@@ -203,16 +203,16 @@ func TestCanceledBeforeEpochCloseIsNotLoggedOrApplied(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
 	_, err = seq.Submit(ctx, &pb.TransferRequest{
 		IdempotencyKey: "canceled-in-inbox",
 		From:           groups[0][0],
 		To:             groups[1][0],
 		AmountCents:    50,
 	})
-	cancel()
 	if err == nil {
-		t.Fatal("expected deadline exceeded")
+		t.Fatal("expected canceled submit")
 	}
 
 	time.Sleep(180 * time.Millisecond)
@@ -383,5 +383,184 @@ func TestOverloadedRejectsBeforeEnqueue(t *testing.T) {
 	}
 	if len(s.inbox) != 0 {
 		t.Fatal("outstanding rejection was queued")
+	}
+}
+
+func TestAdaptiveCloseRules(t *testing.T) {
+	s := &Sequencer{cfg: Config{
+		EpochMax:    4096,
+		IdleGap:     200 * time.Microsecond,
+		MinEpochGap: time.Millisecond,
+	}}
+	capDur := 5 * time.Millisecond
+	now := time.Now()
+	one := []pending{{op: &pb.Payment{}}}
+
+	if s.shouldClose(nil, now, now, time.Time{}, 0, capDur, now) {
+		t.Fatal("empty batch closed")
+	}
+	if s.shouldClose(one, now, now, now.Add(-200*time.Microsecond), 0, capDur, now) {
+		t.Fatal("closed inside the minimum gap")
+	}
+	s.lastOfferNs.Store(now.Add(-300 * time.Microsecond).UnixNano())
+	if !s.shouldClose(one, now.Add(-300*time.Microsecond), now.Add(-300*time.Microsecond), now.Add(-2*time.Millisecond), 0, capDur, now) {
+		t.Fatal("idle gap did not close a quiet epoch")
+	}
+	s.lastOfferNs.Store(now.Add(-300 * time.Microsecond).UnixNano())
+	if !s.shouldClose(one, now.Add(-300*time.Microsecond), now.Add(-300*time.Microsecond), now.Add(-2*time.Millisecond), 0, capDur, now) {
+		t.Fatal("idle gap did not close after the last offer went quiet")
+	}
+	s.inbox = make(chan pending, 1)
+	s.inbox <- pending{op: &pb.Payment{}}
+	if s.shouldClose(one, now.Add(-300*time.Microsecond), now.Add(-300*time.Microsecond), now.Add(-2*time.Millisecond), 0, capDur, now) {
+		t.Fatal("idle close fired while a payment was still queued")
+	}
+	s.inbox = nil
+	s.lastOfferNs.Store(now.UnixNano())
+	if s.shouldClose(one, now.Add(-300*time.Microsecond), now.Add(-300*time.Microsecond), now.Add(-2*time.Millisecond), 0, capDur, now) {
+		t.Fatal("idle close fired while offers were still arriving")
+	}
+	if s.shouldClose(one, now, now, now.Add(-2*time.Millisecond), 0, capDur, now) {
+		t.Fatal("closed before idle gap, size target, or cap")
+	}
+	if !s.shouldClose(one, now.Add(-5*time.Millisecond), now, now.Add(-2*time.Millisecond), 0, capDur, now) {
+		t.Fatal("5ms cap did not close the epoch")
+	}
+
+	arrivals := make([]time.Time, 0, 40)
+	start := now.Add(-10 * time.Millisecond)
+	for i := 0; i < 40; i++ {
+		arrivals = append(arrivals, start.Add(time.Duration(i)*250*time.Microsecond))
+	}
+	batch := make([]pending, 20)
+	for i := range batch {
+		batch[i] = pending{op: &pb.Payment{}}
+	}
+	if !s.shouldClose(batch, now.Add(-2*time.Millisecond), now, now.Add(-2*time.Millisecond), arrivalRate(arrivals, now), capDur, now) {
+		t.Fatal("size target did not close a busy epoch")
+	}
+
+	s.lastOfferNs.Store(now.Add(-400 * time.Microsecond).UnixNano())
+	if s.shouldClose(one, now.Add(-400*time.Microsecond), now.Add(-400*time.Microsecond), now.Add(-2*time.Millisecond), 27000, capDur, now) {
+		t.Fatal("high-rate jitter closed the epoch as idle")
+	}
+	s.lastOfferNs.Store(now.Add(-2 * time.Millisecond).UnixNano())
+	if !s.shouldClose(one, now.Add(-2*time.Millisecond), now.Add(-2*time.Millisecond), now.Add(-3*time.Millisecond), 27000, capDur, now) {
+		t.Fatal("high-rate idle gap did not close a quiet epoch")
+	}
+}
+
+func TestSizeTargetGrowsWithRate(t *testing.T) {
+	capDur := 5 * time.Millisecond
+	low := sizeTarget(1000, capDur, 4096)
+	high := sizeTarget(40000, capDur, 4096)
+	if low != 5 {
+		t.Fatalf("low-load target = %d, want 5", low)
+	}
+	if high != 200 {
+		t.Fatalf("high-load target = %d, want 200", high)
+	}
+	if high <= low {
+		t.Fatal("size target did not grow with arrival rate")
+	}
+}
+
+func TestIdleCloseBeatsFixedCap(t *testing.T) {
+	const shards, per, start = 2, 8, int64(500)
+	addrs, _, stopShards := startShards(t, shards, per, start)
+	defer stopShards()
+
+	seq, err := Start(Config{
+		ShardAddrs:  addrs,
+		NumShards:   shards,
+		EpochMs:     5,
+		EpochMax:    100,
+		LogPath:     filepath.Join(t.TempDir(), "epochs.log"),
+		IdleGap:     200 * time.Microsecond,
+		MinEpochGap: time.Millisecond,
+		NoFsync:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer seq.Close()
+
+	groups, err := shardmap.Accounts(shards, per)
+	if err != nil {
+		t.Fatal(err)
+	}
+	begin := time.Now()
+	res, err := seq.Submit(context.Background(), &pb.TransferRequest{
+		IdempotencyKey: "idle-close",
+		From:           groups[0][0],
+		To:             groups[0][1],
+		AmountCents:    1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.GetOk() {
+		t.Fatalf("submit failed: %s", res.GetReason())
+	}
+	if elapsed := time.Since(begin); elapsed >= 5*time.Millisecond {
+		t.Fatalf("idle close took %s, want under the 5ms cap", elapsed)
+	}
+}
+
+func TestOfferedRateIgnoresRejectedArrivals(t *testing.T) {
+	s := &Sequencer{}
+	now := time.Now()
+	for i := 0; i < 50; i++ {
+		s.noteOffer(now.Add(time.Duration(i) * 500 * time.Microsecond))
+	}
+	rate := s.offeredRate()
+	if rate < 1500 || rate > 2500 {
+		t.Fatalf("offered rate = %.0f, want about 2000", rate)
+	}
+}
+
+func TestAdmissionCapsCoverTheMinimumEpochGap(t *testing.T) {
+	if inflightWindow != 60*time.Millisecond || applyBacklogWindow != 40*time.Millisecond {
+		t.Fatalf("admission windows = %s/%s, want 60ms/40ms", inflightWindow, applyBacklogWindow)
+	}
+	if epochSlots(inflightWindow, 5*time.Millisecond) != maxInflightEpochs {
+		t.Fatalf("5ms inflight slots = %d, want Milestone 4 value %d", epochSlots(inflightWindow, 5*time.Millisecond), maxInflightEpochs)
+	}
+	if epochSlots(applyBacklogWindow, 5*time.Millisecond) != maxApplyBacklog {
+		t.Fatalf("5ms apply slots = %d, want Milestone 4 value %d", epochSlots(applyBacklogWindow, 5*time.Millisecond), maxApplyBacklog)
+	}
+	if maxQueuedPayments != 1024 || maxOutstandingPayments != 1024 {
+		t.Fatalf("payment caps = %d/%d, want 1024/1024", maxQueuedPayments, maxOutstandingPayments)
+	}
+
+	s := &Sequencer{
+		cfg:           Config{EpochMs: 5, MinEpochGap: time.Millisecond},
+		inflightLimit: epochSlots(inflightWindow, time.Millisecond),
+		applyLimit:    epochSlots(applyBacklogWindow, time.Millisecond),
+		inflight:      make(chan struct{}, 60),
+	}
+	s.epochGapNs.Store(int64(time.Millisecond))
+	if s.maxInflight() != 60 || s.maxApply() != 40 {
+		t.Fatalf("1ms live slots = %d/%d, want 60/40", s.maxInflight(), s.maxApply())
+	}
+	s.waitingN.Store(59)
+	if s.inflightBusy() {
+		t.Fatal("59ms of queued work should still admit at a 1ms gap")
+	}
+	s.waitingN.Store(60)
+	if !s.inflightBusy() {
+		t.Fatal("60ms of queued work should reject")
+	}
+	s.epochGapNs.Store(int64(5 * time.Millisecond))
+	if s.maxInflight() != 12 || s.maxApply() != 8 {
+		t.Fatalf("5ms live slots = %d/%d, want 12/8", s.maxInflight(), s.maxApply())
+	}
+	s.waitingN.Store(11)
+	if s.inflightBusy() {
+		t.Fatal("11 epochs at 5ms should still admit")
+	}
+	s.waitingN.Store(12)
+	if !s.inflightBusy() {
+		t.Fatal("12 epochs at 5ms should reject, matching Milestone 4")
 	}
 }

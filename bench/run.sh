@@ -63,7 +63,8 @@ REQUEST_TIMEOUT="${REQUEST_TIMEOUT:-}"
 # RETRY_WINDOW / epoch length; loadgen refuses a window that does not.
 RETRY_WINDOW="${RETRY_WINDOW:-10s}"
 ATTEMPT_TIMEOUT="${ATTEMPT_TIMEOUT:-2s}"
-DEDUPE_EPOCHS="${DEDUPE_EPOCHS:-4000}"
+DEDUPE_EPOCHS="${DEDUPE_EPOCHS:-20000}"
+DEDUPE_WINDOW="${DEDUPE_WINDOW:-20s}"
 DROP_REPLY_PCT="${DROP_REPLY_PCT:-0}"
 
 # Escrow (sequencer mode). ESCROW is off, static, static-periodic or on.
@@ -74,7 +75,7 @@ ESCROW="${ESCROW:-off}"
 HOT_ACCOUNTS="${HOT_ACCOUNTS:-0}"
 ESCROW_SLICES="${ESCROW_SLICES:-0}"
 REBALANCE_THRESHOLD="${REBALANCE_THRESHOLD:-0.25}"
-REBALANCE_EVERY_EPOCHS="${REBALANCE_EVERY_EPOCHS:-40}"
+REBALANCE_EVERY_EPOCHS="${REBALANCE_EVERY_EPOCHS:-200}"
 HOT_BALANCES="${HOT_BALANCES:-}"
 
 RESULTS_DIR="${RESULTS_DIR:-$ROOT/bench/results}"
@@ -109,7 +110,7 @@ if [[ ( "$MODE" == "sequencer" || "$MODE" == "2pc" ) && "$HOT_ACCOUNTS" -gt 0 &&
     -min-amount "$MIN_AMOUNT" -max-amount "$MAX_AMOUNT")"
   echo "hot balances ($HOT_ACCOUNTS accounts, placement=$HOT_PLACEMENT, seed=$SEED): $HOT_BALANCES"
 fi
-export MODE SEED HOT_PLACEMENT ESCROW HOT_ACCOUNTS ESCROW_SLICES REBALANCE_THRESHOLD REBALANCE_EVERY_EPOCHS HOT_BALANCES DEDUPE_EPOCHS DROP_REPLY_PCT
+export MODE SEED HOT_PLACEMENT ESCROW HOT_ACCOUNTS ESCROW_SLICES REBALANCE_THRESHOLD REBALANCE_EVERY_EPOCHS HOT_BALANCES DEDUPE_EPOCHS DEDUPE_WINDOW DROP_REPLY_PCT
 
 trap bench_cleanup EXIT
 
@@ -147,6 +148,7 @@ LOADGEN_ARGS=(
   -retry-window "$RETRY_WINDOW"
   -attempt-timeout "$ATTEMPT_TIMEOUT"
   -dedupe-epochs "$DEDUPE_EPOCHS"
+  -dedupe-window "$DEDUPE_WINDOW"
   -drop-reply-pct "$DROP_REPLY_PCT"
   -escrow "$ESCROW"
   -hot-accounts "$HOT_ACCOUNTS"
@@ -326,7 +328,7 @@ CHECK_ARGS=(
   -json-out "$CHECK_JSON"
 )
 if [[ "$MODE" == "sequencer" ]]; then
-  CHECK_ARGS+=(-epoch-log "$EPOCH_LOG" -dedupe-epochs "$DEDUPE_EPOCHS" -shard-replicas "${SHARD_REPLICAS:-3}")
+  CHECK_ARGS+=(-epoch-log "$EPOCH_LOG" -dedupe-epochs "$DEDUPE_EPOCHS" -dedupe-window "$DEDUPE_WINDOW" -shard-replicas "${SHARD_REPLICAS:-3}")
 fi
 if [[ "$MODE" == "2pc" ]]; then
   twopc_logs=""

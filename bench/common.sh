@@ -157,7 +157,7 @@ bench_start_shards() {
     fi
     if [[ "$mode" == "sequencer" ]]; then
       local seq_base="${SEQUENCER_PORT:-50081}"
-      mode_args+=(-shard-addrs "$BENCH_ADDRS_CSV" -dedupe-epochs "${DEDUPE_EPOCHS:-4000}" -wait-mode "${WAIT_MODE:-account}" -shard-replicas "$replicas" -replica-id "$replica" -sequencer-addrs "127.0.0.1:${seq_base},127.0.0.1:$((seq_base + 1)),127.0.0.1:$((seq_base + 2))")
+      mode_args+=(-shard-addrs "$BENCH_ADDRS_CSV" -dedupe-epochs "${DEDUPE_EPOCHS:-20000}" -dedupe-window "${DEDUPE_WINDOW:-20s}" -wait-mode "${WAIT_MODE:-account}" -shard-replicas "$replicas" -replica-id "$replica" -sequencer-addrs "127.0.0.1:${seq_base},127.0.0.1:$((seq_base + 1)),127.0.0.1:$((seq_base + 2))")
       if [[ "${WAIT_STATS:-off}" == "on" ]]; then
         mode_args+=(-wait-stats)
       fi
@@ -236,7 +236,7 @@ bench_start_sequencer() {
       -hot-placement "${HOT_PLACEMENT:-hashed}" \
       -seed "${SEED:-1}" \
       -escrow-slices "${ESCROW_SLICES:-0}" \
-      -rebalance-every-epochs "${REBALANCE_EVERY_EPOCHS:-40}" \
+      -rebalance-every-epochs "${REBALANCE_EVERY_EPOCHS:-200}" \
       -drop-reply-pct "${DROP_REPLY_PCT:-0}" \
       -fsync "${FSYNC:-on}" \
       -fsync-sim-latency "${FSYNC_SIM_LATENCY:-1ms}" \
@@ -372,7 +372,7 @@ bench_restart_sequencer() {
     -hot-placement "${HOT_PLACEMENT:-hashed}" \
     -seed "${SEED:-1}" \
     -escrow-slices "${ESCROW_SLICES:-0}" \
-    -rebalance-every-epochs "${REBALANCE_EVERY_EPOCHS:-40}" \
+    -rebalance-every-epochs "${REBALANCE_EVERY_EPOCHS:-200}" \
     -drop-reply-pct "${DROP_REPLY_PCT:-0}" \
     -fsync "${FSYNC:-on}" \
     -fsync-sim-latency "${FSYNC_SIM_LATENCY:-1ms}" \
@@ -391,7 +391,7 @@ bench_restart_shard_replica() {
   local replica=$((idx % replicas))
   local seq_base="${SEQUENCER_PORT:-50081}"
   local -a mode_args=(-mode sequencer -inject-delay "${INJECT_DELAY:-0}" -fsync "${FSYNC:-on}" -fsync-sim-latency "${FSYNC_SIM_LATENCY:-1ms}" -group-commit-max-delay "${GROUP_COMMIT_MAX_DELAY:-0}")
-  mode_args+=(-shard-addrs "$BENCH_ADDRS_CSV" -dedupe-epochs "${DEDUPE_EPOCHS:-4000}" -wait-mode "${WAIT_MODE:-account}" -shard-replicas "$replicas" -replica-id "$replica" -sequencer-addrs "127.0.0.1:${seq_base},127.0.0.1:$((seq_base + 1)),127.0.0.1:$((seq_base + 2))" -catch-up)
+  mode_args+=(-shard-addrs "$BENCH_ADDRS_CSV" -dedupe-epochs "${DEDUPE_EPOCHS:-20000}" -dedupe-window "${DEDUPE_WINDOW:-20s}" -wait-mode "${WAIT_MODE:-account}" -shard-replicas "$replicas" -replica-id "$replica" -sequencer-addrs "127.0.0.1:${seq_base},127.0.0.1:$((seq_base + 1)),127.0.0.1:$((seq_base + 2))" -catch-up)
   if [[ -n "${HOT_BALANCES:-}" ]]; then
     mode_args+=(-hot-balances "$HOT_BALANCES" -hot-placement "${HOT_PLACEMENT:-hashed}" -seed "${SEED:-1}")
   fi

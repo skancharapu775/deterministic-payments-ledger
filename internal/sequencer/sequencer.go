@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"math"
 	"math/rand/v2"
 	"os"
 	"slices"
@@ -50,14 +51,21 @@ type Replica interface {
 // hears "overloaded" immediately.
 const maxQueuedPayments = 1024
 
-// maxApplyBacklog is committed epochs waiting on the apply loop. Eight
-// epochs is 40ms at the 5ms epoch period.
+// maxApplyBacklog is the Milestone 4 apply-backlog count at 5ms epochs.
+// Admission itself uses applyBacklogWindow.
 const maxApplyBacklog = 8
 
-// maxInflightEpochs bounds both epochs still in Raft and epochs committed
-// but not yet acknowledged by every shard. Twelve epochs is about 60ms at a
-// 5ms epoch, inside the 100ms p99 bar. Apply and send stay in epoch order.
+// maxInflightEpochs is the Milestone 4 in-flight count at 5ms epochs.
+// Admission itself uses inflightWindow.
 const maxInflightEpochs = 12
+
+// inflightWindow is queued epoch work the sequencer will hold. At 5ms
+// epochs this is 12 epochs, the Milestone 4 value.
+const inflightWindow = 60 * time.Millisecond
+
+// applyBacklogWindow is committed work waiting on the apply loop. At 5ms
+// epochs this is 8 epochs, the Milestone 4 value.
+const applyBacklogWindow = 40 * time.Millisecond
 
 // maxOutstandingPayments caps accepted payments that have not yet been
 // answered. At 25k/s and a 30ms service time the sequencer holds about
@@ -108,8 +116,15 @@ type Config struct {
 	ShardReplicas int
 	EpochMs       int
 	EpochMax      int
-	LogPath       string
-	InjectDelay   time.Duration
+	// IdleGap closes an open epoch after this long with no new arrival.
+	// Zero uses DefaultIdleGap. The close still waits for MinEpochGap.
+	IdleGap time.Duration
+	// MinEpochGap is the shortest time between epoch closes. Zero uses the
+	// epoch-log sync latency, or 1ms when that latency is unset, so the
+	// sequencer cannot ask the log for more syncs per second than it can do.
+	MinEpochGap time.Duration
+	LogPath     string
+	InjectDelay time.Duration
 	// DropReplyPct drops this percentage (0-100) of client replies after the
 	// payment was applied. A dropped reply is never sent: the client waits
 	// until its own deadline, as it would for a lost response. It exists to
@@ -141,8 +156,23 @@ type Config struct {
 	Replica Replica
 }
 
-// DefaultRebalanceEveryEpochs is 200 ms at 5 ms epochs.
-const DefaultRebalanceEveryEpochs = 40
+// DefaultRebalanceEveryEpochs is 200 ms at the 1 ms minimum epoch gap.
+const DefaultRebalanceEveryEpochs = 200
+
+// DefaultIdleGap is the quiet time that closes a low-load epoch.
+const DefaultIdleGap = 200 * time.Microsecond
+
+// highRateIdle is the offered rate above which a short pause is treated as
+// jitter. The idle gap then grows to highRateIdleGap so a busy stream stays
+// open until the size target or the 5ms cap.
+const highRateIdle = 15000
+
+// highRateIdleGap is long enough to ignore replicated scheduling pauses and
+// still shorter than the 5ms epoch cap.
+const highRateIdleGap = 2 * time.Millisecond
+
+// defaultMinEpochGap is used when the epoch log has no simulated sync latency.
+const defaultMinEpochGap = time.Millisecond
 
 // pending is one operation waiting for an epoch. reply and ctx are nil for
 // the sequencer's own operations, which nobody waits on.
@@ -221,8 +251,26 @@ type Sequencer struct {
 	propQueue [][]pending
 	inflight  chan struct{}
 
+	inflightLimit int
+	applyLimit    int
+
 	outstanding atomic.Int64
 	waitingN    atomic.Int64
+	lastCloseNs atomic.Int64
+
+	// offers records every Submit arrival, including payments admission
+	// rejects. The size target uses this rate so a burst of overloaded
+	// replies cannot shrink the next epoch.
+	offerMu       sync.Mutex
+	offerWindowNs int64
+	offerCount    int64
+	offerRateBits atomic.Uint64
+	lastOfferNs   atomic.Int64
+
+	// epochGapNs is the latest interval between epoch closes. Admission
+	// uses it so the in-flight caps stay near 60ms and 40ms as the close
+	// interval moves between the minimum gap and the 5ms cap.
+	epochGapNs atomic.Int64
 
 	sendMu   sync.Mutex
 	senders  []chan *pb.Epoch
@@ -251,6 +299,15 @@ func Start(cfg Config) (*Sequencer, error) {
 	if cfg.EpochMax <= 0 {
 		cfg.EpochMax = 4096
 	}
+	if cfg.IdleGap <= 0 {
+		cfg.IdleGap = DefaultIdleGap
+	}
+	if cfg.MinEpochGap <= 0 {
+		cfg.MinEpochGap = cfg.FsyncSimLatency
+		if cfg.MinEpochGap <= 0 {
+			cfg.MinEpochGap = defaultMinEpochGap
+		}
+	}
 	if cfg.LogPath == "" {
 		return nil, fmt.Errorf("sequencer: log path required")
 	}
@@ -271,6 +328,8 @@ func Start(cfg Config) (*Sequencer, error) {
 	if err != nil {
 		return nil, err
 	}
+	inflightLimit := epochSlots(inflightWindow, cfg.MinEpochGap)
+	applyLimit := epochSlots(applyBacklogWindow, cfg.MinEpochGap)
 	s := &Sequencer{
 		cfg:     cfg,
 		log:     log,
@@ -284,7 +343,9 @@ func Start(cfg Config) (*Sequencer, error) {
 		stop:      make(chan struct{}),
 		loopDone:  make(chan struct{}),
 
-		inflight: make(chan struct{}, maxInflightEpochs),
+		inflight:      make(chan struct{}, inflightLimit),
+		inflightLimit: inflightLimit,
+		applyLimit:    applyLimit,
 	}
 	if cfg.Replica == nil {
 		if err := s.openStreams(); err != nil {
@@ -469,7 +530,7 @@ func (s *Sequencer) maybeDiag() {
 					sendMax = send
 				}
 				log.Printf("seq diag: inbox=%d batch=%d propQ=%d inflight=%d/%d sender_max=%d/256",
-					inbox, s.diagBatch.Load(), prop, inflight, maxInflightEpochs, send)
+					inbox, s.diagBatch.Load(), prop, inflight, s.maxInflight(), send)
 			}
 		}
 	}()
@@ -688,15 +749,10 @@ func (s *Sequencer) overloaded() bool {
 	if len(s.inbox) >= maxQueuedPayments {
 		return true
 	}
-	if len(s.inflight) >= maxInflightEpochs {
+	if s.inflightBusy() {
 		return true
 	}
-	if s.cfg.Replica != nil && s.cfg.Replica.ApplyBacklog() >= maxApplyBacklog {
-		return true
-	}
-	// Inflight is released when an epoch commits, before shards reply.
-	// The client wait lives in s.waiting, so admission has to count it.
-	if s.waitingN.Load() >= maxInflightEpochs {
+	if s.applyBusy() {
 		return true
 	}
 	if s.outstanding.Load() >= maxOutstandingPayments {
@@ -725,6 +781,7 @@ func (s *Sequencer) release(admitted bool) {
 
 // await sequences one operation and waits for its outcome.
 func (s *Sequencer) await(ctx context.Context, op *pb.Payment) (outcome, error) {
+	s.noteOffer(time.Now())
 	if s.overloaded() || !s.admit() {
 		return outcome{reason: "overloaded"}, nil
 	}
@@ -764,9 +821,11 @@ func (s *Sequencer) await(ctx context.Context, op *pb.Payment) (outcome, error) 
 func (s *Sequencer) loop() {
 	defer s.wg.Done()
 	defer close(s.loopDone)
-	ticker := time.NewTicker(time.Duration(s.cfg.EpochMs) * time.Millisecond)
-	defer ticker.Stop()
+	capDur := time.Duration(s.cfg.EpochMs) * time.Millisecond
+	timer := time.NewTimer(capDur)
+	defer timer.Stop()
 	var batch []pending
+	var opened, lastArrival, lastClose time.Time
 	flush := func() {
 		live := batch[:0]
 		for _, item := range batch {
@@ -797,7 +856,23 @@ func (s *Sequencer) loop() {
 			s.closeEpoch(ops)
 		}
 		batch = nil
+		opened = time.Time{}
+		now := time.Now()
+		if !lastClose.IsZero() {
+			s.epochGapNs.Store(now.Sub(lastClose).Nanoseconds())
+		}
+		lastClose = now
 		s.diagBatch.Store(0)
+	}
+	arm := func() {
+		d := s.nextCloseWait(batch, opened, lastArrival, lastClose, s.offeredRate(), capDur)
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		timer.Reset(d)
 	}
 	for {
 		select {
@@ -819,15 +894,252 @@ func (s *Sequencer) loop() {
 				s.release(item.admitted)
 				continue
 			}
+			now := time.Now()
+			if len(batch) == 0 {
+				opened = now
+			}
 			batch = append(batch, item)
+			lastArrival = now
+			rate := s.offeredRate()
 			s.diagBatch.Store(int64(len(batch)))
-			if len(batch) >= s.cfg.EpochMax {
+			if s.shouldClose(batch, opened, lastArrival, lastClose, rate, capDur, now) || s.sysOnlyReady(batch, lastClose, now) {
 				flush()
 			}
-		case <-ticker.C:
-			flush()
+			arm()
+		case now := <-timer.C:
+			rate := s.offeredRate()
+			if s.shouldClose(batch, opened, lastArrival, lastClose, rate, capDur, now) || s.sysOnlyReady(batch, lastClose, now) {
+				flush()
+			}
+			arm()
 		}
 	}
+}
+
+func (s *Sequencer) noteOffer(now time.Time) {
+	ns := now.UnixNano()
+	s.lastOfferNs.Store(ns)
+	s.offerMu.Lock()
+	if s.offerWindowNs == 0 {
+		s.offerWindowNs = ns
+	}
+	s.offerCount++
+	elapsed := ns - s.offerWindowNs
+	if elapsed >= int64(20*time.Millisecond) {
+		rate := float64(s.offerCount) / (float64(elapsed) / 1e9)
+		s.offerRateBits.Store(math.Float64bits(rate))
+		s.offerWindowNs = ns
+		s.offerCount = 0
+	}
+	s.offerMu.Unlock()
+}
+
+func (s *Sequencer) offeredRate() float64 {
+	last := s.lastOfferNs.Load()
+	if last == 0 || time.Now().UnixNano()-last > int64(20*time.Millisecond) {
+		return 0
+	}
+	return math.Float64frombits(s.offerRateBits.Load())
+}
+
+func arrivalRate(arrivals []time.Time, now time.Time) float64 {
+	if len(arrivals) < 2 {
+		return 0
+	}
+	span := now.Sub(arrivals[0]).Seconds()
+	if span <= 0 {
+		return 0
+	}
+	return float64(len(arrivals)-1) / span
+}
+
+// epochSlots is how many epochs fit in window at gap. The inflight channel
+// is sized from the minimum gap so a short epoch can still fill the time
+// window. At 5ms, 60ms is 12 slots and 40ms is 8 slots.
+func epochSlots(window, gap time.Duration) int {
+	if gap <= 0 {
+		gap = 5 * time.Millisecond
+	}
+	n := int(window / gap)
+	if n < 1 {
+		n = 1
+	}
+	return n
+}
+
+func (s *Sequencer) liveEpochGap() time.Duration {
+	gap := time.Duration(s.epochGapNs.Load())
+	minGap := s.cfg.MinEpochGap
+	if minGap <= 0 {
+		minGap = defaultMinEpochGap
+	}
+	if gap < minGap {
+		gap = minGap
+	}
+	cap := time.Duration(s.cfg.EpochMs) * time.Millisecond
+	if cap <= 0 {
+		cap = 5 * time.Millisecond
+	}
+	if gap > cap {
+		gap = cap
+	}
+	return gap
+}
+
+func (s *Sequencer) maxInflight() int {
+	if s.inflightLimit > 0 {
+		return epochSlots(inflightWindow, s.liveEpochGap())
+	}
+	return maxInflightEpochs
+}
+
+func (s *Sequencer) maxApply() int {
+	if s.applyLimit > 0 {
+		return epochSlots(applyBacklogWindow, s.liveEpochGap())
+	}
+	return maxApplyBacklog
+}
+
+func (s *Sequencer) inflightBusy() bool {
+	n := s.waitingN.Load()
+	if queued := int64(len(s.inflight)); queued > n {
+		n = queued
+	}
+	if s.inflightLimit <= 0 {
+		return n >= int64(maxInflightEpochs)
+	}
+	return time.Duration(n)*s.liveEpochGap() >= inflightWindow
+}
+
+func (s *Sequencer) applyBusy() bool {
+	if s.cfg.Replica == nil {
+		return false
+	}
+	n := s.cfg.Replica.ApplyBacklog()
+	if s.applyLimit <= 0 {
+		return n >= maxApplyBacklog
+	}
+	return time.Duration(n)*s.liveEpochGap() >= applyBacklogWindow
+}
+
+func (s *Sequencer) stampClose() int64 {
+	now := time.Now().UnixNano()
+	for {
+		last := s.lastCloseNs.Load()
+		if now <= last {
+			now = last + 1
+		}
+		if s.lastCloseNs.CompareAndSwap(last, now) {
+			return now
+		}
+	}
+}
+
+func (s *Sequencer) idleGap(rate float64) time.Duration {
+	gap := s.cfg.IdleGap
+	if gap <= 0 {
+		gap = DefaultIdleGap
+	}
+	if rate >= highRateIdle && gap < highRateIdleGap {
+		return highRateIdleGap
+	}
+	return gap
+}
+
+func (s *Sequencer) idleDue(rate float64, now time.Time) bool {
+	last := s.lastOfferNs.Load()
+	if last == 0 || len(s.inbox) != 0 {
+		return false
+	}
+	return now.UnixNano()-last >= s.idleGap(rate).Nanoseconds()
+}
+
+func sizeTarget(rate float64, cap time.Duration, epochMax int) int {
+	n := int(rate * cap.Seconds())
+	if n < 1 {
+		n = 1
+	}
+	if n > epochMax {
+		n = epochMax
+	}
+	return n
+}
+
+// sysOnlyReady closes an epoch that carries only sequencer operations, such as
+// a rebalance asked for after the client batch has already been logged.
+func (s *Sequencer) sysOnlyReady(batch []pending, lastClose, now time.Time) bool {
+	if len(batch) != 0 {
+		return false
+	}
+	if !lastClose.IsZero() && now.Sub(lastClose) < s.cfg.MinEpochGap {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.sysOps) > 0
+}
+
+func (s *Sequencer) shouldClose(batch []pending, opened, lastArrival, lastClose time.Time, rate float64, capDur time.Duration, now time.Time) bool {
+	if len(batch) == 0 {
+		return false
+	}
+	if !lastClose.IsZero() && now.Sub(lastClose) < s.cfg.MinEpochGap {
+		return false
+	}
+	if len(batch) >= s.cfg.EpochMax {
+		return true
+	}
+	// A size target of 1 would close every payment as its own epoch before
+	// the arrival-rate estimate has seen the load. Low load closes on the
+	// idle gap instead.
+	if target := sizeTarget(rate, capDur, s.cfg.EpochMax); target >= 2 && len(batch) >= target {
+		return true
+	}
+	// Idle means no Submit has arrived for the idle gap. Dequeue time is
+	// the wrong clock: the loop can be busy while new payments are arriving.
+	// At a high offered rate a 200µs pause is normal jitter, and closing on
+	// it splits the batch the size target is filling.
+	if s.idleDue(rate, now) {
+		return true
+	}
+	if !opened.IsZero() && now.Sub(opened) >= capDur {
+		return true
+	}
+	return false
+}
+
+func (s *Sequencer) nextCloseWait(batch []pending, opened, lastArrival, lastClose time.Time, rate float64, capDur time.Duration) time.Duration {
+	now := time.Now()
+	if len(batch) == 0 {
+		if s.sysOnlyReady(batch, lastClose, now) {
+			return 50 * time.Microsecond
+		}
+		return s.cfg.MinEpochGap
+	}
+	if s.shouldClose(batch, opened, lastArrival, lastClose, rate, capDur, now) {
+		return 50 * time.Microsecond
+	}
+	wait := capDur
+	if !opened.IsZero() {
+		if left := capDur - now.Sub(opened); left < wait {
+			wait = left
+		}
+	}
+	if last := s.lastOfferNs.Load(); last != 0 {
+		idleLeft := s.idleGap(rate) - time.Duration(now.UnixNano()-last)
+		if idleLeft < wait {
+			wait = idleLeft
+		}
+	}
+	if !lastClose.IsZero() {
+		if left := s.cfg.MinEpochGap - now.Sub(lastClose); left > wait {
+			wait = left
+		}
+	}
+	if wait < 50*time.Microsecond {
+		wait = 50 * time.Microsecond
+	}
+	return wait
 }
 
 func (s *Sequencer) closeEpoch(batch []pending) {
@@ -855,7 +1167,7 @@ func (s *Sequencer) closeEpoch(batch []pending) {
 		num := s.next
 		s.next++
 		s.mu.Unlock()
-		ep = &pb.Epoch{Number: num, Payments: payments, Term: 1}
+		ep = &pb.Epoch{Number: num, Payments: payments, Term: 1, ClosedUnixNano: s.stampClose()}
 		if err := s.RecordCommitted(ep); err != nil {
 			for _, item := range batch {
 				if item.reply != nil {
@@ -875,6 +1187,15 @@ func (s *Sequencer) closeEpoch(batch []pending) {
 }
 
 func (s *Sequencer) proposeReplicated(batch []pending) {
+	if s.inflightBusy() {
+		for _, item := range batch {
+			if item.reply != nil {
+				item.reply <- outcome{reason: "overloaded"}
+			}
+			s.release(item.admitted)
+		}
+		return
+	}
 	select {
 	case <-s.stop:
 		for _, item := range batch {

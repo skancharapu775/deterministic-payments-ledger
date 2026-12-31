@@ -331,12 +331,15 @@ func (*Empty) Descriptor() ([]byte, []int) {
 // AppliedRecord is the stored outcome of an idempotency key and the epoch
 // it was applied in. The table is part of a shard's deterministic state.
 type AppliedRecord struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Ok            bool                   `protobuf:"varint,1,opt,name=ok,proto3" json:"ok,omitempty"`
-	Reason        string                 `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
-	Epoch         int64                  `protobuf:"varint,3,opt,name=epoch,proto3" json:"epoch,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	Ok     bool                   `protobuf:"varint,1,opt,name=ok,proto3" json:"ok,omitempty"`
+	Reason string                 `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
+	Epoch  int64                  `protobuf:"varint,3,opt,name=epoch,proto3" json:"epoch,omitempty"`
+	// applied_unix_nano is the logged close time of the epoch that applied
+	// the key. Expiry uses this stamp, not the epoch number.
+	AppliedUnixNano int64 `protobuf:"varint,4,opt,name=applied_unix_nano,json=appliedUnixNano,proto3" json:"applied_unix_nano,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *AppliedRecord) Reset() {
@@ -386,6 +389,13 @@ func (x *AppliedRecord) GetReason() string {
 func (x *AppliedRecord) GetEpoch() int64 {
 	if x != nil {
 		return x.Epoch
+	}
+	return 0
+}
+
+func (x *AppliedRecord) GetAppliedUnixNano() int64 {
+	if x != nil {
+		return x.AppliedUnixNano
 	}
 	return 0
 }
@@ -710,9 +720,13 @@ type Epoch struct {
 	// term is the Raft term of the sequencer that released this epoch.
 	Term uint64 `protobuf:"varint,3,opt,name=term,proto3" json:"term,omitempty"`
 	// proposal_id matches a leader's in-flight proposal to its commit.
-	ProposalId    uint64 `protobuf:"varint,4,opt,name=proposal_id,json=proposalId,proto3" json:"proposal_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	ProposalId uint64 `protobuf:"varint,4,opt,name=proposal_id,json=proposalId,proto3" json:"proposal_id,omitempty"`
+	// closed_unix_nano is the sequencer's close time for this epoch. It is
+	// written into the log so every shard and the checker expire idempotency
+	// keys by the same elapsed time, independent of epoch length.
+	ClosedUnixNano int64 `protobuf:"varint,5,opt,name=closed_unix_nano,json=closedUnixNano,proto3" json:"closed_unix_nano,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *Epoch) Reset() {
@@ -769,6 +783,13 @@ func (x *Epoch) GetTerm() uint64 {
 func (x *Epoch) GetProposalId() uint64 {
 	if x != nil {
 		return x.ProposalId
+	}
+	return 0
+}
+
+func (x *Epoch) GetClosedUnixNano() int64 {
+	if x != nil {
+		return x.ClosedUnixNano
 	}
 	return 0
 }
@@ -1685,11 +1706,12 @@ const file_internal_proto_ledger_proto_rawDesc = "" +
 	"\aaccount\x18\x01 \x01(\tR\aaccount\"4\n" +
 	"\rBalanceResult\x12#\n" +
 	"\rbalance_cents\x18\x01 \x01(\x03R\fbalanceCents\"\a\n" +
-	"\x05Empty\"M\n" +
+	"\x05Empty\"y\n" +
 	"\rAppliedRecord\x12\x0e\n" +
 	"\x02ok\x18\x01 \x01(\bR\x02ok\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\x12\x14\n" +
-	"\x05epoch\x18\x03 \x01(\x03R\x05epoch\"\x89\x04\n" +
+	"\x05epoch\x18\x03 \x01(\x03R\x05epoch\x12*\n" +
+	"\x11applied_unix_nano\x18\x04 \x01(\x03R\x0fappliedUnixNano\"\x89\x04\n" +
 	"\x05State\x12:\n" +
 	"\bbalances\x18\x01 \x03(\v2\x1e.ledger.v1.State.BalancesEntryR\bbalances\x124\n" +
 	"\x06slices\x18\x02 \x03(\v2\x1c.ledger.v1.State.SlicesEntryR\x06slices\x127\n" +
@@ -1724,13 +1746,14 @@ const file_internal_proto_ledger_proto_rawDesc = "" +
 	"\x05donor\x18\b \x01(\x05R\x05donor\x12\x1c\n" +
 	"\trecipient\x18\t \x01(\x05R\trecipient\x12\x18\n" +
 	"\adivisor\x18\n" +
-	" \x01(\x05R\adivisor\"\x84\x01\n" +
+	" \x01(\x05R\adivisor\"\xae\x01\n" +
 	"\x05Epoch\x12\x16\n" +
 	"\x06number\x18\x01 \x01(\x03R\x06number\x12.\n" +
 	"\bpayments\x18\x02 \x03(\v2\x12.ledger.v1.PaymentR\bpayments\x12\x12\n" +
 	"\x04term\x18\x03 \x01(\x04R\x04term\x12\x1f\n" +
 	"\vproposal_id\x18\x04 \x01(\x04R\n" +
-	"proposalId\"/\n" +
+	"proposalId\x12(\n" +
+	"\x10closed_unix_nano\x18\x05 \x01(\x03R\x0eclosedUnixNano\"/\n" +
 	"\x12FetchEpochsRequest\x12\x19\n" +
 	"\bfrom_seq\x18\x01 \x01(\x03R\afromSeq\"S\n" +
 	"\x13FetchEpochsResponse\x12(\n" +

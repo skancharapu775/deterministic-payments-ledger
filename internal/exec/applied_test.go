@@ -77,12 +77,26 @@ func TestAppliedTableReappliedKeyKeepsNewEntry(t *testing.T) {
 	}
 }
 
+func TestAppliedTableRemembersThroughTimeWindow(t *testing.T) {
+	tab := NewAppliedTable()
+	t0 := int64(1_000_000_000)
+	tab.RecordAt("k", true, "", 1, t0)
+	tab.ExpireBefore(t0+DefaultDedupeWindow.Nanoseconds(), DefaultDedupeWindow)
+	if _, ok := tab.Lookup("k"); !ok {
+		t.Fatal("key expired at the window edge")
+	}
+	tab.ExpireBefore(t0+DefaultDedupeWindow.Nanoseconds()+1, DefaultDedupeWindow)
+	if _, ok := tab.Lookup("k"); ok {
+		t.Fatal("key survived past the time window")
+	}
+}
+
 func TestMinDedupeEpochsExceedsRetryWindowInEpochs(t *testing.T) {
-	// 10s window, 5ms epochs: 2000 epochs, so the minimum must exceed it
-	// with a margin, and the default must clear the minimum.
-	min := MinDedupeEpochs(10*time.Second, 5*time.Millisecond)
-	if min <= 2000 {
-		t.Fatalf("min %d does not exceed 2000 epochs", min)
+	// 10s window, 1ms minimum epoch gap: 10000 epochs, so the minimum must
+	// exceed it with a margin, and the default must clear the minimum.
+	min := MinDedupeEpochs(10*time.Second, time.Millisecond)
+	if min <= 10000 {
+		t.Fatalf("min %d does not exceed 10000 epochs", min)
 	}
 	if DefaultDedupeEpochs < min {
 		t.Fatalf("default %d below the minimum %d for the default retry window", DefaultDedupeEpochs, min)

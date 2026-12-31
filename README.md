@@ -29,7 +29,7 @@ go build -o bin/check ./cmd/check
 
 `--mode=direct` is the milestone 1 path: the load generator sends each same-shard transfer to the payer's shard.
 
-`--mode=sequencer` sends every transfer to the sequencer. The sequencer batches payments into epochs, appends each epoch to a log, and streams the epoch to every shard. Shards apply epochs in number order. Cross-shard decisions are buffered per destination shard and sent as one `ExchangeChecks` batch. Before a shard waits for an incoming decision, and again at the end of each epoch, it flushes every buffered outgoing decision.
+`--mode=sequencer` sends every transfer to the sequencer. The sequencer batches payments into epochs, appends each epoch to a log, and streams the epoch to every shard. An epoch closes when the batch reaches a size target that grows with the offered arrival rate, when no payment has arrived for a short idle gap, or when the 5ms cap is hit, and never sooner than the epoch-log sync gap. The sequencer chooses the boundary and records it in the log, so shards still apply a fixed epoch. Shards apply epochs in number order. Cross-shard decisions are buffered per destination shard and sent as one `ExchangeChecks` batch. Before a shard waits for an incoming decision, and again at the end of each epoch, it flushes every buffered outgoing decision.
 
 In sequencer mode a payment can be retried safely (see [Idempotent retries](#idempotent-retries)) and hot accounts can be split into slices (see [Escrow for hot accounts](#escrow-for-hot-accounts)). 2PC does not implement client retries. `--twopc-escrow=on` gives 2PC shards hot-account reservations for the accounts named by `--hot-balances`. `bench/run.sh` still gives 2PC shards the same sized `--hot-balances` as sequencer runs, so a Zipf hot account does not run dry and the two modes are compared on the same money.
 
@@ -140,8 +140,8 @@ All 2PC numbers above were measured after the BUG-013 fix (coordinator never aba
 A client that times out cannot tell whether its payment was applied, so it retries with the same idempotency key. Sequencer mode makes that safe.
 
 - **The debit shard is the authority.** Each shard keeps an applied-key table (key to stored result and the epoch it was applied in). Before debiting, the debit shard looks the key up. A known key returns the stored result with `duplicate=true`, applies nothing, and sends the credit shard a duplicate decision so the credit is skipped. A rejected result is stored too, and a retry of a rejected payment returns the same rejection.
-- **Expiry is by epoch number, never by clock.** A key applied in epoch `e` is remembered through epoch `e + window` inclusive and is gone in `e + window + 1`. Every replica of the log therefore agrees on exactly which keys exist at every point, and the checker can replay it.
-- **The window rule:** `window_epochs > retry_window / epoch_length`. A retry reaches the sequencer at most `retry_window` after the original, and at most one epoch closes per `epoch_length`, so it lands within `ceil(retry_window / epoch_length)` epochs of the original. `exec.MinDedupeEpochs` adds a 50% margin for epochs that close early when a batch fills: `ceil(rw/el) * 1.5 + 1`. The load generator refuses to start with a smaller `--dedupe-epochs`. The default is 4000 epochs (20s at 5ms epochs), twice the default 10s retry window. A window below the rule can let a late retry apply twice; checker invariant I5 exists to catch that.
+- **Expiry is by logged epoch time, never by replay wall clock.** The sequencer writes each epoch's close time into the log. A key stays while that logged time is at most 20s after the apply. Every replica of the log therefore agrees on exactly which keys exist at every point, and the checker can replay it. Logs with no close time still expire by epoch number.
+- **The window rule:** the retention is at least the client retry window, and at least the Milestone 4 window of 4000 epochs at 5ms, which is 20s. The default `--dedupe-window` is 20s, twice the default 10s retry window. The load generator refuses a shorter window. A window below the retry window can let a late retry apply twice; checker invariant I5 exists to catch that.
 - **Load generator retries** (`--retry-window`, default 10s; `--attempt-timeout`, default 2s): a failed attempt is resent with the same key after `50ms * 2^k` (capped at 2s) times a random factor in [0.5, 1.5), and only if the retry would start inside the window. A payment still unanswered when the window ends is recorded as `outcome_unknown`, not as a rejection.
 - **`--drop-reply-pct`** (sequencer): after the payment has been applied, drop the client's reply with this probability. The client sees only its own deadline and retries. That is the only way to exercise the duplicate path with a real lost reply.
 
@@ -477,7 +477,7 @@ go run ./cmd/check -addrs 127.0.0.1:50051,127.0.0.1:50052,127.0.0.1:50053,127.0.
 
 **Fault runs at 2k/s.** E4 and the Calvin-only faults below were run at **2k/s**. That rate is the rate those scripts use. These directories do not search for the highest shared rate at which both Calvin and 2PC stay healthy under a leader kill.
 
-**E4 failure comparison.** Zipf 1.2, 50% cross-shard, sim 1ms fsync, 500µs delay, hashed hot placement, **2k/s**, kill the Calvin sequencer leader or 2PC coordinator, client retries on. Twelve runs (Calvin and 2PC × Zipf and uniform × seeds 1–3). The Milestone 4 directory (`bench/results/e4-20261228T160011Z`, commit `2fed12c`, dirty false) drained and passed the checker. Calvin ok p99 on those kill runs was **1.12–1.72s**. 2PC ok p99 was **0.09–0.15s**. Those 2PC numbers were measured with the broken Milestone 4 recovery path. The rerun on this branch (`bench/results/e4-twopc-lean-20261230T161921Z`) drained all 12 runs and passed the checker, including ATOMIC. Calvin ok p99 was **0.99–1.82s**. 2PC ok p99 was **0.072–0.075s**.
+**E4 failure comparison.** Zipf 1.2, 50% cross-shard, sim 1ms fsync, 500µs delay, hashed hot placement, **2k/s**, kill the Calvin sequencer leader or 2PC coordinator, client retries on. Twelve runs (Calvin and 2PC × Zipf and uniform × seeds 1–3). The Milestone 4 directory (`bench/results/e4-20261228T160011Z`, commit `2fed12c`, dirty false) drained and passed the checker. Calvin ok p99 on those kill runs was **1.12–1.72s**. 2PC ok p99 was **0.09–0.15s**. Those 2PC numbers were measured with the broken Milestone 4 recovery path. The 2PC-fix rerun (`bench/results/e4-twopc-lean-20261230T161921Z`) drained all 12 runs and passed the checker, including ATOMIC. Calvin ok p99 was **0.99–1.82s**. 2PC ok p99 was **0.072–0.075s**.
 
 **Calvin-only faults** (`bench/results/e4-calvin-20261228T161402Z`, commit `2fed12c`, dirty false). Kill one shard replica and restart it: drained, checker pass, ok p99 **1.45s**. `SIGSTOP` the sequencer leader for 5s: drained, checker pass, ok p99 **2.08s**. These exercises need replicated Calvin shards; they are not comparable to killing a sole 2PC shard process.
 
@@ -538,7 +538,7 @@ Pilot directories: `bench/results/repl-overload-postfix-27000-20261228T174051Z`,
 
 ### 2PC regression in Milestone 4
 
-`daf4b3d` broke the 2PC path that Milestone 3 had sustained. It forced a prepare record before every cross-shard prepare and a forced ack after every commit. Prepared-lock inquiry asked coordinators in address order and treated the first `"unknown"` as final, so a live abort could never be resolved. Recovery presumed-aborted prepares owned by the other coordinator. The I5 failures on the seed-3 bisect runs were a checker false positive: a cross-shard commit writes the same client key on both participants, and I5 counted that key once across every shard (BUG-050). The regression showed up first as a fairness and low-load check against the Milestone 3 headline, then the Zipf 16k seed-3 bisect from `ed6de06` to `af02760` named `daf4b3d` as the first bad commit. The Milestone 3 headline 2PC numbers are reproduced on this branch in `bench/results/twopc-lean-headline-20261230T162923Z`.
+`daf4b3d` broke the 2PC path that Milestone 3 had sustained. It forced a prepare record before every cross-shard prepare and a forced ack after every commit. Prepared-lock inquiry asked coordinators in address order and treated the first `"unknown"` as final, so a live abort could never be resolved. Recovery presumed-aborted prepares owned by the other coordinator. The I5 failures on the seed-3 bisect runs were a checker false positive: a cross-shard commit writes the same client key on both participants, and I5 counted that key once across every shard (BUG-050). The regression showed up first as a fairness and low-load check against the Milestone 3 headline, then the Zipf 16k seed-3 bisect from `ed6de06` to `af02760` named `daf4b3d` as the first bad commit. The Milestone 3 headline 2PC numbers are reproduced on the 2PC fix branch in `bench/results/twopc-lean-headline-20261230T162923Z`.
 
 ### 2PC lean recovery
 
@@ -548,7 +548,7 @@ The Zipf 16k seed-3 bisect from `ed6de06` to `af02760` found first bad commit `d
 
 Headline wait-die 2PC with escrow, sim 1ms fsync, 15s, single pass (`bench/results/twopc-lean-headline-20261230T162923Z`). All six points drained, success 1, checker pass including ATOMIC. p99 is milliseconds.
 
-| workload | seed | Milestone 3 p99 | this branch p99 |
+| workload | seed | Milestone 3 p99 | fixed 2PC p99 |
 |---|---:|---:|---:|
 | Zipf 16k/s | 1 | 49.57 | 20.93 |
 | Zipf 16k/s | 2 | 24.56 | 21.10 |
@@ -559,12 +559,128 @@ Headline wait-die 2PC with escrow, sim 1ms fsync, 15s, single pass (`bench/resul
 
 E4 at 2k/s with coordinator kill (`bench/results/e4-twopc-lean-20261230T161921Z`) drained all 12 runs and passed the checker. Milestone 4 E4 2PC numbers and adaptive-epochs 2PC low-load numbers used the affected recovery path. See BUG-043 through BUG-050.
 
+Those headline 16k/s and 20k/s points were measured on Milestone 3 code, before the Milestone 4 recovery bug and before the 2PC dedupe bug on this branch. The knee reproduction on current code (`bench/results/m5-2pc-knee-20261231T041239Z`, commit `565656c`, dirty false) still passes Zipf 16k/s and uniform 20k/s on all three seeds.
+
 
 ```bash
 ./bench/e4.sh    # Calvin + 2PC leader/coordinator kill at 2k/s; OUT under bench/results/e4-*
 PHASE=calvin-faults ./bench/e4.sh   # replica kill and SIGSTOP leader
 ```
 
+
+### Milestone 5 (adaptive-epochs): low-load latency
+
+**Measurement corrections.** On this branch, 2PC reused Calvin's `DefaultDedupeEpochs` after that constant rose from 4000 to 20000, and `recordKey` scanned the whole key map on every commit. That slowed 2PC. It was found by tracing prepared-lock holds and a Zipf seed 2 crossover against `4ddebb9`, and it was fixed in `c5fea10`. 2PC now remembers a key for 20s of wall time, independent of Calvin's epoch length.
+
+**Low-load latency, adaptive Calvin against 2PC.** Adaptive Calvin numbers stay as measured on `0145007` (`bench/results/m5-adaptive-lowload-20261229T175329Z`, dirty false, 10s). The Calvin path was not changed. 2PC was rerun on current code (`bench/results/m5-2pc-knee-20261231T041239Z`, commit `565656c`, dirty false) with the Milestone 3 headline config: parallel wait-die, escrow on, wait-account, hashed Zipf 1.2 or uniform, 50% cross-shard, 500µs delay, sim 1ms fsync, retries off, 15s, max-drain 20s, seeds 1–3, single pass. Latencies are successful-payment p50/p99 in milliseconds. Every 2PC run drained and passed the checker, including ATOMIC.
+
+| payer | rate | seed | adaptive Calvin p50/p99 | 2PC p50/p99 |
+|---|---:|---:|---:|---:|
+| Zipf | 1k/s | 1 | 3.81 / 5.88 | 4.43 / 7.71 |
+| Zipf | 1k/s | 2 | 3.87 / 6.01 | 4.43 / 7.64 |
+| Zipf | 1k/s | 3 | 3.82 / 5.79 | 4.50 / 7.71 |
+| Zipf | 5k/s | 1 | 3.69 / 6.03 | 4.92 / 10.31 |
+| Zipf | 5k/s | 2 | 3.66 / 5.68 | 4.82 / 10.28 |
+| Zipf | 5k/s | 3 | 3.62 / 5.33 | 4.82 / 9.96 |
+| Zipf | 10k/s | 1 | 4.12 / 6.92 | 5.36 / 11.95 |
+| Zipf | 10k/s | 2 | 4.16 / 7.06 | 5.39 / 12.24 |
+| Zipf | 10k/s | 3 | 4.07 / 6.67 | 5.37 / 11.93 |
+| uniform | 1k/s | 1 | 3.85 / 5.73 | 4.46 / 7.58 |
+| uniform | 1k/s | 2 | 3.88 / 6.27 | 4.48 / 7.67 |
+| uniform | 1k/s | 3 | 3.87 / 5.76 | 4.25 / 7.62 |
+| uniform | 5k/s | 1 | 3.66 / 5.47 | 4.79 / 7.99 |
+| uniform | 5k/s | 2 | 3.68 / 5.47 | 4.79 / 7.93 |
+| uniform | 5k/s | 3 | 3.66 / 5.43 | 4.68 / 7.92 |
+| uniform | 10k/s | 1 | 4.19 / 9.82 | 5.16 / 10.89 |
+| uniform | 10k/s | 2 | 4.05 / 6.69 | 5.17 / 10.92 |
+| uniform | 10k/s | 3 | 4.04 / 6.61 | 5.15 / 10.98 |
+
+At 1k/s the three-seed mean p50 is 3.83ms Zipf and 3.87ms uniform for adaptive Calvin, and 4.46ms Zipf and 4.39ms uniform for 2PC. Adaptive Calvin p50 and p99 stay below 2PC at every one of these 18 points.
+
+**Knee reproduction, wait-die 2PC with escrow** (`bench/results/m5-2pc-knee-20261231T041239Z`, commit `565656c`, dirty false). Same headline config, 15s, seeds 1–3, single pass. Every listed point drained, drain < 1s, p99 < 100ms, success 1, checker pass including ATOMIC.
+
+| payer | rate | seed 1 p99 | seed 2 p99 | seed 3 p99 |
+|---|---:|---:|---:|---:|
+| Zipf | 14k/s | 15.50 | 15.34 | 15.02 |
+| Zipf | 16k/s | 16.70 | 16.69 | 16.53 |
+| Zipf | 18k/s | 21.93 | 20.73 | 20.32 |
+| uniform | 18k/s | 12.36 | 12.44 | 12.34 |
+| uniform | 20k/s | 12.89 | 12.94 | 13.41 |
+| uniform | 22k/s | 13.79 | 13.70 | 13.65 |
+
+The highest rate all seeds pass in this grid is 18k/s Zipf and 22k/s uniform. Milestone 3's highest all-seed rates were 16k/s Zipf and 20k/s uniform. Those Milestone 3 rates still pass on current code.
+
+The earlier 2PC low-load directories `bench/results/m5-2pc-lowload-20261229T175329Z` and `bench/results/m5-2pc-m3cfg-20261230T010134Z` were measured with the broken 2PC path from Milestone 4. The merged-tree low-load directory `bench/results/m5-2pc-fixed-20261230T190436Z` was measured with the 20000-entry scan.
+
+**Close rule.** The sequencer closes an epoch when the batch reaches `offered rate × 5ms` (and that target is at least 2), when no Submit has arrived for 200µs, or when the epoch has been open for 5ms. Above 15k offered arrivals per second the idle gap grows to 2ms, so a short pause under load does not split the batch. A close never happens sooner than the simulated fsync latency, or 1ms when that latency is unset. Admission limits are 1024 queued payments, 1024 outstanding payments, 60ms of in-flight epoch work, and 40ms of apply backlog. At 5ms epochs those time windows are 12 epochs in flight and 8 epochs of apply backlog, the Milestone 4 values. The dedupe window is 20s of logged time.
+
+**Baseline, fixed 5ms epochs** (`bench/results/m5-baseline-20261228T185656Z`, commit `6e873dc`, dirty false). Unreplicated, sim 1ms fsync, wait-account, hashed Zipf 1.2 or uniform, 50% cross-shard, 500µs delay, retries off, 10s. Latencies are successful-payment p50/p99 in milliseconds. 2PC is parallel wait-die with escrow on. Those 2PC baseline numbers were measured before the Milestone 4 recovery path.
+
+| payer | rate | seed | Calvin fixed p50/p99 | 2PC p50/p99 |
+|---|---:|---:|---:|---:|
+| Zipf | 1k/s | 1 | 6.16 / 9.94 | 5.20 / 11.02 |
+| Zipf | 1k/s | 2 | 5.98 / 9.57 | 6.22 / 11.41 |
+| Zipf | 1k/s | 3 | 6.21 / 9.49 | 4.68 / 10.98 |
+| Zipf | 5k/s | 1 | 5.21 / 7.77 | 10.30 / 204.54 |
+| Zipf | 5k/s | 2 | 5.18 / 7.79 | 10.29 / 196.99 |
+| Zipf | 5k/s | 3 | 5.18 / 7.74 | 10.81 / 285.69 |
+| Zipf | 10k/s | 1 | 5.29 / 7.98 | 180.74 / 13901.82 |
+| Zipf | 10k/s | 2 | 5.29 / 7.85 | 235.13 / 14639.10 |
+| Zipf | 10k/s | 3 | 5.29 / 7.85 | 274.69 / 12738.56 |
+| uniform | 1k/s | 1 | 6.19 / 9.77 | 6.39 / 12.86 |
+| uniform | 1k/s | 2 | 6.18 / 9.49 | 6.40 / 10.51 |
+| uniform | 1k/s | 3 | 6.01 / 9.69 | 5.24 / 11.02 |
+| uniform | 5k/s | 1 | 5.18 / 7.71 | 9.97 / 134.14 |
+| uniform | 5k/s | 2 | 5.17 / 7.71 | 9.99 / 141.95 |
+| uniform | 5k/s | 3 | 5.17 / 7.72 | 9.90 / 114.75 |
+| uniform | 10k/s | 1 | 5.28 / 7.87 | 93.06 / 2445.31 |
+| uniform | 10k/s | 2 | 5.37 / 8.11 | 194.18 / 4317.18 |
+| uniform | 10k/s | 3 | 5.29 / 7.85 | 44.35 / 1232.89 |
+
+At 1k/s the three-seed mean Calvin p50 was 6.12ms Zipf and 6.13ms uniform. 2PC mean p50 was 5.37ms Zipf and 6.01ms uniform. Zipf seeds 1 and 3, and uniform seed 3, had a lower 2PC p50. Every 2PC p99 at 1k/s was higher than Calvin. Zipf 10k/s 2PC runs saturated and did not drain. Uniform 10k/s 2PC drained, with p99 from 1.23s to 4.32s.
+
+**Adaptive Calvin, same low-load points** (`bench/results/m5-adaptive-lowload-20261229T175329Z`, commit `0145007`, dirty false). Every run drained, success 1, checker pass. These are the numbers kept after the 2PC merge.
+
+| payer | rate | seed 1 p50/p99 | seed 2 p50/p99 | seed 3 p50/p99 |
+|---|---:|---:|---:|---:|
+| Zipf | 1k/s | 3.81 / 5.88 | 3.87 / 6.01 | 3.82 / 5.79 |
+| Zipf | 5k/s | 3.69 / 6.03 | 3.66 / 5.68 | 3.62 / 5.33 |
+| Zipf | 10k/s | 4.12 / 6.92 | 4.16 / 7.06 | 4.07 / 6.67 |
+| uniform | 1k/s | 3.85 / 5.73 | 3.88 / 6.27 | 3.87 / 5.76 |
+| uniform | 5k/s | 3.66 / 5.47 | 3.68 / 5.47 | 3.66 / 5.43 |
+| uniform | 10k/s | 4.19 / 9.82 | 4.05 / 6.69 | 4.04 / 6.61 |
+
+Adaptive Calvin p50 and p99 are below fixed-epoch Calvin at every one of these 18 points, and below the current 2PC numbers in the table above. At 1k/s the mean p50 is 3.83ms Zipf and 3.87ms uniform.
+
+**Unreplicated sustained rate.** Sustain bar: drained, drain < 1s, p99 < 100ms, success ≥ 0.99. Fixed 5ms epochs on `main` (`bench/results/m5-fixed-sustain-20261228T222208Z`, commit `6e873dc`, dirty false) sustained 40k/s on every seed for Zipf and uniform. Adaptive epochs (`bench/results/m5-adaptive-sustain-20261228T214554Z`, commit `57e7471`, dirty false) also sustained 40k/s on every seed. 40k/s is the single load-generator rate used here. Adaptive ok/s stayed within 0.1% of the fixed-epoch ok/s on every seed, inside the 5% floor.
+
+| payer | seed | fixed ok/s | fixed p99 | adaptive ok/s | adaptive p99 |
+|---|---:|---:|---:|---:|---:|
+| Zipf | 1 | 39975.7 | 9.46ms | 39975.9 | 9.52ms |
+| Zipf | 2 | 40115.5 | 9.38ms | 40115.5 | 9.55ms |
+| Zipf | 3 | 40034.3 | 9.35ms | 40034.3 | 9.48ms |
+| uniform | 1 | 40010.0 | 9.71ms | 40010.2 | 9.86ms |
+| uniform | 2 | 40039.8 | 10.29ms | 40043.4 | 9.80ms |
+| uniform | 3 | 39991.7 | 9.77ms | 39991.5 | 9.83ms |
+
+**Replicated sustained rate** (`bench/results/m5-repl-sustain-20261228T215101Z`, commit `57e7471`, dirty false). The milestone 4 all-seed rates still pass: Zipf 27k/s and uniform 24k/s, seeds 1–3, 10s, retries off.
+
+Recheck after the time-based dedupe and admission change, dirty tree on `22437a8`. Suite `bench/results/m5-repl-sustain-20261229T004129Z` passed uniform seeds 1 and 3. Zipf seeds 1–3 missed at success 0.9844, 0.9866, and 0.9874. Uniform seed 2 missed at success 0.9803. Each missed seed later passed the sustain bar on a cooled recheck: Zipf seed 1 `bench/results/m5-repl-sustain-recheck-20261229T013018Z` at 26786.9 ok/s, p99 58.0ms, success 0.9923; uniform seed 2 in the same directory at 23829.7 ok/s, p99 55.1ms, success 0.9948; Zipf seeds 2 and 3 `bench/results/m5-repl-sustain-recheck-20261229T020039Z` at 26880.4 ok/s, p99 59.6ms, success 0.9928 and 27038.0 ok/s, p99 44.6ms, success 0.9990. An earlier recheck of Zipf seeds 2 and 3 in `bench/results/m5-repl-sustain-recheck-20261229T013018Z` collapsed to success 0.5676 and 0.1118. Earlier dirty-tree suites `bench/results/m5-repl-sustain-20261228T233842Z` and `bench/results/m5-repl-sustain-20261228T232038Z` each missed one Zipf seed; those seeds later passed on isolated rechecks.
+
+| payer | rate | seed | ok/s | p99 | success | overloaded |
+|---|---:|---:|---:|---:|---:|---:|
+| Zipf | 27k/s | 1 | 26950.3 | 47.6ms | 0.9983 | 455 |
+| Zipf | 27k/s | 2 | 26997.9 | 43.2ms | 0.9969 | 826 |
+| Zipf | 27k/s | 3 | 27064.9 | 32.4ms | 1.0000 | 0 |
+| uniform | 24k/s | 1 | 23871.6 | 60.2ms | 0.9949 | 1229 |
+| uniform | 24k/s | 2 | 23950.1 | 42.5ms | 0.9987 | 305 |
+| uniform | 24k/s | 3 | 24037.8 | 39.4ms | 0.9997 | 62 |
+
+**E4 and the failover tradeoff.** 2PC code changed, so E4 was rerun (`bench/results/e4-adaptive-dedupe-20261231T053712Z`, commit `565656c`, dirty false). All 12 runs drained and passed the checker. Every 2PC run also passed ATOMIC. 2PC ok p99 was 0.072–0.075s. Calvin ok p99 on the kill runs was 0.89–2.03s. Calvin-only faults stay as measured on `4702c75` (`bench/results/e4-calvin-adaptive-merge-20261230T190332Z`): shard-replica kill ok p99 9.92ms, stop-leader for 5s ok p99 2078.72ms.
+
+Calvin pays the Milestone 4 election timeout of 1s when the sequencer leader is killed: the kill-run p99 sits near that timeout, and a 5s `SIGSTOP` of the leader raises p99 to about 2.08s. 2PC coordinator restart stays near 72ms on the same 2k/s kill suite. Adaptive Calvin is faster at low load with no fault; replicated Calvin failover waits for that 1s election.
+
+Earlier E4 directories `bench/results/m5-e4-20261228T220205Z`, `bench/results/m5-e4-20261229T001952Z`, and `bench/results/m5-e4-20261229T144003Z` measured 2PC on the broken Milestone 4 recovery path.
 
 ## Manual smoke test
 

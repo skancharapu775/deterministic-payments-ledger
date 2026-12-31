@@ -514,4 +514,113 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - What I learned:
 - Status: resolved
 
+## BUG-051: adaptive epoch close left rebalance requests unlogged
+- Date / milestone: 2026-12-28 / adaptive-epochs
+- Symptom: `TestOnModeRebalancesAndTheLogReplaysToTheSameState` left shard 1's hot-account slice at 200. The expected rebalance to 450 never arrived.
+- How it was found: `go test ./internal/sequencer/` after the adaptive epoch-close change.
+- Root cause: A rebalance request is queued after the payment epoch has already closed. The old 5 ms ticker flushed that sequencer-only batch. The adaptive loop closed an epoch only when the client batch was non-empty, so the rebalance stayed in `sysOps`.
+- Fix: 875685eb0ca5bd9ff5ae5f52098f6d005662212d. An empty client batch still closes once the minimum epoch gap has passed and a sequencer operation is waiting.
+- Invariant protected: I3
+- What I learned:
+- Status: resolved
+
+## BUG-052: adaptive epochs shrank the 5 ms admission and dedupe windows
+- Date / milestone: 2026-12-28 / adaptive-epochs
+- Symptom: E4 at 2k/s still drained and passed the checker on most runs, but Calvin uniform seed 2 finished at success 0.766 with 18668 `overloaded` rejections, and the Calvin-only shard-replica kill finished at success 0.623 with 15069 `overloaded` rejections and 11 unknown outcomes. Zipf seed 1 logged 30292 epochs in 40s, about 1.3 ms each, against 7573 epochs on the previous fixed-epoch E4 run.
+- How it was found: `PHASE=all ./bench/e4.sh` on commit `ada0692`, results in `bench/results/m5-e4-20261228T195309Z`.
+- Root cause: Admission still rejected at 12 in-flight epochs and 8 apply-backlog epochs, which covered about 60 ms and 40 ms at a 5 ms epoch and only about 16 ms and 11 ms once epochs closed near the 1 ms minimum gap. The default dedupe window of 4000 epochs likewise fell from 20s to about 5s, below the 10s retry window. The load generator still checked that window against `--epoch-ms=5`.
+- Fix: d6932ba6f6b5c5c3ce2a2911f1497db79ffa2785. In-flight and apply-backlog caps now cover 60 ms and 40 ms at the minimum epoch gap. The default dedupe window is 20000 epochs, and the load generator checks it against a 1 ms epoch.
+- Invariant protected: I5
+- What I learned:
+- Status: resolved
+
+## BUG-053: size-target close followed accepted arrivals and shrank under overload
+- Date / milestone: 2026-12-28 / adaptive-epochs
+- Symptom: Replicated Zipf seed 1 at 27k/s finished at 22212 ok/s, success 0.823, p99 107 ms, with 47849 `overloaded` rejections. The run logged 3208 epochs in 10s, about 69 payments each. The milestone 4 fixed-epoch run at the same point logged 1881 epochs and sustained 26978 ok/s.
+- How it was found: Replicated sustain check on commit `d6932ba`, `bench/results/m5-repl-sustain-20261228T205537Z`.
+- Root cause: The size target used the rate of payments that entered the epoch loop. Admission rejects never entered that loop, so a burst of `overloaded` replies lowered the estimated rate, shrank the next batches, and raised epochs per second. The smaller epochs kept the replicated path overloaded.
+- Fix: d2ae6873a3d5f225705c6b8883a5aa936eaa33fd. The size target now uses every Submit arrival, including payments admission rejects.
+- Invariant protected: none
+- What I learned:
+- Status: resolved
+
+## BUG-054: 1 ms admission caps stayed wide after epochs returned to 5 ms
+- Date / milestone: 2026-12-28 / adaptive-epochs
+- Symptom: After BUG-053, replicated Zipf seed 1 at 27k/s improved to 25428 ok/s, success 0.942, p99 85 ms, with 15688 `overloaded` rejections and 2260 epochs. Milestone 4 sustained that point at 26978 ok/s and p99 46 ms with 1881 epochs.
+- How it was found: Recheck `bench/results/m5-repl-sustain-recheck-20261228T205843Z` on commit `d2ae687`.
+- Root cause: BUG-052 raised the in-flight cap from 12 to 60 and the apply-backlog cap from 8 to 40 so 1 ms epochs still covered 60 ms and 40 ms. At 27k/s epochs were about 4.4 ms, so those wide caps let the replicated pipeline run deeper than the milestone 4 limits that kept p99 near 46 ms.
+- Fix: a7dedbf0afb0ad527cb6d70aa66e0f6fd872cc6f. Admission caps now follow the latest epoch-close interval, so they return to 12 and 8 when closes are again about 5 ms apart.
+- Invariant protected: none
+- What I learned:
+- Status: resolved
+
+## BUG-055: size-target close copied the offer window on every payment
+- Date / milestone: 2026-12-28 / adaptive-epochs
+- Symptom: After BUG-054, replicated Zipf seed 1 at 27k/s logged 1981 epochs, close to the milestone 4 count of 1881, but still finished at 25225 ok/s, success 0.935, p99 72 ms, with 17583 `overloaded` rejections.
+- How it was found: Recheck `bench/results/m5-repl-sustain-recheck-20261228T210154Z` on commit `a7dedbf`.
+- Root cause: Every inbox arrival copied the 20 ms offer window under a mutex so the size target could read the offered rate. At 27k/s that copy ran on the epoch loop for every payment and contended with Submit.
+- Fix: 586448e7816a4c4d0269d3da8e12fb63366766b3. The offered rate is stored in an atomic and read without copying the window.
+- Invariant protected: none
+- What I learned:
+- Status: resolved
+
+## BUG-056: idle close fired while payments were still queued
+- Date / milestone: 2026-12-28 / adaptive-epochs
+- Symptom: Replicated Zipf seed 1 at 27k/s logged 2969 epochs and finished at 24542 ok/s, success 0.909, p99 76 ms, with 24533 `overloaded` rejections. The same machine on `main` sustained that point at 26995 ok/s, p99 35 ms, success 1.0, with 1900 epochs.
+- How it was found: Adaptive recheck `bench/results/m5-repl-sustain-recheck-20261228T210706Z` and main control `bench/results/m5-repl-control-main-20261228T210903Z`.
+- Root cause: Idle close used the time since the epoch loop last dequeued a payment. Under load the loop can spend more than 200 µs proposing an epoch while new payments sit in the inbox, so the next dequeue treated a busy epoch as idle and closed a short batch.
+- Fix: 61f41efac0a16f36f662da50b032489f7790c22d. Idle close now also requires an empty inbox.
+- Invariant protected: none
+- What I learned:
+- Status: resolved
+
+## BUG-057: replicated 27k/s still closed short epochs
+- Date / milestone: 2026-12-28 / adaptive-epochs
+- Symptom: After BUG-056, replicated Zipf seed 1 at 27k/s logged 3063 epochs, mean 78 payments, and finished at 23863 ok/s, success 0.884, p99 81 ms. Unreplicated adaptive 27k/s on the same commit sustained 26996 ok/s with mean 116 payments per epoch. Main sustained the replicated point at 26995 ok/s with 1900 epochs.
+- How it was found: `bench/results/m5-repl-sustain-recheck-20261228T211203Z`, `bench/results/m5-unrepl-recheck-20261228T211437Z`, and `bench/results/m5-repl-control-main-20261228T210903Z`.
+- Root cause: Idle close keyed off the last dequeue, and every Submit rebuilt the 20 ms offer window under a mutex. On the replicated path the loop fell behind, idle and size close fired on short batches, and the extra epochs kept the run overloaded. A later close-reason run showed the remaining miss: at 25k–34k offered, 531 of 862 closes were idle closes after 200–400µs pauses, with batches well below the size target. Those pauses are normal under load, and each short epoch adds Raft and apply work until admission rejects.
+- Fix: 57e747145880cacf3cd6622ed7bf24f65d1933a0. Above 15k offered arrivals, the idle gap grows from 200µs to 2ms, so a short pause no longer closes a high-rate epoch. Low-load idle close is unchanged.
+- Invariant protected: none
+- What I learned:
+- Status: resolved
+
+## BUG-058: dedupe window shrank with shorter epochs
+- Date / milestone: 2026-12-28 / adaptive-epochs
+- Symptom: Idempotency keys expired after a count of epochs. Adaptive close can emit an epoch every 1ms, so a window sized in epochs covers less real time than the same count at 5ms. A slow retry could then miss the stored result and apply again.
+- How it was found: Review of the E4 fix on adaptive-epochs. The branch default was 20000 epochs, which is 20s only while epochs stay at the 1ms minimum gap.
+- Root cause: `AppliedTable.Expire` dropped keys by epoch number. Epoch length is no longer fixed, so an epoch count is not a retention bound.
+- Fix: Sequencer shards expire keys after 20s of logged epoch close time, at least as long as the Milestone 4 window of 4000 epochs at 5ms. A retry after 20s at 1ms epochs returns the stored result.
+- Invariant protected: I5
+- What I learned:
+- Status: resolved
+
+## BUG-059: admission caps were still epoch counts
+- Date / milestone: 2026-12-28 / adaptive-epochs
+- Symptom: In-flight and apply-backlog limits were epoch counts scaled from a live gap. The configured values changed meaning when epoch length changed, even though the Milestone 4 limits were 12 in flight and 8 of apply backlog at 5ms.
+- How it was found: Review of the E4 fix on adaptive-epochs.
+- Root cause: Admission compared queue lengths with epoch-count caps derived from 60ms and 40ms windows.
+- Fix: Admission limits are 1024 queued payments, 1024 outstanding payments, 60ms of in-flight epoch work, and 40ms of apply backlog. At 5ms epochs those windows are 12 and 8, the Milestone 4 values.
+- Invariant protected: none
+- What I learned:
+- Status: resolved
+
+## BUG-060: 2PC key expiry scanned the whole map on every commit
+- Date / milestone: 2026-12-30 / adaptive-epochs
+- Symptom: On this branch, wait-die 2PC with escrow saturated at Zipf 10k/s and 16k/s, with p99 of tens of seconds and prepared-lock holds of 13–48s. The same Zipf seed 2 points on `4ddebb9` drained at p99 12.50ms and 19.78ms. 1k/s and 5k/s on this branch still drained.
+- How it was found: Zipf seed 2 crossover `bench/results/m5-2pc-crossover-20261230T224901Z`. Headline and low-load harnesses both collapsed on this branch. The `4ddebb9` controls drained. Hold traces showed a prompt vote and a multi-second wait for commit or abort.
+- Root cause: Adaptive epochs raised `exec.DefaultDedupeEpochs` from 4000 to 20000. 2PC uses that constant as its commit-sequence window. `recordKey` then scanned every live key on every commit and deleted the expired ones. At 10k/s and above the single-threaded shard executor fell behind, commits queued, and prepared locks stayed held.
+- Fix: c5fea10e4d9eae84e875b0713d69408c48504097. `recordKey` appends each key to a commit-order queue and pops expired entries from the front.
+- Invariant protected: I5
+- What I learned:
+- Status: resolved
+
+## BUG-061: 2PC retention was a commit count tied to Calvin's epoch constant
+- Date / milestone: 2026-12-30 / adaptive-epochs
+- Symptom: After BUG-060, 2PC still remembered a key for 20000 later commits on that shard. That count is not a duration, and it changed when adaptive epochs raised `DefaultDedupeEpochs` from 4000 to 20000. Milestone 3's real-time retention was 20s.
+- How it was found: Review of the 2PC dedupe window before the knee reproduction. `run2PC` set `dedupe` from `exec.DefaultDedupeEpochs`, and expiry compared commit sequence numbers.
+- Root cause: 2PC reused Calvin's epoch-count constant as a commit-sequence window. Calvin's epoch length is not 2PC's clock, so the retained real time moved with offered rate and with the epoch constant.
+- Fix: 565656c5be9dfe1c565b5c9160ea9136cc9c6c2e. 2PC expires a key after 20s of wall time, independent of Calvin's epoch length.
+- Invariant protected: I5
+- What I learned:
+- Status: resolved
 

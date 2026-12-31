@@ -2,7 +2,9 @@ package shard
 
 import (
 	"testing"
+	"time"
 
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/exec"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/shardmap"
 )
 
@@ -126,6 +128,39 @@ func TestDuplicatesCaughtUpToExpiryWindowThenKeyIsFresh(t *testing.T) {
 	applyAll(engines, Epoch{Number: 2 + window, Payments: []Payment{p}})
 	if balanceOf(engines, a0) != 980 {
 		t.Fatalf("expired key did not apply again: payer %d", balanceOf(engines, a0))
+	}
+}
+
+func TestRetryAfterOldWindowAtOneMillisecondEpochs(t *testing.T) {
+	a0, _, b0 := twoShardAccounts(t)
+	engines := startEngines(t, 2, 8, 1000)
+	p := Payment{Key: "k", From: a0, To: b0, Amount: 10}
+	t0 := time.Unix(1_700_000_000, 0).UnixNano()
+	applyAll(engines, Epoch{Number: 1, ClosedUnixNano: t0, Payments: []Payment{p}})
+
+	// One epoch per millisecond. After the Milestone 4 window of 20s, a
+	// 4000-epoch count would already have dropped the key. The time window
+	// must still return the stored result.
+	steps := int(exec.OldDedupeWindow / time.Millisecond)
+	for n := 1; n <= steps; n++ {
+		applyAll(engines, Epoch{Number: int64(n + 1), ClosedUnixNano: t0 + int64(n)*int64(time.Millisecond)})
+	}
+	retryAt := t0 + exec.OldDedupeWindow.Nanoseconds()
+	res := applyReturning(engines, Epoch{Number: int64(steps + 2), ClosedUnixNano: retryAt, Payments: []Payment{p}})
+	if got := balanceOf(engines, a0); got != 990 {
+		t.Fatalf("retry after %s at 1ms epochs applied again: payer %d", exec.OldDedupeWindow, got)
+	}
+	if got := balanceOf(engines, b0); got != 1010 {
+		t.Fatalf("payee = %d, want 1010", got)
+	}
+	var dup *PayResult
+	for _, rs := range res {
+		for i := range rs {
+			dup = &rs[i]
+		}
+	}
+	if dup == nil || !dup.Duplicate || !dup.OK {
+		t.Fatalf("retry result = %+v, want the stored ok result flagged duplicate", dup)
 	}
 }
 

@@ -1,0 +1,51 @@
+{
+  "pass": true,
+  "invariants": [
+    {
+      "id": "I1",
+      "pass": true,
+      "detail": "all 4000 balances \u003e= 0"
+    },
+    {
+      "id": "I2",
+      "pass": true,
+      "detail": "total 39900001520 cents"
+    },
+    {
+      "id": "ACCOUNTS",
+      "pass": true,
+      "detail": "4000 accounts"
+    },
+    {
+      "id": "I3",
+      "pass": true,
+      "detail": "replay matches dump: 4000 balances, 0 slices, 10066 idempotency keys"
+    },
+    {
+      "id": "I5",
+      "pass": true,
+      "detail": "0 keys seen again, 0 duplicate occurrences, none applied twice within the 20000-epoch window"
+    },
+    {
+      "id": "I6",
+      "pass": true,
+      "detail": "16652 applied terms, none decreased"
+    }
+  ],
+  "expected_total_cents": 39900001520,
+  "actual_total_cents": 39900001520,
+  "accounts": 4000,
+  "escrow": {
+    "epochs": 4163,
+    "promotes": 0,
+    "rebalances": 0,
+    "reads": 0,
+    "transfers": 10066,
+    "applied": 10066,
+    "duplicates": 0,
+    "rejected": 8,
+    "slice_insufficient": 0,
+    "false_rejections": 0,
+    "false_rejection_rate": 0
+  }
+}

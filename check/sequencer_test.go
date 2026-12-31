@@ -223,7 +223,7 @@ func TestI5CatchesATooShortDedupeWindow(t *testing.T) {
 		t.Fatalf("self-consistent window should pass: %+v", rep.Invariants)
 	}
 	replayed, _ := ReplayLog(epochs, params(3), false)
-	inv, _ := checkI5(epochs, replayed, 10)
+	inv, _ := checkI5(epochs, replayed, Params{DedupeEpochs: 10})
 	if inv.Pass || !strings.Contains(inv.Detail, `key "k"`) {
 		t.Fatalf("I5 = %+v, want a double-application violation", inv)
 	}

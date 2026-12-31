@@ -139,7 +139,7 @@ func StartSequencerWith(shardID, numShards, accountsPerShard int, startingBalanc
 		mode:           "sequencer",
 		ingress:        rt.cmds,
 		engine:         eng,
-		epochs:         make(chan Epoch, 64),
+		epochs:         make(chan Epoch, 320),
 		results:        make(chan *pb.EpochResult, 4096),
 		stop:           rt.stop,
 		sequencerAddrs: append([]string(nil), opts.SequencerAddrs...),
@@ -358,7 +358,7 @@ func (s *Server) ExchangeChecks(ctx context.Context, batch *pb.DecisionBatch) (*
 // EpochFromProto converts a logged epoch into the engine's form. The shards
 // and any replay of the epoch log use this one conversion.
 func EpochFromProto(ep *pb.Epoch) Epoch {
-	converted := Epoch{Number: ep.GetNumber(), Term: ep.GetTerm()}
+	converted := Epoch{Number: ep.GetNumber(), Term: ep.GetTerm(), ClosedUnixNano: ep.GetClosedUnixNano()}
 	for _, p := range ep.GetPayments() {
 		converted.Payments = append(converted.Payments, Payment{
 			Key:       p.GetIdempotencyKey(),

@@ -32,7 +32,8 @@ func main() {
 	jsonOut := flag.String("json-out", "", "write check.Report JSON to this file")
 	mode := flag.String("mode", "direct", "direct, sequencer, or 2pc")
 	epochLog := flag.String("epoch-log", "", "sequencer epoch log for I3 and I5 replay")
-	dedupeEpochs := flag.Int64("dedupe-epochs", exec.DefaultDedupeEpochs, "sequencer mode: the shards' idempotency-key window in epochs")
+	dedupeEpochs := flag.Int64("dedupe-epochs", exec.DefaultDedupeEpochs, "sequencer mode: fallback idempotency-key window in epochs for logs with no close time")
+	dedupeWindow := flag.Duration("dedupe-window", exec.DefaultDedupeWindow, "sequencer mode: idempotency-key retention when the epoch log carries close times")
 	hotBalances := flag.String("hot-balances", "", "comma-separated starting balances for the hottest accounts, as given to the shards")
 	hotPlacement := flag.String("hot-placement", shardmap.PlacementHashed, "Zipf rank-to-account mapping for bare --hot-balances: hashed or shard0")
 	seed := flag.Uint64("seed", 1, "RNG seed used when --hot-placement=hashed")
@@ -64,6 +65,7 @@ func main() {
 		StartingBalance:  *balance,
 		Overrides:        overrides,
 		DedupeEpochs:     *dedupeEpochs,
+		DedupeWindow:     *dedupeWindow,
 		Replicas:         *replicas,
 	}
 	dumps, err := dumpAll(addrs, *timeout)
