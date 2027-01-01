@@ -524,8 +524,13 @@ func (n *Node) failWaiters(err error) {
 	waiters := n.waiters
 	n.waiters = make(map[uint64]chan proposeResult)
 	n.mu.Unlock()
-	for _, ch := range waiters {
-		ch <- proposeResult{err: err}
+	ids := make([]uint64, 0, len(waiters))
+	for id := range waiters {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	for _, id := range ids {
+		waiters[id] <- proposeResult{err: err}
 	}
 }
 

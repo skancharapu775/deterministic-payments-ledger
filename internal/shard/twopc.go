@@ -3,6 +3,7 @@ package shard
 import (
 	"context"
 	"fmt"
+	"sort"
 	"sync/atomic"
 	"time"
 
@@ -284,6 +285,7 @@ func run2PC(stop <-chan struct{}, state *exec.State, ops <-chan twopcOp, reads <
 				for txn, prep := range ex.preps {
 					out = append(out, preparedTxn{txn: txn, account: prep.account})
 				}
+				sort.Slice(out, func(i, j int) bool { return out[i].txn < out[j].txn })
 				if op.prepared != nil {
 					op.prepared <- out
 				}

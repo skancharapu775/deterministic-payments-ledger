@@ -2,6 +2,7 @@ package shard
 
 import (
 	"fmt"
+	"sort"
 	"sync"
 	"time"
 
@@ -468,8 +469,8 @@ func (e *Engine) resolveAll() {
 		ch <-chan Decision
 	}
 	var watches []watch
-	for _, queue := range e.held {
-		for _, op := range queue {
+	for _, account := range heldAccounts(e.held) {
+		for _, op := range e.held[account] {
 			watches = append(watches, watch{op: op, ch: e.decisions.watch(op.epoch, op.index)})
 		}
 	}
@@ -484,12 +485,21 @@ func (e *Engine) resolveAll() {
 	if len(watches) > 0 {
 		e.noteWait(start)
 	}
-	for account, queue := range e.held {
-		for _, op := range queue {
+	for _, account := range heldAccounts(e.held) {
+		for _, op := range e.held[account] {
 			e.applyHeld(op, got[decisionKey{epoch: op.epoch, index: op.index}])
 		}
 		delete(e.held, account)
 	}
+}
+
+func heldAccounts(held map[string][]heldOp) []string {
+	accounts := make([]string, 0, len(held))
+	for account := range held {
+		accounts = append(accounts, account)
+	}
+	sort.Strings(accounts)
+	return accounts
 }
 
 func (e *Engine) hold(account string, op heldOp) {
