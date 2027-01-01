@@ -27,6 +27,7 @@ func main() {
 	numShards := flag.Int("num-shards", 0, "number of shards; defaults to address count")
 	epochMs := flag.Int("epoch-ms", 5, "close an epoch after this many milliseconds")
 	epochMax := flag.Int("epoch-max", 4096, "close an epoch after this many payments")
+	fixedEpochs := flag.Bool("fixed-epochs", false, "close epochs only at --epoch-ms after the previous close stamp, or at --epoch-max; adaptive size and idle closes stay off")
 	logPath := flag.String("log", "", "append-only epoch log path")
 	injectDelay := flag.Duration("inject-delay", 0, "sleep before each RPC to a shard")
 	dropReplyPct := flag.Float64("drop-reply-pct", 0, "drop this percentage of client replies after the payment is applied, to force retries")
@@ -75,6 +76,7 @@ func main() {
 		ShardReplicas: *shardReplicas,
 		EpochMs:       *epochMs,
 		EpochMax:      *epochMax,
+		FixedEpochs:   *fixedEpochs,
 		LogPath:       *logPath,
 		InjectDelay:   *injectDelay,
 		DropReplyPct:  *dropReplyPct,
