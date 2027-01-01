@@ -27,6 +27,7 @@ DURATION="${DURATION:-15s}"
 MAX_DRAIN="${MAX_DRAIN:-20s}"
 LAT="${FSYNC_SIM_LATENCY:-1ms}"
 ESCROW="${ESCROW:-on}"
+FIXED_EPOCHS="${FIXED_EPOCHS:-0}"
 LABEL="${LABEL:?}"
 RESULTS_DIR="${RESULTS_DIR:?}"
 mkdir -p "$RESULTS_DIR"
@@ -104,14 +105,18 @@ if ! "$ROOT/bin/wait-shards" -addrs "$ADDRS_CSV" -num-shards "$SHARDS" -accounts
   exit 1
 fi
 
-"$ROOT/bin/sequencer" \
-  -addr 127.0.0.1:50081 \
-  -shard-addrs "$ADDRS_CSV" -num-shards "$SHARDS" -shard-replicas 1 \
-  -epoch-ms 5 -epoch-max 4096 -log "$EPOCH_LOG" \
-  -inject-delay 500us -escrow "$ESCROW" -hot-accounts 10 \
-  -accounts-per-shard "$ACCOUNTS" -hot-placement hashed -seed "$SEED" \
-  -fsync sim -fsync-sim-latency "$LAT" \
-  >"$LOG_DIR/sequencer.log" 2>&1 &
+seq_args=(
+  -addr 127.0.0.1:50081
+  -shard-addrs "$ADDRS_CSV" -num-shards "$SHARDS" -shard-replicas 1
+  -epoch-ms 5 -epoch-max 4096 -log "$EPOCH_LOG"
+  -inject-delay 500us -escrow "$ESCROW" -hot-accounts 10
+  -accounts-per-shard "$ACCOUNTS" -hot-placement hashed -seed "$SEED"
+  -fsync sim -fsync-sim-latency "$LAT"
+)
+if [[ "$FIXED_EPOCHS" == "1" ]]; then
+  seq_args+=(-fixed-epochs)
+fi
+"$ROOT/bin/sequencer" "${seq_args[@]}" >"$LOG_DIR/sequencer.log" 2>&1 &
 PIDS+=("$!")
 
 for i in $(seq 1 50); do

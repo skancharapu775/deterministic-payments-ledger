@@ -116,6 +116,9 @@ type Config struct {
 	ShardReplicas int
 	EpochMs       int
 	EpochMax      int
+	// FixedEpochs closes an epoch only at EpochMax or the EpochMs cap.
+	// Adaptive size-target and idle-gap closes stay off.
+	FixedEpochs bool
 	// IdleGap closes an open epoch after this long with no new arrival.
 	// Zero uses DefaultIdleGap. The close still waits for MinEpochGap.
 	IdleGap time.Duration
@@ -1089,18 +1092,20 @@ func (s *Sequencer) shouldClose(batch []pending, opened, lastArrival, lastClose 
 	if len(batch) >= s.cfg.EpochMax {
 		return true
 	}
-	// A size target of 1 would close every payment as its own epoch before
-	// the arrival-rate estimate has seen the load. Low load closes on the
-	// idle gap instead.
-	if target := sizeTarget(rate, capDur, s.cfg.EpochMax); target >= 2 && len(batch) >= target {
-		return true
-	}
-	// Idle means no Submit has arrived for the idle gap. Dequeue time is
-	// the wrong clock: the loop can be busy while new payments are arriving.
-	// At a high offered rate a 200µs pause is normal jitter, and closing on
-	// it splits the batch the size target is filling.
-	if s.idleDue(rate, now) {
-		return true
+	if !s.cfg.FixedEpochs {
+		// A size target of 1 would close every payment as its own epoch before
+		// the arrival-rate estimate has seen the load. Low load closes on the
+		// idle gap instead.
+		if target := sizeTarget(rate, capDur, s.cfg.EpochMax); target >= 2 && len(batch) >= target {
+			return true
+		}
+		// Idle means no Submit has arrived for the idle gap. Dequeue time is
+		// the wrong clock: the loop can be busy while new payments are arriving.
+		// At a high offered rate a 200µs pause is normal jitter, and closing on
+		// it splits the batch the size target is filling.
+		if s.idleDue(rate, now) {
+			return true
+		}
 	}
 	if !opened.IsZero() && now.Sub(opened) >= capDur {
 		return true
@@ -1125,10 +1130,12 @@ func (s *Sequencer) nextCloseWait(batch []pending, opened, lastArrival, lastClos
 			wait = left
 		}
 	}
-	if last := s.lastOfferNs.Load(); last != 0 {
-		idleLeft := s.idleGap(rate) - time.Duration(now.UnixNano()-last)
-		if idleLeft < wait {
-			wait = idleLeft
+	if !s.cfg.FixedEpochs {
+		if last := s.lastOfferNs.Load(); last != 0 {
+			idleLeft := s.idleGap(rate) - time.Duration(now.UnixNano()-last)
+			if idleLeft < wait {
+				wait = idleLeft
+			}
 		}
 	}
 	if !lastClose.IsZero() {
