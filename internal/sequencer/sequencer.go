@@ -1114,7 +1114,10 @@ func (s *Sequencer) shouldClose(batch []pending, opened, lastArrival, lastClose 
 		// Size target is offered-rate times the 5ms cap, so the two
 		// closes name the same batch. Waiting for the cap stops the
 		// size target from firing early on payments queued during fsync.
-		return capDue
+		// The cap is 5ms after the previous close stamp, matching a
+		// fixed 5ms epoch. Measuring from opened would add the previous
+		// fsync and stretch every epoch to about 6ms.
+		return s.fixedCapDue(opened, capDur, now)
 	}
 	// A size target of 1 would close every payment as its own epoch before
 	// the arrival-rate estimate has seen the load. Low load closes on the
@@ -1167,7 +1170,7 @@ func (s *Sequencer) nextCloseWait(batch []pending, opened, lastArrival, lastClos
 		return 50 * time.Microsecond
 	}
 	wait := capDur
-	if s.cfg.FixedEpochs {
+	if s.cfg.FixedEpochs || s.highLoad(rate) {
 		if stamp := s.lastCloseNs.Load(); stamp != 0 {
 			if left := capDur - time.Duration(now.UnixNano()-stamp); left < wait {
 				wait = left

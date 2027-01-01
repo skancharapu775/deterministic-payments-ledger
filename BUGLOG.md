@@ -629,9 +629,20 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Symptom: Calvin uniform sim 1ms sustained 42k/s. The same path with fixed 5ms epochs sustained at least 50k/s. At 42k/s some adaptive epochs closed in about 2.3ms, even though the median gap stayed near 5.0ms.
 - How it was found: Headline remeasurement and the fixed-epoch control on PR #10, `bench/results/headline-calvin-fixed5-20270101T002459Z`.
 - Root cause: At high load the size target is about one 5ms batch. Payments that queued during the previous 1ms fsync filled that target before the epoch had been open for 5ms, so some epochs closed early and raised the epoch rate. The 3ms path could not close that early because the minimum gap is applied after the longer fsync.
-- Fix: Above 15k offered arrivals per second, idle and size closes stay off and the epoch closes at the 5ms cap. The mode turns off only below 12k/s, so it does not flip every epoch. Epoch boundaries are still chosen by the sequencer and written to the log.
+- Fix: 8413b4bd37f535bad55d980ba50b2c2802661fc3. Above 15k offered arrivals per second, idle and size closes stay off and the epoch closes at the 5ms cap. The mode turns off only below 12k/s, so it does not flip every epoch. Epoch boundaries are still chosen by the sequencer and written to the log.
 - Invariant protected: none
 - What I learned:
 - Status: resolved
+
+## BUG-063: high-load cap measured from epoch open stretched 5ms epochs
+- Date / milestone: 2027-01-01 / adaptive-epoch-hysteresis
+- Symptom: After BUG-062, Calvin Zipf sim 1ms sustained 70k/s, down from 90k/s. Epochs closed every 6.1ms. Uniform 40k/s seed 1 then stalled for 21s and finished at success 0.973 with 16149 `overloaded` rejections.
+- How it was found: `bench/results/hysteresis-calvin-20270101T034451Z` on commit `2fca9fd`.
+- Root cause: High-load mode waited for the 5ms cap from the moment the epoch opened. The next epoch opens only after the previous fsync returns, so a 1ms fsync made every epoch about 6.1ms. The fixed-epoch control that sustained uniform 50k/s closed 5ms after the previous close stamp.
+- Fix: High-load epochs close 5ms after the previous close stamp, the same wall clock as `--fixed-epochs`.
+- Invariant protected: none
+- What I learned:
+- Status: resolved
+
 
 

@@ -448,8 +448,9 @@ func TestAdaptiveCloseRules(t *testing.T) {
 	if s.shouldClose(one, now.Add(-2*time.Millisecond), now.Add(-2*time.Millisecond), now.Add(-3*time.Millisecond), 27000, capDur, now) {
 		t.Fatal("high-load epoch closed on the idle gap before the 5ms cap")
 	}
-	if !s.shouldClose(one, now.Add(-5*time.Millisecond), now.Add(-2*time.Millisecond), now.Add(-6*time.Millisecond), 27000, capDur, now) {
-		t.Fatal("high-load epoch did not close at the 5ms cap")
+	s.lastCloseNs.Store(now.Add(-5 * time.Millisecond).UnixNano())
+	if !s.shouldClose(one, now.Add(-4*time.Millisecond), now.Add(-2*time.Millisecond), now.Add(-4*time.Millisecond), 27000, capDur, now) {
+		t.Fatal("high-load epoch did not close 5ms after the previous stamp")
 	}
 }
 
@@ -467,6 +468,7 @@ func TestHighLoadHysteresisKeepsCapOnlyClose(t *testing.T) {
 	}
 	opened := now.Add(-3 * time.Millisecond)
 	lastClose := now.Add(-4 * time.Millisecond)
+	s.lastCloseNs.Store(now.Add(-4 * time.Millisecond).UnixNano())
 	if s.shouldClose(batch, opened, now, lastClose, 40000, capDur, now) {
 		t.Fatal("high-load size target closed the epoch before the 5ms cap")
 	}
