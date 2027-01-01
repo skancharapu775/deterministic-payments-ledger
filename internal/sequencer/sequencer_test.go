@@ -450,6 +450,38 @@ func TestAdaptiveCloseRules(t *testing.T) {
 	}
 }
 
+func TestFixedEpochsCloseOnPreviousStamp(t *testing.T) {
+	s := &Sequencer{cfg: Config{
+		EpochMax:    4096,
+		MinEpochGap: time.Millisecond,
+		FixedEpochs: true,
+	}}
+	capDur := 5 * time.Millisecond
+	now := time.Now()
+	one := []pending{{op: &pb.Payment{}}}
+	opened := now.Add(-4 * time.Millisecond)
+	s.lastCloseNs.Store(now.Add(-4 * time.Millisecond).UnixNano())
+	if s.shouldClose(one, opened, now, now.Add(-3*time.Millisecond), 40000, capDur, now) {
+		t.Fatal("fixed epoch closed before 5ms from the previous stamp")
+	}
+	s.lastCloseNs.Store(now.Add(-5 * time.Millisecond).UnixNano())
+	if !s.shouldClose(one, opened, now, now.Add(-4*time.Millisecond), 40000, capDur, now) {
+		t.Fatal("fixed epoch did not close 5ms after the previous stamp")
+	}
+	s.lastOfferNs.Store(now.Add(-3 * time.Millisecond).UnixNano())
+	s.lastCloseNs.Store(now.Add(-4 * time.Millisecond).UnixNano())
+	if s.shouldClose(one, opened, now, now.Add(-3*time.Millisecond), 0, capDur, now) {
+		t.Fatal("fixed epoch closed on the idle gap")
+	}
+	batch := make([]pending, 200)
+	for i := range batch {
+		batch[i] = pending{op: &pb.Payment{}}
+	}
+	if s.shouldClose(batch, opened, now, now.Add(-3*time.Millisecond), 40000, capDur, now) {
+		t.Fatal("fixed epoch closed on the adaptive size target")
+	}
+}
+
 func TestSizeTargetGrowsWithRate(t *testing.T) {
 	capDur := 5 * time.Millisecond
 	low := sizeTarget(1000, capDur, 4096)

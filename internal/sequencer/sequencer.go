@@ -116,8 +116,10 @@ type Config struct {
 	ShardReplicas int
 	EpochMs       int
 	EpochMax      int
-	// FixedEpochs closes an epoch only at EpochMax or the EpochMs cap.
-	// Adaptive size-target and idle-gap closes stay off.
+	// FixedEpochs closes an epoch only at EpochMax or EpochMs after the
+	// previous close stamp. Adaptive size-target and idle-gap closes stay
+	// off. The cap is wall-clock time from the previous stamp, so a 1ms
+	// fsync does not stretch a 5ms epoch to about 6ms.
 	FixedEpochs bool
 	// IdleGap closes an open epoch after this long with no new arrival.
 	// Zero uses DefaultIdleGap. The close still waits for MinEpochGap.
@@ -1092,25 +1094,36 @@ func (s *Sequencer) shouldClose(batch []pending, opened, lastArrival, lastClose 
 	if len(batch) >= s.cfg.EpochMax {
 		return true
 	}
-	if !s.cfg.FixedEpochs {
-		// A size target of 1 would close every payment as its own epoch before
-		// the arrival-rate estimate has seen the load. Low load closes on the
-		// idle gap instead.
-		if target := sizeTarget(rate, capDur, s.cfg.EpochMax); target >= 2 && len(batch) >= target {
-			return true
-		}
-		// Idle means no Submit has arrived for the idle gap. Dequeue time is
-		// the wrong clock: the loop can be busy while new payments are arriving.
-		// At a high offered rate a 200µs pause is normal jitter, and closing on
-		// it splits the batch the size target is filling.
-		if s.idleDue(rate, now) {
-			return true
-		}
+	if s.cfg.FixedEpochs {
+		return s.fixedCapDue(opened, capDur, now)
+	}
+	// A size target of 1 would close every payment as its own epoch before
+	// the arrival-rate estimate has seen the load. Low load closes on the
+	// idle gap instead.
+	if target := sizeTarget(rate, capDur, s.cfg.EpochMax); target >= 2 && len(batch) >= target {
+		return true
+	}
+	// Idle means no Submit has arrived for the idle gap. Dequeue time is
+	// the wrong clock: the loop can be busy while new payments are arriving.
+	// At a high offered rate a 200µs pause is normal jitter, and closing on
+	// it splits the batch the size target is filling.
+	if s.idleDue(rate, now) {
+		return true
 	}
 	if !opened.IsZero() && now.Sub(opened) >= capDur {
 		return true
 	}
 	return false
+}
+
+// fixedCapDue closes a fixed epoch EpochMs after the previous close stamp.
+// Measuring from opened would add the previous fsync to every epoch, because
+// the next epoch opens only after that fsync returns.
+func (s *Sequencer) fixedCapDue(opened time.Time, capDur time.Duration, now time.Time) bool {
+	if stamp := s.lastCloseNs.Load(); stamp != 0 {
+		return now.UnixNano()-stamp >= capDur.Nanoseconds()
+	}
+	return !opened.IsZero() && now.Sub(opened) >= capDur
 }
 
 func (s *Sequencer) nextCloseWait(batch []pending, opened, lastArrival, lastClose time.Time, rate float64, capDur time.Duration) time.Duration {
@@ -1125,7 +1138,17 @@ func (s *Sequencer) nextCloseWait(batch []pending, opened, lastArrival, lastClos
 		return 50 * time.Microsecond
 	}
 	wait := capDur
-	if !opened.IsZero() {
+	if s.cfg.FixedEpochs {
+		if stamp := s.lastCloseNs.Load(); stamp != 0 {
+			if left := capDur - time.Duration(now.UnixNano()-stamp); left < wait {
+				wait = left
+			}
+		} else if !opened.IsZero() {
+			if left := capDur - now.Sub(opened); left < wait {
+				wait = left
+			}
+		}
+	} else if !opened.IsZero() {
 		if left := capDur - now.Sub(opened); left < wait {
 			wait = left
 		}
