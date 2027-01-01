@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -131,11 +132,7 @@ func Start(cfg Config) (*Node, error) {
 		Logger:      quietLogger{},
 	}
 	if store.Empty() {
-		var peers []raft.Peer
-		for id := range cfg.Peers {
-			peers = append(peers, raft.Peer{ID: id})
-		}
-		n.rn = raft.StartNode(rc, peers)
+		n.rn = raft.StartNode(rc, bootstrapPeers(cfg.Peers))
 	} else {
 		n.rn = raft.RestartNode(rc)
 	}
@@ -575,6 +572,22 @@ func (n *Node) peerClient(id uint64) (pb.RaftTransportClient, error) {
 // WriteEpochLog rewrites the checker epoch log from the committed list.
 func (n *Node) WriteEpochLog() error {
 	return epochlog.Rewrite(n.cfg.EpochLog, n.CommittedFrom(1))
+}
+
+// bootstrapPeers returns Raft peers in id order. etcd Bootstrap writes one
+// conf-change entry per peer in slice order, so the order must not follow
+// map iteration.
+func bootstrapPeers(peers map[uint64]string) []raft.Peer {
+	ids := make([]uint64, 0, len(peers))
+	for id := range peers {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	out := make([]raft.Peer, len(ids))
+	for i, id := range ids {
+		out[i] = raft.Peer{ID: id}
+	}
+	return out
 }
 
 type quietLogger struct{}

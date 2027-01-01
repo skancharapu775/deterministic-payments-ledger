@@ -644,5 +644,15 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - What I learned:
 - Status: resolved
 
+## BUG-064: Raft bootstrap peer order followed map iteration
+- Date / milestone: 2027-01-01 / deterministic-sim
+- Symptom: Each sequencer process built its Raft peer list by ranging `cfg.Peers`. etcd `Bootstrap` writes one conf-change entry per peer in that slice order, so three processes starting together could persist different initial logs.
+- How it was found: Stage 0 map-order audit for deterministic simulation. `internal/raftseq/node.go` `Start` ranged the peer map, and etcd `RawNode.Bootstrap` appends conf-change entries in peer-slice order.
+- Root cause: Go map iteration order is randomized per process. Bootstrap treats that order as log order, so replica state at first start depended on map iteration.
+- Fix: bootstrapPeers sorts peer ids before StartNode.
+- Invariant protected: none
+- What I learned:
+- Status: resolved
+
 
 
