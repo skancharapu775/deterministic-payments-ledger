@@ -13,6 +13,7 @@ import (
 
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
 
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/env"
 	pb "github.com/skancharapu775/deterministic-payments-ledger/internal/proto"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/rpcdelay"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/shardmap"
@@ -175,6 +176,7 @@ func Run(ctx context.Context, cfg Config) (Stats, error) {
 	var scheduled, completed, okCount atomic.Int64
 	var retries, duplicates, unknown atomic.Int64
 	retrying := (cfg.Mode == ModeSequencer || cfg.Mode == Mode2PC) && cfg.RetryWindow > 0
+	retryRNG := env.NewLockedRand(cfg.Seed ^ 0x72657472796a6974)
 	rej := make(map[string]int64)
 	var rejMu sync.Mutex
 	var seq atomic.Uint64
@@ -236,7 +238,7 @@ func Run(ctx context.Context, cfg Config) (Stats, error) {
 			var res *pb.TransferResult
 			var err error
 			if retrying {
-				res, err = sendWithRetry(abandon, target, req, cfg.RetryWindow, AttemptDeadline(cfg), &retries)
+				res, err = sendWithRetry(abandon, target, req, cfg.RetryWindow, AttemptDeadline(cfg), &retries, retryRNG)
 			} else {
 				reqCtx, cancel := context.WithTimeout(abandon, reqTimeout)
 				defer cancel()
@@ -518,7 +520,7 @@ const (
 // attempt whose reply was lost cannot apply twice. The sleep before attempt n
 // is backoff * (0.5 + U[0,1)) with backoff doubling from 50ms up to 2s.
 // ctx ends the whole send early, for example at the drain bound.
-func sendWithRetry(ctx context.Context, target transferFunc, req *pb.TransferRequest, window, attempt time.Duration, retries *atomic.Int64) (*pb.TransferResult, error) {
+func sendWithRetry(ctx context.Context, target transferFunc, req *pb.TransferRequest, window, attempt time.Duration, retries *atomic.Int64, rng env.Rand) (*pb.TransferResult, error) {
 	start := time.Now()
 	backoff := retryBackoffStart
 	for {
@@ -534,7 +536,7 @@ func sendWithRetry(ctx context.Context, target transferFunc, req *pb.TransferReq
 		}
 		// An overloaded sequencer is a retryable rejection. Sleep with jitter
 		// before another attempt so a retry window does not spin.
-		sleep := time.Duration(float64(backoff) * (0.5 + rand.Float64()))
+		sleep := time.Duration(float64(backoff) * (0.5 + rng.Float64()))
 		if time.Since(start)+sleep >= window {
 			if overloaded {
 				return res, nil

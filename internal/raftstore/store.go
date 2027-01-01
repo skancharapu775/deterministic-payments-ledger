@@ -52,10 +52,17 @@ func replay(path string, mem *raft.MemoryStorage) error {
 	}
 	defer f.Close()
 	var ents []*pb.Entry
+	var good int64
 	for {
 		var hdr [5]byte
 		_, err := io.ReadFull(f, hdr[:])
 		if err == io.EOF {
+			break
+		}
+		if err == io.ErrUnexpectedEOF {
+			if err := truncateTorn(path, good); err != nil {
+				return err
+			}
 			break
 		}
 		if err != nil {
@@ -67,6 +74,12 @@ func replay(path string, mem *raft.MemoryStorage) error {
 		}
 		buf := make([]byte, n)
 		if _, err := io.ReadFull(f, buf); err != nil {
+			if err == io.EOF || err == io.ErrUnexpectedEOF {
+				if err := truncateTorn(path, good); err != nil {
+					return err
+				}
+				break
+			}
 			return err
 		}
 		switch hdr[0] {
@@ -87,11 +100,16 @@ func replay(path string, mem *raft.MemoryStorage) error {
 		default:
 			return fmt.Errorf("raftstore: unknown record kind %d", hdr[0])
 		}
+		good += 5 + int64(n)
 	}
 	if len(ents) > 0 {
 		return mem.Append(ents)
 	}
 	return nil
+}
+
+func truncateTorn(path string, good int64) error {
+	return os.Truncate(path, good)
 }
 
 // Persist writes entries and hard state and waits until the batch is durable.

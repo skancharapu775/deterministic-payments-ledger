@@ -644,5 +644,25 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - What I learned:
 - Status: resolved
 
+## BUG-064: Raft bootstrap peer order followed map iteration
+- Date / milestone: 2027-01-01 / deterministic-sim
+- Symptom: Each sequencer process built its Raft peer list by ranging `cfg.Peers`. etcd `Bootstrap` writes one conf-change entry per peer in that slice order, so three processes starting together could persist different initial logs.
+- How it was found: Stage 0 map-order audit for deterministic simulation. `internal/raftseq/node.go` `Start` ranged the peer map, and etcd `RawNode.Bootstrap` appends conf-change entries in peer-slice order.
+- Root cause: Go map iteration order is randomized per process. Bootstrap treats that order as log order, so replica state at first start depended on map iteration.
+- Fix: 9c3390276bb644ed9a1006c755b6db4cf53c7399. bootstrapPeers sorts peer ids before StartNode.
+- Invariant protected: none
+- What I learned:
+- Status: resolved
+
+## BUG-065: a torn last log record failed recovery
+- Date / milestone: 2027-01-01 / deterministic-sim
+- Symptom: A crash that left a partial last record made Raft, epoch-log, and durable-log replay return an error instead of loading the durable prefix.
+- How it was found: Stage 0 fault-model review. `raftstore.replay`, `epochlog.ReadAll`, and `durablelog.ReadAll` treated a short last read as a hard error.
+- Root cause: Recovery required every record to be complete. A crash can tear the last write, and that incomplete tail is not durable.
+- Fix: 14961bd7bbbab0eccdb92c06e8a139c54d324b0d. replay keeps the durable prefix and truncates the torn tail.
+- Invariant protected: none
+- What I learned:
+- Status: resolved
+
 
 

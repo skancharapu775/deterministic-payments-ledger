@@ -8,7 +8,6 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"math/rand/v2"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -18,6 +17,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/durablelog"
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/env"
 	pb "github.com/skancharapu775/deterministic-payments-ledger/internal/proto"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/rpcdelay"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/shardmap"
@@ -47,6 +47,7 @@ type Coordinator struct {
 	prepare      string
 	policy       string
 	stampBase    int64
+	rng          env.Rand
 	decision     *durablelog.Writer
 	restarts     atomic.Uint64
 	attempts     atomic.Uint64
@@ -102,6 +103,7 @@ func DialWith(id string, shardAddrs []string, injectDelay time.Duration, prepare
 		prepare:   prepare,
 		policy:    policy,
 		stampBase: coordinatorStamp(id),
+		rng:       env.NewLockedRand(env.Seed(uint64(coordinatorStamp(id)), time.Now())),
 	}
 	for i, addr := range shardAddrs {
 		opts := []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
@@ -202,7 +204,7 @@ func (c *Coordinator) Transfer(ctx context.Context, req *pb.TransferRequest) (*p
 			return res, err
 		}
 		c.restarts.Add(1)
-		backoff := time.Duration(500+rand.IntN(1500)) * time.Microsecond
+		backoff := time.Duration(500+c.rng.IntN(1500)) * time.Microsecond
 		timer := time.NewTimer(backoff)
 		select {
 		case <-ctx.Done():

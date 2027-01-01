@@ -92,17 +92,34 @@ func ReadAll(path string) ([]map[string]any, error) {
 		return nil, err
 	}
 	var out []map[string]any
-	for _, line := range bytes.Split(b, []byte("\n")) {
+	lines := bytes.Split(b, []byte("\n"))
+	for i, line := range lines {
 		if len(bytes.TrimSpace(line)) == 0 {
 			continue
 		}
 		var rec map[string]any
 		if err := json.Unmarshal(line, &rec); err != nil {
+			// A crash can tear the last write. Earlier lines stay durable.
+			if i == len(lines)-1 || (i == len(lines)-2 && len(lines[len(lines)-1]) == 0) {
+				good := tornDurablePrefix(b)
+				if err := os.WriteFile(path, b[:good], 0o644); err != nil {
+					return nil, err
+				}
+				return out, nil
+			}
 			return nil, err
 		}
 		out = append(out, rec)
 	}
 	return out, nil
+}
+
+func tornDurablePrefix(b []byte) int {
+	i := bytes.LastIndexByte(b, '\n')
+	if i < 0 {
+		return 0
+	}
+	return i + 1
 }
 
 // Close writes durability stats and closes the log.

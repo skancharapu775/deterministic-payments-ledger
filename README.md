@@ -13,7 +13,7 @@ A sharded in-memory payments ledger in Go. Milestone 1 is same-shard transfers. 
 
 Wait-die 2PC with escrow off, Zipf, sim 1ms: **1k/s** on all three seeds. 2k/s seed 1 drained with drain 9.22s and p99 12.5s.
 
-The Calvin cells use the high-load close rule now shipped as the default. Below 15k measured arrivals per second, idle and size closes still apply. At or above 15k/s, those early closes stay off and the epoch closes 5ms after the previous close stamp. The mode turns off only below 12k/s. Epoch boundaries are still chosen by the sequencer and written to the log. Sim 1ms Zipf sustained 92k/s on seeds 1–3 and failed 94k/s seed 1 (success 0.9894). Sim 1ms uniform sustained 78k/s on seeds 1–3 and failed 80k/s seed 1 (success 0.9890). Sim 3ms Zipf sustained 76k/s on seeds 1–3 and failed 78k/s seed 1 (success 0.9852). Sim 3ms uniform sustained 64k/s on seeds 1–3; 66k/s seed 2 failed (success 0.9890). A fixed 5ms uniform 1ms sweep sustained 80k/s on seeds 1–3 and failed 82k/s seed 1 (success 0.9833). Source: `bench/results/hysteresis-fixed-20270101T111313Z/points.jsonl`.
+The Calvin cells use the high-load close rule now shipped as the default. Below 15k measured arrivals per second, idle and size closes still apply. At or above 15k/s, those early closes stay off and the epoch closes 5ms after the previous close stamp. The mode turns off only below 12k/s. Epoch boundaries are still chosen by the sequencer and written to the log. The Calvin Zipf sim 1ms knee varies between days: on 2027-01-01, shipped main missed 92k/s on 2 of 3 seeds in the paired run `bench/results/detsim-stage0-paired-20270101T203141Z`. The headline value comes from the official single-pass run. Sim 1ms Zipf sustained 92k/s on seeds 1–3 and failed 94k/s seed 1 (success 0.9894). Sim 1ms uniform sustained 78k/s on seeds 1–3 and failed 80k/s seed 1 (success 0.9890). Sim 3ms Zipf sustained 76k/s on seeds 1–3 and failed 78k/s seed 1 (success 0.9852). Sim 3ms uniform sustained 64k/s on seeds 1–3; 66k/s seed 2 failed (success 0.9890). A fixed 5ms uniform 1ms sweep sustained 80k/s on seeds 1–3 and failed 82k/s seed 1 (success 0.9833). Source: `bench/results/hysteresis-fixed-20270101T111313Z/points.jsonl`.
 
 **Superseded headline (adaptive epochs before high-load hysteresis).** These numbers used idle and size closes at every load. Calvin uniform sim 1ms sustained 42k/s. Some of those epochs closed in about 2.3ms. A fixed 5ms control on that tree sustained uniform 1ms through 50k/s.
 
@@ -482,6 +482,22 @@ With hashed hot accounts, Zipf 1.2, 50% cross-shard and 500us injected delay, se
 - **BUG-016**: one outbound worker serialized `ExchangeChecks` RPCs to every peer. Each peer now has its own sender. Uniform capacity rose from about 6k/s to about 9k/s.
 - **BUG-017**: the sequencer logged and executed client attempts whose context had already expired. Unsequenced canceled attempts are dropped, and `bench/e2.sh` defaults retries off.
 - **BUG-018**: hashed 45k/50k runs lasted about 35 minutes because the host slept, not because `--max-drain` failed. `bench/run.sh` now enforces a wall-clock cap.
+
+## Verification notes
+
+### Stage 0 (deterministic simulation)
+
+Stage 0 is accepted on code evidence. The unreplicated Calvin load path versus main is unchanged except that `loadgen.Run` constructs the retry RNG even when retries are off. That RNG is unused on the headline path. Compiled files that differ from main on the unreplicated Calvin binaries are `internal/durablelog/log.go`, `internal/shard/twopc.go`, `internal/env/clock.go`, `internal/env/env.go`, `internal/env/rand.go`, `internal/epochlog/log.go`, `internal/raftseq/node.go`, `internal/raftstore/store.go`, and `internal/loadgen/loadgen.go`. Of those, only the unused retry RNG in `internal/loadgen/loadgen.go` runs during load. `go test ./...`, E4, and Calvin-only faults passed.
+
+Paired measurement on this laptop was dominated by `mediaanalysisd`, Chrome, and WindowServer (`bench/results/detsim-stage0-aa-20270101T223957Z`). Quiet main runs in that suite were 0.997–0.998 success at about 13 ms p99.
+
+### Later stages
+
+Every later stage runs the functional checks: `go test ./...`, E4, Calvin-only faults, and the checker including ATOMIC.
+
+Performance checks run only when a stage changes code that runs during load on a measured path. Those checks are paired main versus branch, with CPU sampling and `GODEBUG=gctrace=1`. A run is invalid if any outside process stays above 50% CPU for more than 1 s during load. Invalid runs are kept and repeated. Each side gets at most 3 attempts. Only valid pairs are compared. If a cell has fewer than 2 valid pairs, the report lists the raw numbers and does not give a pass/fail verdict.
+
+Stage 1 changes the Raft sequencer, which is on the replicated path only. Its checks are the functional set plus paired replicated sustain at about 90% of the replicated knee: Calvin zipf 24k/s and uniform 22k/s.
 
 ## Checker
 

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/skancharapu775/deterministic-payments-ledger/internal/env"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/epochlog"
 	pb "github.com/skancharapu775/deterministic-payments-ledger/internal/proto"
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/raftstore"
@@ -41,12 +43,17 @@ type Config struct {
 	Sync       bool
 	SimLatency time.Duration
 	MaxDelay   time.Duration
+	// Env is the clock, rand, transport and disk for this node. A zero
+	// Env is filled with the production clock and a seed from the node id
+	// and start time.
+	Env env.Env
 }
 
 // Node is one Raft replica and the sequencer state machine in front of it.
 type Node struct {
 	pb.UnimplementedRaftTransportServer
 	cfg   Config
+	env   env.Env
 	store *raftstore.Store
 	rn    raft.Node
 	seq   *sequencer.Sequencer
@@ -97,8 +104,12 @@ func Start(cfg Config) (*Node, error) {
 	if err != nil {
 		return nil, err
 	}
+	if cfg.Env.Clock == nil {
+		cfg.Env = env.Production(env.Seed(cfg.ID, time.Now()))
+	}
 	n := &Node{
 		cfg:        cfg,
+		env:        cfg.Env,
 		store:      store,
 		peers:      make(map[uint64]pb.RaftTransportClient),
 		waiters:    make(map[uint64]chan proposeResult),
@@ -121,11 +132,7 @@ func Start(cfg Config) (*Node, error) {
 		Logger:      quietLogger{},
 	}
 	if store.Empty() {
-		var peers []raft.Peer
-		for id := range cfg.Peers {
-			peers = append(peers, raft.Peer{ID: id})
-		}
-		n.rn = raft.StartNode(rc, peers)
+		n.rn = raft.StartNode(rc, bootstrapPeers(cfg.Peers))
 	} else {
 		n.rn = raft.RestartNode(rc)
 	}
@@ -219,7 +226,7 @@ func (n *Node) propose(payments []*pb.Payment, wait bool) (uint64, chan proposeR
 		return 0, nil, sequencer.ErrNotLeader
 	}
 	id := n.nextProp.Add(1)
-	closed := time.Now().UnixNano()
+	closed := n.env.Clock.Now().UnixNano()
 	n.mu.Lock()
 	if closed <= n.lastCloseNs {
 		closed = n.lastCloseNs + 1
@@ -297,13 +304,13 @@ func (n *Node) Deliver(ctx context.Context, env *pb.RaftEnvelope) (*pb.Empty, er
 
 func (n *Node) tickLoop() {
 	defer n.wg.Done()
-	ticker := time.NewTicker(tickInterval)
+	ticker := n.env.Clock.NewTicker(tickInterval)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-n.stop:
 			return
-		case <-ticker.C:
+		case <-ticker.C():
 			if !n.paused.Load() {
 				n.rn.Tick()
 			}
@@ -384,7 +391,7 @@ func (n *Node) handleReady(rd raft.Ready) {
 		now := rd.SoftState.RaftState == raft.StateLeader
 		n.leader.Store(now)
 		if now && !was {
-			log.Printf("raftseq: node %d became leader term=%d unix_nano=%d", n.cfg.ID, n.term.Load(), time.Now().UnixNano())
+			log.Printf("raftseq: node %d became leader term=%d unix_nano=%d", n.cfg.ID, n.term.Load(), n.env.Clock.Now().UnixNano())
 			go n.seq.BecomeLeader()
 		}
 		if !now && was {
@@ -398,7 +405,7 @@ func (n *Node) handleReady(rd raft.Ready) {
 	// epoch is still acknowledged only once a majority, including this
 	// node when it is the leader, has the entry durably.
 	leader := n.leader.Load() && !n.paused.Load()
-	persistStart := time.Now()
+	persistStart := n.env.Clock.Now()
 	persistErrCh := make(chan error, 1)
 	go func() {
 		persistErrCh <- n.store.PersistReady(rd.Entries, rd.HardState, rd.MustSync)
@@ -412,7 +419,7 @@ func (n *Node) handleReady(rd raft.Ready) {
 		n.sendReady(rd.Messages)
 	}
 	if n.diag {
-		n.noteMax(&n.persistMax, time.Since(persistStart).Nanoseconds())
+		n.noteMax(&n.persistMax, n.env.Clock.Since(persistStart).Nanoseconds())
 	}
 	if persistErr != nil {
 		n.failWaiters(persistErr)
@@ -438,7 +445,7 @@ func (n *Node) sendReady(msgs []*raftpb.Message) {
 }
 
 func (n *Node) noteHeartbeat() {
-	now := time.Now().UnixNano()
+	now := n.env.Clock.Now().UnixNano()
 	prev := n.lastHB.Swap(now)
 	if prev == 0 {
 		return
@@ -461,7 +468,7 @@ func (n *Node) noteMax(dst *atomic.Int64, v int64) {
 
 func (n *Node) diagLoop() {
 	defer n.wg.Done()
-	tick := time.NewTicker(100 * time.Millisecond)
+	tick := n.env.Clock.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
 	for {
 		select {
@@ -469,7 +476,7 @@ func (n *Node) diagLoop() {
 			log.Printf("raftseq diag: node %d summary hb_gap_max_ms=%d persist_max_ms=%d apply_wait_max_ms=%d apply_full=%d",
 				n.cfg.ID, n.hbGapMax.Load()/int64(time.Millisecond), n.persistMax.Load()/int64(time.Millisecond), n.applyWaitMax.Load()/int64(time.Millisecond), n.applyFull.Load())
 			return
-		case <-tick.C:
+		case <-tick.C():
 			log.Printf("raftseq diag: node %d applyQ=%d hb_gap_max_ms=%d persist_max_ms=%d",
 				n.cfg.ID, n.ApplyBacklog(), n.hbGapMax.Load()/int64(time.Millisecond), n.persistMax.Load()/int64(time.Millisecond))
 		}
@@ -517,8 +524,13 @@ func (n *Node) failWaiters(err error) {
 	waiters := n.waiters
 	n.waiters = make(map[uint64]chan proposeResult)
 	n.mu.Unlock()
-	for _, ch := range waiters {
-		ch <- proposeResult{err: err}
+	ids := make([]uint64, 0, len(waiters))
+	for id := range waiters {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	for _, id := range ids {
+		waiters[id] <- proposeResult{err: err}
 	}
 }
 
@@ -565,6 +577,22 @@ func (n *Node) peerClient(id uint64) (pb.RaftTransportClient, error) {
 // WriteEpochLog rewrites the checker epoch log from the committed list.
 func (n *Node) WriteEpochLog() error {
 	return epochlog.Rewrite(n.cfg.EpochLog, n.CommittedFrom(1))
+}
+
+// bootstrapPeers returns Raft peers in id order. etcd Bootstrap writes one
+// conf-change entry per peer in slice order, so the order must not follow
+// map iteration.
+func bootstrapPeers(peers map[uint64]string) []raft.Peer {
+	ids := make([]uint64, 0, len(peers))
+	for id := range peers {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	out := make([]raft.Peer, len(ids))
+	for i, id := range ids {
+		out[i] = raft.Peer{ID: id}
+	}
+	return out
 }
 
 type quietLogger struct{}

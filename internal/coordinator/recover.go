@@ -2,6 +2,7 @@ package coordinator
 
 import (
 	"context"
+	"sort"
 	"strconv"
 	"strings"
 	stdsync "sync"
@@ -208,9 +209,15 @@ func (c *Coordinator) presumedAbortPrepared(ctx context.Context, committed map[s
 			orphans[txn] = prep.GetAccount()
 		}
 	}
+	txns := make([]string, 0, len(orphans))
+	for txn := range orphans {
+		txns = append(txns, txn)
+	}
+	sort.Strings(txns)
 	var wg stdsync.WaitGroup
 	sem := make(chan struct{}, 32)
-	for txn, account := range orphans {
+	for _, txn := range txns {
+		account := orphans[txn]
 		wg.Add(1)
 		go func(txn, account string) {
 			defer wg.Done()
