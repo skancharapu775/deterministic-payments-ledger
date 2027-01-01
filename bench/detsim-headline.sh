@@ -10,6 +10,7 @@ fi
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 export GOMODCACHE="${GOMODCACHE:-/Users/siddharthkancharapu/go/pkg/mod}"
+export GODEBUG=gctrace=1
 
 STAGE="${STAGE:-stage0}"
 OUT="${OUT:-$ROOT/bench/results/detsim-${STAGE}-headline-$(date -u +%Y%m%dT%H%M%SZ)}"
@@ -22,7 +23,7 @@ restore_index() {
 }
 
 newest_result() {
-  ls -t "$OUT"/*.json | grep -v checker | grep -v stats | head -1
+  ls -t "$1"/*.json | grep -v checker | grep -v stats | grep -v validity | head -1
 }
 
 sustained() {
@@ -77,14 +78,23 @@ run_calvin() {
     exit 1
   fi
   echo "=== $label ==="
+  dest="$OUT/calvin-${payer}-${rate}-s${seed}"
+  mkdir -p "$dest"
+  python3 "$ROOT/bench/detsim-cpu-sample.py" "$dest/cpu-sample.txt" &
+  sampler=$!
   set +e
   RATE="$rate" SEED="$seed" PAYER="$payer" FSYNC_SIM_LATENCY=1ms ESCROW=on \
-    DURATION=15s MAX_DRAIN=20s LABEL="$label" RESULTS_DIR="$OUT" \
-    ./bench/headline-unrepl-run.sh
+    DURATION=15s MAX_DRAIN=20s LABEL="$label" RESULTS_DIR="$dest" \
+    ./bench/headline-unrepl-run.sh >"$dest/harness.log" 2>&1
   rc=$?
   set -e
+  kill "$sampler" 2>/dev/null || true
+  wait "$sampler" 2>/dev/null || true
   restore_index
-  newest="$(newest_result)"
+  cat "$dest/harness.log"
+  newest="$(newest_result "$dest")"
+  python3 "$ROOT/bench/detsim-validity.py" \
+    "$dest/cpu-sample.txt" "$newest" "$dest/validity.json" || true
   append_point "$newest" "$rc"
   if (( rc != 0 )) || ! sustained "$newest"; then
     echo "REGRESSION $label rc=$rc result=$newest" >&2
@@ -104,17 +114,26 @@ run_twopc() {
     exit 1
   fi
   echo "=== $label ==="
+  dest="$OUT/2pc-${payer}-${rate}-s${seed}"
+  mkdir -p "$dest"
+  python3 "$ROOT/bench/detsim-cpu-sample.py" "$dest/cpu-sample.txt" &
+  sampler=$!
   set +e
   MODE=2pc PAYER="$payer" ZIPF_S=1.2 RATE="$rate" SEED="$seed" DURATION=15s \
     CROSS_SHARD_PCT=50 INJECT_DELAY=500us FSYNC=sim FSYNC_SIM_LATENCY=1ms \
     TWOPC_PREPARE=parallel TWOPC_POLICY=wait-die TWOPC_ESCROW=on ESCROW=off \
     HOT_ACCOUNTS=10 HOT_PLACEMENT=hashed RETRY_WINDOW=0s \
     WAIT_MODE=account WAIT_STATS=off MAX_DRAIN=20s COORDINATORS=2 \
-    LABEL="$label" RESULTS_DIR="$OUT" ./bench/run.sh
+    LABEL="$label" RESULTS_DIR="$dest" ./bench/run.sh >"$dest/harness.log" 2>&1
   rc=$?
   set -e
+  kill "$sampler" 2>/dev/null || true
+  wait "$sampler" 2>/dev/null || true
   restore_index
-  newest="$(newest_result)"
+  cat "$dest/harness.log"
+  newest="$(newest_result "$dest")"
+  python3 "$ROOT/bench/detsim-validity.py" \
+    "$dest/cpu-sample.txt" "$newest" "$dest/validity.json" || true
   append_point "$newest" "$rc"
   if (( rc != 0 )) || ! sustained "$newest"; then
     echo "REGRESSION $label rc=$rc result=$newest" >&2

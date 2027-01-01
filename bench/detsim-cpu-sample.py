@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Sample processes above 10% CPU every 100 ms until the parent stops us."""
+"""Sample processes above 10% CPU every 100 ms until the parent stops us.
+
+Used by every Stage verification run. Pair with GODEBUG=gctrace=1.
+"""
 import subprocess
 import sys
 import time
