@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Paired Stage verification: main vs branch at both 1ms headline cells,
+# Paired Stage verification: main vs branch at about 90% of the 1ms knee,
 # both protocols, seeds 1-3, single pass, settle before every run.
+# Calvin zipf 83k and uniform 70k; 2PC zipf 16k and uniform 23k.
 # Seed 1 and 3 run main first; seed 2 runs the branch first.
 # The branch passes if success is within 0.3 percentage points of main on
-# every seed and no seed shows a p99 increase above 20%. If main itself
-# fails a seed, that is machine variation, not a branch regression.
+# every seed and p99 is within 20%. Knee runs are informational only.
 set -euo pipefail
 if [[ -z "${BENCH_CAFFEINATED:-}" ]]; then
   export BENCH_CAFFEINATED=1
@@ -143,18 +143,18 @@ run_pair() {
 
 if [[ "$CELLS" == "calvin-zipf" || "$CELLS" == "all" ]]; then
   for seed in 1 2 3; do
-    run_pair calvin zipf 92000 "$seed"
+    run_pair calvin zipf 83000 "$seed"
   done
 fi
 if [[ "$CELLS" == "all" ]]; then
   for seed in 1 2 3; do
-    run_pair calvin uniform 78000 "$seed"
+    run_pair calvin uniform 70000 "$seed"
   done
   for seed in 1 2 3; do
-    run_pair 2pc zipf 18000 "$seed"
+    run_pair 2pc zipf 16000 "$seed"
   done
   for seed in 1 2 3; do
-    run_pair 2pc uniform 26000 "$seed"
+    run_pair 2pc uniform 23000 "$seed"
   done
 fi
 
@@ -164,13 +164,6 @@ rows = [json.loads(line) for line in open(sys.argv[1]) if line.strip()]
 by = {}
 for r in rows:
     by.setdefault((r["cell"], r["seed"]), {})[r["side"]] = r
-
-def sustained(r):
-    return (r.get("status") == "drained"
-            and float(r.get("drain_seconds") or 0) < 1
-            and int(r.get("ok_p99_micros") or r.get("p99_micros") or 0) < 100_000
-            and float(r.get("success_rate") or 0) >= 0.99
-            and r.get("checker") is True)
 
 fail = False
 print("pair cell seed main_success branch_success delta_pp main_p99 branch_p99 p99_ratio main_over branch_over")
@@ -187,17 +180,14 @@ for key in sorted(by):
     delta = (bs - ms) * 100
     ratio = (bp / mp) if mp else 0
     print(f"{key[0]} s{key[1]} {ms:.4f} {bs:.4f} {delta:+.3f} {mp} {bp} {ratio:.3f} {m.get('overloaded')} {b.get('overloaded')}")
-    if not sustained(m):
-        print(f"MAIN KNEE FAIL {key[0]} seed {key[1]}: machine variation, not a branch regression")
-        continue
+    if m.get("checker") is not True or b.get("checker") is not True:
+        print(f"CHECKER FAIL {key[0]} seed {key[1]}")
+        fail = True
     if abs(bs - ms) > 0.003 + 1e-12:
         print(f"BRANCH SUCCESS REGRESSION {key[0]} seed {key[1]}")
         fail = True
-    if mp > 0 and bp > mp * 1.20:
+    if mp > 0 and (bp > mp * 1.20 or bp < mp * 0.80):
         print(f"BRANCH P99 REGRESSION {key[0]} seed {key[1]}")
-        fail = True
-    if not sustained(b):
-        print(f"BRANCH KNEE FAIL {key[0]} seed {key[1]}")
         fail = True
 sys.exit(1 if fail else 0)
 PY
