@@ -654,5 +654,15 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - What I learned:
 - Status: resolved
 
+## BUG-065: a torn last log record failed recovery
+- Date / milestone: 2027-01-01 / deterministic-sim
+- Symptom: A crash that left a partial last record made Raft, epoch-log, and durable-log replay return an error instead of loading the durable prefix.
+- How it was found: Stage 0 fault-model review. `raftstore.replay`, `epochlog.ReadAll`, and `durablelog.ReadAll` treated a short last read as a hard error.
+- Root cause: Recovery required every record to be complete. A crash can tear the last write, and that incomplete tail is not durable.
+- Fix: replay keeps the durable prefix and truncates the torn tail.
+- Invariant protected: none
+- What I learned:
+- Status: resolved
+
 
 

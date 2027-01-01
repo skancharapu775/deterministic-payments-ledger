@@ -116,11 +116,15 @@ func ReadAll(path string) ([]*pb.Epoch, error) {
 	}
 	defer f.Close()
 	var out []*pb.Epoch
+	var good int64
 	for {
 		var hdr [4]byte
 		_, err := io.ReadFull(f, hdr[:])
 		if err == io.EOF {
 			return out, nil
+		}
+		if err == io.ErrUnexpectedEOF {
+			return out, os.Truncate(path, good)
 		}
 		if err != nil {
 			return nil, err
@@ -131,6 +135,9 @@ func ReadAll(path string) ([]*pb.Epoch, error) {
 		}
 		buf := make([]byte, n)
 		if _, err := io.ReadFull(f, buf); err != nil {
+			if err == io.EOF || err == io.ErrUnexpectedEOF {
+				return out, os.Truncate(path, good)
+			}
 			return nil, err
 		}
 		ep := &pb.Epoch{}
@@ -138,5 +145,6 @@ func ReadAll(path string) ([]*pb.Epoch, error) {
 			return nil, err
 		}
 		out = append(out, ep)
+		good += 4 + int64(n)
 	}
 }

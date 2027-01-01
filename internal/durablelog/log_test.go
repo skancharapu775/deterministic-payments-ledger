@@ -29,3 +29,34 @@ func TestAppendSyncAndNoSyncAreReadable(t *testing.T) {
 		}
 	}
 }
+
+func TestReadAllDiscardsTornLastRecord(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "log")
+	w, err := Create(path, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Append(map[string]string{"txn": "t1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write([]byte(`{"txn":"t2"`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadAll(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0]["txn"] != "t1" {
+		t.Fatalf("got %+v, want the durable prefix", got)
+	}
+}

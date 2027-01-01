@@ -1,6 +1,7 @@
 package raftstore
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -104,5 +105,47 @@ func TestCommitOnlyHardStateDoesNotForceFsync(t *testing.T) {
 	got := st.Stats()
 	if got.Fsyncs != 1 {
 		t.Fatalf("fsyncs %d, want 1 after a commit-only hard state write", got.Fsyncs)
+	}
+}
+
+func TestReplayDiscardsTornLastRecord(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "raft.log")
+	st, err := Open(path, true, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	term, idx := uint64(2), uint64(1)
+	vote := uint64(1)
+	commit := uint64(1)
+	hs := &pb.HardState{Term: &term, Vote: &vote, Commit: &commit}
+	ent := &pb.Entry{Term: &term, Index: &idx, Data: []byte("epoch")}
+	if err := st.Persist([]*pb.Entry{ent}, hs); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write([]byte{kindEntry, 0, 0, 0, 8, 1, 2, 3}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err = Open(path, true, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	last, err := st.LastIndex()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last != 1 {
+		t.Fatalf("last index %d, want 1 after discarding the torn tail", last)
 	}
 }
