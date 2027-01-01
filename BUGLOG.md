@@ -659,7 +659,7 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Symptom: A crash that left a partial last record made Raft, epoch-log, and durable-log replay return an error instead of loading the durable prefix.
 - How it was found: Stage 0 fault-model review. `raftstore.replay`, `epochlog.ReadAll`, and `durablelog.ReadAll` treated a short last read as a hard error.
 - Root cause: Recovery required every record to be complete. A crash can tear the last write, and that incomplete tail is not durable.
-- Fix: replay keeps the durable prefix and truncates the torn tail.
+- Fix: 14961bd7bbbab0eccdb92c06e8a139c54d324b0d. replay keeps the durable prefix and truncates the torn tail.
 - Invariant protected: none
 - What I learned:
 - Status: resolved
