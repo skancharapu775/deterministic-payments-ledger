@@ -445,8 +445,41 @@ func TestAdaptiveCloseRules(t *testing.T) {
 		t.Fatal("high-rate jitter closed the epoch as idle")
 	}
 	s.lastOfferNs.Store(now.Add(-2 * time.Millisecond).UnixNano())
-	if !s.shouldClose(one, now.Add(-2*time.Millisecond), now.Add(-2*time.Millisecond), now.Add(-3*time.Millisecond), 27000, capDur, now) {
-		t.Fatal("high-rate idle gap did not close a quiet epoch")
+	if s.shouldClose(one, now.Add(-2*time.Millisecond), now.Add(-2*time.Millisecond), now.Add(-3*time.Millisecond), 27000, capDur, now) {
+		t.Fatal("high-load epoch closed on the idle gap before the 5ms cap")
+	}
+	s.lastCloseNs.Store(now.Add(-5 * time.Millisecond).UnixNano())
+	if !s.shouldClose(one, now.Add(-4*time.Millisecond), now.Add(-2*time.Millisecond), now.Add(-4*time.Millisecond), 27000, capDur, now) {
+		t.Fatal("high-load epoch did not close 5ms after the previous stamp")
+	}
+}
+
+func TestHighLoadHysteresisKeepsCapOnlyClose(t *testing.T) {
+	s := &Sequencer{cfg: Config{
+		EpochMax:    4096,
+		IdleGap:     200 * time.Microsecond,
+		MinEpochGap: time.Millisecond,
+	}}
+	capDur := 5 * time.Millisecond
+	now := time.Now()
+	batch := make([]pending, 200)
+	for i := range batch {
+		batch[i] = pending{op: &pb.Payment{}}
+	}
+	opened := now.Add(-3 * time.Millisecond)
+	lastClose := now.Add(-4 * time.Millisecond)
+	s.lastCloseNs.Store(now.Add(-4 * time.Millisecond).UnixNano())
+	if s.shouldClose(batch, opened, now, lastClose, 40000, capDur, now) {
+		t.Fatal("high-load size target closed the epoch before the 5ms cap")
+	}
+	if s.shouldClose(batch, opened, now, lastClose, 13000, capDur, now) {
+		t.Fatal("hysteresis left high-load mode before the exit threshold")
+	}
+	if !s.shouldClose(batch, opened, now, lastClose, 11000, capDur, now) {
+		t.Fatal("low-load size target did not close after the rate fell through the exit threshold")
+	}
+	if !s.highLoad(16000) {
+		t.Fatal("rate above the enter threshold did not enter high-load mode")
 	}
 }
 

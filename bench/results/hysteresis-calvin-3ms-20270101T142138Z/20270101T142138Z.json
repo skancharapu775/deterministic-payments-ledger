@@ -1,0 +1,1033 @@
+{
+  "timestamp": "20270101T142138Z",
+  "label": "hysteresis calvin 3ms zipf 62000 s1",
+  "git": {
+    "commit": "4b7b38937f052e8a80a91f4d76be2770ac62fc15",
+    "dirty": false
+  },
+  "machine": {
+    "os": "darwin",
+    "arch": "arm64",
+    "cpu_model": "Apple M5",
+    "num_cpu": 10,
+    "go_version": "go1.27.3"
+  },
+  "power": {
+    "source": "AC Power",
+    "end": "AC Power",
+    "detail": "Now drawing from 'AC Power'\n -InternalBattery-0 (id=23658595)\t100%; charged; 0:00 remaining present: true"
+  },
+  "config": {
+    "num_shards": 4,
+    "accounts_per_shard": 1000,
+    "starting_balance_cents": 10000000,
+    "rate_per_sec": 62000,
+    "duration_sec": 15,
+    "seed": 1,
+    "payer_mode": "zipf",
+    "zipf_s": 1.2,
+    "hot_placement": "hashed",
+    "min_amount_cents": 1,
+    "max_amount_cents": 100,
+    "shard_addrs": [
+      "127.0.0.1:50051",
+      "127.0.0.1:50052",
+      "127.0.0.1:50053",
+      "127.0.0.1:50054"
+    ],
+    "mode": "sequencer",
+    "cross_shard_pct": 50,
+    "epoch_ms": 5,
+    "inject_delay": "500µs",
+    "request_timeout": "15m0s",
+    "max_drain": "20s",
+    "dedupe_epochs": 20000,
+    "escrow": "on",
+    "hot_accounts": 10,
+    "hot_balances": "acct-000872=12146699,acct-001877=5287158,acct-002090=3250220,acct-000592=2301370,acct-000309=1760737,acct-002459=1414741,acct-003889=1175820,acct-003463=1001730,acct-001645=869696,acct-000333=766405",
+    "fsync": "sim",
+    "fsync_sim_latency": "3ms",
+    "wait_mode": "account",
+    "protocol": "sequencer"
+  },
+  "metrics": {
+    "status": "drained",
+    "in_flight": 0,
+    "throughput_ok_per_sec": 61701.53333333333,
+    "drain_seconds": 0.010748625,
+    "p50_micros": 10351,
+    "p99_micros": 16087,
+    "p999_micros": 41759,
+    "ok_p50_micros": 10359,
+    "ok_p99_micros": 15679,
+    "ok_p999_micros": 41791,
+    "scheduled": 930553,
+    "completed": 930553,
+    "ok": 925523,
+    "success_rate": 0.9945946120210241,
+    "lock_conflicts": 0,
+    "rejections_by_reason": {
+      "overloaded": 5030
+    },
+    "started_unix_nano": 1798813303793497000,
+    "timeline": [
+      {
+        "offset_ms": 0,
+        "ok": 5084,
+        "completed": 5562,
+        "p99_micros": 30719
+      },
+      {
+        "offset_ms": 100,
+        "ok": 6177,
+        "completed": 6177,
+        "p99_micros": 14495
+      },
+      {
+        "offset_ms": 200,
+        "ok": 6181,
+        "completed": 6181,
+        "p99_micros": 14407
+      },
+      {
+        "offset_ms": 300,
+        "ok": 6156,
+        "completed": 6156,
+        "p99_micros": 14271
+      },
+      {
+        "offset_ms": 400,
+        "ok": 6198,
+        "completed": 6198,
+        "p99_micros": 15223
+      },
+      {
+        "offset_ms": 500,
+        "ok": 6148,
+        "completed": 6148,
+        "p99_micros": 14159
+      },
+      {
+        "offset_ms": 600,
+        "ok": 6334,
+        "completed": 6334,
+        "p99_micros": 14375
+      },
+      {
+        "offset_ms": 700,
+        "ok": 6389,
+        "completed": 6389,
+        "p99_micros": 14007
+      },
+      {
+        "offset_ms": 800,
+        "ok": 6096,
+        "completed": 6096,
+        "p99_micros": 15031
+      },
+      {
+        "offset_ms": 900,
+        "ok": 6222,
+        "completed": 6222,
+        "p99_micros": 15055
+      },
+      {
+        "offset_ms": 1000,
+        "ok": 6196,
+        "completed": 6196,
+        "p99_micros": 14431
+      },
+      {
+        "offset_ms": 1100,
+        "ok": 6178,
+        "completed": 6178,
+        "p99_micros": 14231
+      },
+      {
+        "offset_ms": 1200,
+        "ok": 4582,
+        "completed": 5860,
+        "p99_micros": 48607
+      },
+      {
+        "offset_ms": 1300,
+        "ok": 6579,
+        "completed": 6579,
+        "p99_micros": 18655
+      },
+      {
+        "offset_ms": 1400,
+        "ok": 6026,
+        "completed": 6026,
+        "p99_micros": 14247
+      },
+      {
+        "offset_ms": 1500,
+        "ok": 6194,
+        "completed": 6194,
+        "p99_micros": 14167
+      },
+      {
+        "offset_ms": 1600,
+        "ok": 6088,
+        "completed": 6088,
+        "p99_micros": 14007
+      },
+      {
+        "offset_ms": 1700,
+        "ok": 6218,
+        "completed": 6218,
+        "p99_micros": 14263
+      },
+      {
+        "offset_ms": 1800,
+        "ok": 6283,
+        "completed": 6283,
+        "p99_micros": 14343
+      },
+      {
+        "offset_ms": 1900,
+        "ok": 6143,
+        "completed": 6143,
+        "p99_micros": 14383
+      },
+      {
+        "offset_ms": 2000,
+        "ok": 6439,
+        "completed": 6439,
+        "p99_micros": 13983
+      },
+      {
+        "offset_ms": 2100,
+        "ok": 6146,
+        "completed": 6146,
+        "p99_micros": 14511
+      },
+      {
+        "offset_ms": 2200,
+        "ok": 6250,
+        "completed": 6250,
+        "p99_micros": 14759
+      },
+      {
+        "offset_ms": 2300,
+        "ok": 6201,
+        "completed": 6201,
+        "p99_micros": 14719
+      },
+      {
+        "offset_ms": 2400,
+        "ok": 6189,
+        "completed": 6189,
+        "p99_micros": 13535
+      },
+      {
+        "offset_ms": 2500,
+        "ok": 6351,
+        "completed": 6351,
+        "p99_micros": 14167
+      },
+      {
+        "offset_ms": 2600,
+        "ok": 6422,
+        "completed": 6422,
+        "p99_micros": 13743
+      },
+      {
+        "offset_ms": 2700,
+        "ok": 6243,
+        "completed": 6243,
+        "p99_micros": 14223
+      },
+      {
+        "offset_ms": 2800,
+        "ok": 5959,
+        "completed": 5959,
+        "p99_micros": 13623
+      },
+      {
+        "offset_ms": 2900,
+        "ok": 6098,
+        "completed": 6098,
+        "p99_micros": 13879
+      },
+      {
+        "offset_ms": 3000,
+        "ok": 6243,
+        "completed": 6243,
+        "p99_micros": 13647
+      },
+      {
+        "offset_ms": 3100,
+        "ok": 6195,
+        "completed": 6195,
+        "p99_micros": 14551
+      },
+      {
+        "offset_ms": 3200,
+        "ok": 6295,
+        "completed": 6295,
+        "p99_micros": 14327
+      },
+      {
+        "offset_ms": 3300,
+        "ok": 6207,
+        "completed": 6207,
+        "p99_micros": 14207
+      },
+      {
+        "offset_ms": 3400,
+        "ok": 6162,
+        "completed": 6162,
+        "p99_micros": 13911
+      },
+      {
+        "offset_ms": 3500,
+        "ok": 6080,
+        "completed": 6080,
+        "p99_micros": 14983
+      },
+      {
+        "offset_ms": 3600,
+        "ok": 6183,
+        "completed": 6183,
+        "p99_micros": 14295
+      },
+      {
+        "offset_ms": 3700,
+        "ok": 6228,
+        "completed": 6228,
+        "p99_micros": 13783
+      },
+      {
+        "offset_ms": 3800,
+        "ok": 6325,
+        "completed": 6325,
+        "p99_micros": 14887
+      },
+      {
+        "offset_ms": 3900,
+        "ok": 6126,
+        "completed": 6126,
+        "p99_micros": 14231
+      },
+      {
+        "offset_ms": 4000,
+        "ok": 6047,
+        "completed": 6047,
+        "p99_micros": 13143
+      },
+      {
+        "offset_ms": 4100,
+        "ok": 6070,
+        "completed": 6070,
+        "p99_micros": 13839
+      },
+      {
+        "offset_ms": 4200,
+        "ok": 6167,
+        "completed": 6167,
+        "p99_micros": 14079
+      },
+      {
+        "offset_ms": 4300,
+        "ok": 6306,
+        "completed": 6306,
+        "p99_micros": 13655
+      },
+      {
+        "offset_ms": 4400,
+        "ok": 6340,
+        "completed": 6340,
+        "p99_micros": 13911
+      },
+      {
+        "offset_ms": 4500,
+        "ok": 6175,
+        "completed": 6175,
+        "p99_micros": 13647
+      },
+      {
+        "offset_ms": 4600,
+        "ok": 6169,
+        "completed": 6169,
+        "p99_micros": 13359
+      },
+      {
+        "offset_ms": 4700,
+        "ok": 6176,
+        "completed": 6176,
+        "p99_micros": 13999
+      },
+      {
+        "offset_ms": 4800,
+        "ok": 6052,
+        "completed": 6052,
+        "p99_micros": 13815
+      },
+      {
+        "offset_ms": 4900,
+        "ok": 6432,
+        "completed": 6432,
+        "p99_micros": 14303
+      },
+      {
+        "offset_ms": 5000,
+        "ok": 6174,
+        "completed": 6174,
+        "p99_micros": 13527
+      },
+      {
+        "offset_ms": 5100,
+        "ok": 6191,
+        "completed": 6191,
+        "p99_micros": 13871
+      },
+      {
+        "offset_ms": 5200,
+        "ok": 6105,
+        "completed": 6105,
+        "p99_micros": 13615
+      },
+      {
+        "offset_ms": 5300,
+        "ok": 6020,
+        "completed": 6020,
+        "p99_micros": 14055
+      },
+      {
+        "offset_ms": 5400,
+        "ok": 6477,
+        "completed": 6477,
+        "p99_micros": 14119
+      },
+      {
+        "offset_ms": 5500,
+        "ok": 6033,
+        "completed": 6033,
+        "p99_micros": 13679
+      },
+      {
+        "offset_ms": 5600,
+        "ok": 6208,
+        "completed": 6208,
+        "p99_micros": 14047
+      },
+      {
+        "offset_ms": 5700,
+        "ok": 6116,
+        "completed": 6116,
+        "p99_micros": 14167
+      },
+      {
+        "offset_ms": 5800,
+        "ok": 6239,
+        "completed": 6239,
+        "p99_micros": 13951
+      },
+      {
+        "offset_ms": 5900,
+        "ok": 6054,
+        "completed": 6054,
+        "p99_micros": 15127
+      },
+      {
+        "offset_ms": 6000,
+        "ok": 6552,
+        "completed": 6552,
+        "p99_micros": 14127
+      },
+      {
+        "offset_ms": 6100,
+        "ok": 6033,
+        "completed": 6033,
+        "p99_micros": 13727
+      },
+      {
+        "offset_ms": 6200,
+        "ok": 5939,
+        "completed": 5939,
+        "p99_micros": 13815
+      },
+      {
+        "offset_ms": 6300,
+        "ok": 6232,
+        "completed": 6232,
+        "p99_micros": 14407
+      },
+      {
+        "offset_ms": 6400,
+        "ok": 6143,
+        "completed": 6143,
+        "p99_micros": 14095
+      },
+      {
+        "offset_ms": 6500,
+        "ok": 6327,
+        "completed": 6331,
+        "p99_micros": 18703
+      },
+      {
+        "offset_ms": 6600,
+        "ok": 6050,
+        "completed": 6050,
+        "p99_micros": 14263
+      },
+      {
+        "offset_ms": 6700,
+        "ok": 3998,
+        "completed": 6466,
+        "p99_micros": 48031
+      },
+      {
+        "offset_ms": 6800,
+        "ok": 6258,
+        "completed": 6303,
+        "p99_micros": 21439
+      },
+      {
+        "offset_ms": 6900,
+        "ok": 6274,
+        "completed": 6274,
+        "p99_micros": 14791
+      },
+      {
+        "offset_ms": 7000,
+        "ok": 5986,
+        "completed": 5986,
+        "p99_micros": 13919
+      },
+      {
+        "offset_ms": 7100,
+        "ok": 6327,
+        "completed": 6327,
+        "p99_micros": 15271
+      },
+      {
+        "offset_ms": 7200,
+        "ok": 6150,
+        "completed": 6150,
+        "p99_micros": 14247
+      },
+      {
+        "offset_ms": 7300,
+        "ok": 6046,
+        "completed": 6046,
+        "p99_micros": 14279
+      },
+      {
+        "offset_ms": 7400,
+        "ok": 5590,
+        "completed": 6347,
+        "p99_micros": 38079
+      },
+      {
+        "offset_ms": 7500,
+        "ok": 6031,
+        "completed": 6031,
+        "p99_micros": 14215
+      },
+      {
+        "offset_ms": 7600,
+        "ok": 6260,
+        "completed": 6260,
+        "p99_micros": 15519
+      },
+      {
+        "offset_ms": 7700,
+        "ok": 6117,
+        "completed": 6117,
+        "p99_micros": 14903
+      },
+      {
+        "offset_ms": 7800,
+        "ok": 6150,
+        "completed": 6150,
+        "p99_micros": 14343
+      },
+      {
+        "offset_ms": 7900,
+        "ok": 6205,
+        "completed": 6205,
+        "p99_micros": 14423
+      },
+      {
+        "offset_ms": 8000,
+        "ok": 6405,
+        "completed": 6405,
+        "p99_micros": 13623
+      },
+      {
+        "offset_ms": 8100,
+        "ok": 6280,
+        "completed": 6280,
+        "p99_micros": 13743
+      },
+      {
+        "offset_ms": 8200,
+        "ok": 6165,
+        "completed": 6165,
+        "p99_micros": 13823
+      },
+      {
+        "offset_ms": 8300,
+        "ok": 6082,
+        "completed": 6082,
+        "p99_micros": 13519
+      },
+      {
+        "offset_ms": 8400,
+        "ok": 6195,
+        "completed": 6195,
+        "p99_micros": 14615
+      },
+      {
+        "offset_ms": 8500,
+        "ok": 6258,
+        "completed": 6258,
+        "p99_micros": 14871
+      },
+      {
+        "offset_ms": 8600,
+        "ok": 6245,
+        "completed": 6245,
+        "p99_micros": 13743
+      },
+      {
+        "offset_ms": 8700,
+        "ok": 6091,
+        "completed": 6091,
+        "p99_micros": 13655
+      },
+      {
+        "offset_ms": 8800,
+        "ok": 6433,
+        "completed": 6433,
+        "p99_micros": 13575
+      },
+      {
+        "offset_ms": 8900,
+        "ok": 5842,
+        "completed": 5842,
+        "p99_micros": 13671
+      },
+      {
+        "offset_ms": 9000,
+        "ok": 6536,
+        "completed": 6536,
+        "p99_micros": 14519
+      },
+      {
+        "offset_ms": 9100,
+        "ok": 6078,
+        "completed": 6078,
+        "p99_micros": 13479
+      },
+      {
+        "offset_ms": 9200,
+        "ok": 6106,
+        "completed": 6106,
+        "p99_micros": 14375
+      },
+      {
+        "offset_ms": 9300,
+        "ok": 6154,
+        "completed": 6154,
+        "p99_micros": 13799
+      },
+      {
+        "offset_ms": 9400,
+        "ok": 6531,
+        "completed": 6531,
+        "p99_micros": 13919
+      },
+      {
+        "offset_ms": 9500,
+        "ok": 6191,
+        "completed": 6191,
+        "p99_micros": 13591
+      },
+      {
+        "offset_ms": 9600,
+        "ok": 6096,
+        "completed": 6096,
+        "p99_micros": 13655
+      },
+      {
+        "offset_ms": 9700,
+        "ok": 6094,
+        "completed": 6094,
+        "p99_micros": 13335
+      },
+      {
+        "offset_ms": 9800,
+        "ok": 6010,
+        "completed": 6010,
+        "p99_micros": 13327
+      },
+      {
+        "offset_ms": 9900,
+        "ok": 6458,
+        "completed": 6458,
+        "p99_micros": 13655
+      },
+      {
+        "offset_ms": 10000,
+        "ok": 5969,
+        "completed": 5969,
+        "p99_micros": 14615
+      },
+      {
+        "offset_ms": 10100,
+        "ok": 6116,
+        "completed": 6116,
+        "p99_micros": 15895
+      },
+      {
+        "offset_ms": 10200,
+        "ok": 6101,
+        "completed": 6101,
+        "p99_micros": 15511
+      },
+      {
+        "offset_ms": 10300,
+        "ok": 6511,
+        "completed": 6511,
+        "p99_micros": 14455
+      },
+      {
+        "offset_ms": 10400,
+        "ok": 6130,
+        "completed": 6130,
+        "p99_micros": 13879
+      },
+      {
+        "offset_ms": 10500,
+        "ok": 6250,
+        "completed": 6250,
+        "p99_micros": 13839
+      },
+      {
+        "offset_ms": 10600,
+        "ok": 6137,
+        "completed": 6137,
+        "p99_micros": 14919
+      },
+      {
+        "offset_ms": 10700,
+        "ok": 5915,
+        "completed": 5915,
+        "p99_micros": 13439
+      },
+      {
+        "offset_ms": 10800,
+        "ok": 6268,
+        "completed": 6268,
+        "p99_micros": 14007
+      },
+      {
+        "offset_ms": 10900,
+        "ok": 6254,
+        "completed": 6254,
+        "p99_micros": 13591
+      },
+      {
+        "offset_ms": 11000,
+        "ok": 6240,
+        "completed": 6240,
+        "p99_micros": 15399
+      },
+      {
+        "offset_ms": 11100,
+        "ok": 6305,
+        "completed": 6305,
+        "p99_micros": 15207
+      },
+      {
+        "offset_ms": 11200,
+        "ok": 6247,
+        "completed": 6247,
+        "p99_micros": 15151
+      },
+      {
+        "offset_ms": 11300,
+        "ok": 6216,
+        "completed": 6216,
+        "p99_micros": 13959
+      },
+      {
+        "offset_ms": 11400,
+        "ok": 6014,
+        "completed": 6014,
+        "p99_micros": 14511
+      },
+      {
+        "offset_ms": 11500,
+        "ok": 6050,
+        "completed": 6050,
+        "p99_micros": 13247
+      },
+      {
+        "offset_ms": 11600,
+        "ok": 6292,
+        "completed": 6292,
+        "p99_micros": 13615
+      },
+      {
+        "offset_ms": 11700,
+        "ok": 6350,
+        "completed": 6350,
+        "p99_micros": 13463
+      },
+      {
+        "offset_ms": 11800,
+        "ok": 5805,
+        "completed": 5805,
+        "p99_micros": 15575
+      },
+      {
+        "offset_ms": 11900,
+        "ok": 6160,
+        "completed": 6160,
+        "p99_micros": 14175
+      },
+      {
+        "offset_ms": 12000,
+        "ok": 6533,
+        "completed": 6533,
+        "p99_micros": 13967
+      },
+      {
+        "offset_ms": 12100,
+        "ok": 6179,
+        "completed": 6179,
+        "p99_micros": 13927
+      },
+      {
+        "offset_ms": 12200,
+        "ok": 6314,
+        "completed": 6314,
+        "p99_micros": 14863
+      },
+      {
+        "offset_ms": 12300,
+        "ok": 6287,
+        "completed": 6287,
+        "p99_micros": 14519
+      },
+      {
+        "offset_ms": 12400,
+        "ok": 6163,
+        "completed": 6163,
+        "p99_micros": 14143
+      },
+      {
+        "offset_ms": 12500,
+        "ok": 6197,
+        "completed": 6197,
+        "p99_micros": 13863
+      },
+      {
+        "offset_ms": 12600,
+        "ok": 6281,
+        "completed": 6281,
+        "p99_micros": 14031
+      },
+      {
+        "offset_ms": 12700,
+        "ok": 6455,
+        "completed": 6455,
+        "p99_micros": 13871
+      },
+      {
+        "offset_ms": 12800,
+        "ok": 6250,
+        "completed": 6250,
+        "p99_micros": 14559
+      },
+      {
+        "offset_ms": 12900,
+        "ok": 6155,
+        "completed": 6155,
+        "p99_micros": 14631
+      },
+      {
+        "offset_ms": 13000,
+        "ok": 6068,
+        "completed": 6068,
+        "p99_micros": 13751
+      },
+      {
+        "offset_ms": 13100,
+        "ok": 6265,
+        "completed": 6265,
+        "p99_micros": 14423
+      },
+      {
+        "offset_ms": 13200,
+        "ok": 6351,
+        "completed": 6351,
+        "p99_micros": 15391
+      },
+      {
+        "offset_ms": 13300,
+        "ok": 6225,
+        "completed": 6225,
+        "p99_micros": 13511
+      },
+      {
+        "offset_ms": 13400,
+        "ok": 6423,
+        "completed": 6423,
+        "p99_micros": 14071
+      },
+      {
+        "offset_ms": 13500,
+        "ok": 6146,
+        "completed": 6146,
+        "p99_micros": 14311
+      },
+      {
+        "offset_ms": 13600,
+        "ok": 6067,
+        "completed": 6067,
+        "p99_micros": 14463
+      },
+      {
+        "offset_ms": 13700,
+        "ok": 6119,
+        "completed": 6119,
+        "p99_micros": 13943
+      },
+      {
+        "offset_ms": 13800,
+        "ok": 6406,
+        "completed": 6406,
+        "p99_micros": 14215
+      },
+      {
+        "offset_ms": 13900,
+        "ok": 6289,
+        "completed": 6289,
+        "p99_micros": 14807
+      },
+      {
+        "offset_ms": 14000,
+        "ok": 6199,
+        "completed": 6199,
+        "p99_micros": 14303
+      },
+      {
+        "offset_ms": 14100,
+        "ok": 6187,
+        "completed": 6187,
+        "p99_micros": 14239
+      },
+      {
+        "offset_ms": 14200,
+        "ok": 6068,
+        "completed": 6068,
+        "p99_micros": 13439
+      },
+      {
+        "offset_ms": 14300,
+        "ok": 6377,
+        "completed": 6377,
+        "p99_micros": 13895
+      },
+      {
+        "offset_ms": 14400,
+        "ok": 6272,
+        "completed": 6272,
+        "p99_micros": 13855
+      },
+      {
+        "offset_ms": 14500,
+        "ok": 6208,
+        "completed": 6208,
+        "p99_micros": 13767
+      },
+      {
+        "offset_ms": 14600,
+        "ok": 6191,
+        "completed": 6191,
+        "p99_micros": 14567
+      },
+      {
+        "offset_ms": 14700,
+        "ok": 6140,
+        "completed": 6140,
+        "p99_micros": 13975
+      },
+      {
+        "offset_ms": 14800,
+        "ok": 6160,
+        "completed": 6160,
+        "p99_micros": 13527
+      },
+      {
+        "offset_ms": 14900,
+        "ok": 6034,
+        "completed": 6034,
+        "p99_micros": 14351
+      },
+      {
+        "offset_ms": 15000,
+        "ok": 901,
+        "completed": 901,
+        "p99_micros": 14847
+      }
+    ]
+  },
+  "checker": {
+    "pass": true,
+    "invariants": [
+      {
+        "id": "I1",
+        "pass": true,
+        "detail": "all 4030 balances \u003e= 0"
+      },
+      {
+        "id": "I2",
+        "pass": true,
+        "detail": "total 39929974576 cents"
+      },
+      {
+        "id": "ACCOUNTS",
+        "pass": true,
+        "detail": "4000 accounts"
+      },
+      {
+        "id": "I3",
+        "pass": true,
+        "detail": "replay matches dump: 4000 balances, 30 slices, 925523 idempotency keys"
+      },
+      {
+        "id": "I5",
+        "pass": true,
+        "detail": "0 keys seen again, 0 duplicate occurrences, none applied twice within the 20s window"
+      },
+      {
+        "id": "I6",
+        "pass": true,
+        "detail": "9652 applied terms, none decreased"
+      }
+    ],
+    "expected_total_cents": 39929974576,
+    "actual_total_cents": 39929974576,
+    "accounts": 4000,
+    "escrow": {
+      "epochs": 2413,
+      "promotes": 10,
+      "rebalances": 346,
+      "reads": 0,
+      "transfers": 925523,
+      "applied": 925523,
+      "duplicates": 0,
+      "rejected": 0,
+      "slice_insufficient": 0,
+      "false_rejections": 0,
+      "false_rejection_rate": 0
+    }
+  }
+}

@@ -2,7 +2,20 @@
 
 A sharded in-memory payments ledger in Go. Milestone 1 is same-shard transfers. Milestone 2 adds cross-shard transfers two ways: a Calvin-style sequencer with deterministic shard execution, and a two-phase commit (2PC) baseline. Both modes share one open-loop load generator and checker.
 
-**Headline.** Unreplicated Calvin **wait-account** with escrow on, hashed Zipf 1.2 or uniform, sized hot balances, 50% cross-shard, 500µs delay, retries off, and simulated fsync. Highest rate that all three seeds sustained, single pass, 15s. Sustained means status drained, drain < 1s, p99 < 100ms, and success ≥ 0.99. The strongest **2PC** variant is parallel wait-die. Calvin used one load generator at every measured rate; a second generator was not required. Sources: `bench/results/headline-calvin-20261231T164940Z/points.jsonl`, `bench/results/headline-2pc-20261231T134634Z/points.jsonl`, `bench/results/headline-2pc-rest-20261231T160509Z/points.jsonl`, `bench/results/headline-2pc-escrow-off-20261231T235051Z/points.jsonl`. Drivers: `bench/headline-calvin-knee.sh`, `bench/headline-2pc-knee.sh`, `bench/headline-unrepl-run.sh`, `bench/headline-unrepl-dual.sh`, `bench/headline-settle.sh`, `bench/headline-calvin-fixed.sh`.
+**Headline.** Unreplicated Calvin **wait-account** with escrow on, hashed Zipf 1.2 or uniform, sized hot balances, 50% cross-shard, 500µs delay, retries off, and simulated fsync. Highest rate that all three seeds sustained, single pass, 15s. Sustained means status drained, drain < 1s, p99 < 100ms, and success ≥ 0.99. The strongest **2PC** variant is parallel wait-die. Calvin used one load generator at every measured rate; a second generator was not required. Sim 1ms Calvin sources: `bench/results/hysteresis-calvin-20270101T051325Z/points.jsonl`. Sim 3ms Calvin sources: `bench/results/hysteresis-calvin-3ms-20270101T142138Z/points.jsonl`. 2PC sources: `bench/results/headline-2pc-20261231T134634Z/points.jsonl`, `bench/results/headline-2pc-rest-20261231T160509Z/points.jsonl`, `bench/results/headline-2pc-escrow-off-20261231T235051Z/points.jsonl`. Drivers: `bench/hysteresis-calvin-knee.sh`, `bench/hysteresis-calvin-3ms-knee.sh`, `bench/headline-calvin-knee.sh`, `bench/headline-2pc-knee.sh`, `bench/headline-unrepl-run.sh`, `bench/headline-unrepl-dual.sh`, `bench/headline-settle.sh`, `bench/hysteresis-fixed-knee.sh`.
+
+| sim fsync | payer | Calvin wait-account escrow on | wait-die 2PC escrow on | Calvin / 2PC |
+|---|---|---:|---:|---:|
+| 1ms | Zipf | 92k/s | 18k/s | 5.11 |
+| 1ms | uniform | 78k/s | 26k/s | 3.00 |
+| 3ms | Zipf | 76k/s | 8k/s | 9.50 |
+| 3ms | uniform | 64k/s | 24k/s | 2.67 |
+
+Wait-die 2PC with escrow off, Zipf, sim 1ms: **1k/s** on all three seeds. 2k/s seed 1 drained with drain 9.22s and p99 12.5s.
+
+The Calvin cells use the high-load close rule now shipped as the default. Below 15k measured arrivals per second, idle and size closes still apply. At or above 15k/s, those early closes stay off and the epoch closes 5ms after the previous close stamp. The mode turns off only below 12k/s. Epoch boundaries are still chosen by the sequencer and written to the log. Sim 1ms Zipf sustained 92k/s on seeds 1–3 and failed 94k/s seed 1 (success 0.9894). Sim 1ms uniform sustained 78k/s on seeds 1–3 and failed 80k/s seed 1 (success 0.9890). Sim 3ms Zipf sustained 76k/s on seeds 1–3 and failed 78k/s seed 1 (success 0.9852). Sim 3ms uniform sustained 64k/s on seeds 1–3; 66k/s seed 2 failed (success 0.9890). A fixed 5ms uniform 1ms sweep sustained 80k/s on seeds 1–3 and failed 82k/s seed 1 (success 0.9833). Source: `bench/results/hysteresis-fixed-20270101T111313Z/points.jsonl`.
+
+**Superseded headline (adaptive epochs before high-load hysteresis).** These numbers used idle and size closes at every load. Calvin uniform sim 1ms sustained 42k/s. Some of those epochs closed in about 2.3ms. A fixed 5ms control on that tree sustained uniform 1ms through 50k/s.
 
 | sim fsync | payer | Calvin wait-account escrow on | wait-die 2PC escrow on | Calvin / 2PC |
 |---|---|---:|---:|---:|
@@ -11,11 +24,7 @@ A sharded in-memory payments ledger in Go. Milestone 1 is same-shard transfers. 
 | 3ms | Zipf | 62k/s | 8k/s | 7.75 |
 | 3ms | uniform | 66k/s | 24k/s | 2.75 |
 
-Wait-die 2PC with escrow off, Zipf, sim 1ms: **1k/s** on all three seeds. 2k/s seed 1 drained with drain 9.22s and p99 12.5s.
-
-**Calvin uniform 1ms versus 3ms.** Adaptive Calvin uniform sustained 42k/s at sim 1ms and 66k/s at sim 3ms. At 40k/s seed 1 the 1ms run closed 195 epochs/s with 199 payments/epoch and 19.4k cross-shard payments/s. Each shard waited 1.63ms per epoch for remote decisions (1.91 waits/epoch). Sequencer CPU was 20.4s over the 15s run (133% of one core); each shard used 4.7s (about 30%). The 3ms run closed 161 epochs/s with 246 payments/epoch and 19.8k cross-shard payments/s, waited 2.01ms per epoch (2.37 waits/epoch), and used similar CPU (sequencer 20.2s, shards 4.4s). Zipf at 40k/s and sim 1ms closed 199 epochs/s, waited 1.07ms per epoch, and used less shard CPU (about 24%). CPU is not the difference. The 3ms path closes less often because the minimum epoch gap equals the 3ms fsync and is applied after the previous close returns, so epochs last about 6.1ms. Diagnostic source: `bench/results/headline-calvin-anomaly-20270101T000545Z/points.jsonl`.
-
-A control with adaptive size and idle closes off, and with each epoch closing 5ms after the previous close stamp, sustained Calvin uniform sim 1ms at 42k/s, 46k/s, and 50k/s on seeds 1–3. Those epochs closed every 5.04ms. Adaptive 1ms uniform at 42k/s closed some epochs in about 2.3ms, even though the median gap stayed near 5.0ms. Known limitation: adaptive epochs close too often at high load with fast syncs, understating Calvin's uniform 1 ms rate. The headline keeps the measured adaptive rate of 42k/s. Control source: `bench/results/headline-calvin-fixed5-20270101T002459Z/points.jsonl`.
+Superseded Calvin source: `bench/results/headline-calvin-20261231T164940Z/points.jsonl`. Fixed 5ms control: `bench/results/headline-calvin-fixed5-20270101T002459Z/points.jsonl`. Diagnostic source: `bench/results/headline-calvin-anomaly-20270101T000545Z/points.jsonl`.
 
 **Superseded headline (Milestone 3).** These earlier numbers used a 2PC path that still scanned the whole idempotency-key map on every commit, with a 4000-commit window. Calvin Zipf was reported at the single load generator's 40k/s cap.
 
@@ -598,7 +607,7 @@ PHASE=calvin-faults ./bench/e4.sh   # replica kill and SIGSTOP leader
 
 Milestone 3's 2PC also had that O(n) key scan, with the smaller 4000-commit window. The headline table at the top of this file is the remasurement on current main after that fix. Milestone 3 also reported Calvin Zipf at the single load generator's 40k/s cap; the remasurement stepped Calvin up until a seed failed, and one generator offered every rate that ran.
 
-**Low-load latency, adaptive Calvin against 2PC.** Adaptive Calvin numbers stay as measured on `0145007` (`bench/results/m5-adaptive-lowload-20261229T175329Z`, dirty false, 10s). The Calvin path was not changed. 2PC was rerun on current code (`bench/results/m5-2pc-knee-20261231T041239Z`, commit `565656c`, dirty false) with the Milestone 3 headline config: parallel wait-die, escrow on, wait-account, hashed Zipf 1.2 or uniform, 50% cross-shard, 500µs delay, sim 1ms fsync, retries off, 15s, max-drain 20s, seeds 1–3, single pass. Latencies are successful-payment p50/p99 in milliseconds. Every 2PC run drained and passed the checker, including ATOMIC.
+**Low-load latency, adaptive Calvin against 2PC.** Adaptive Calvin numbers stay as measured on `0145007` (`bench/results/m5-adaptive-lowload-20261229T175329Z`, dirty false, 10s). After the high-load close rule, the same 18 points were rerun on `e7d38d9` (`bench/results/hysteresis-lowload-20270101T032555Z`, dirty false, 10s). No rerun was more than 10% slower than the earlier adaptive p50 or p99. Zipf 5k/s seed 1 p99 was 5.32ms versus 6.03ms, and uniform 10k/s seed 1 p99 was 6.71ms versus 9.82ms, both faster by more than 10%. 2PC was rerun on current code (`bench/results/m5-2pc-knee-20261231T041239Z`, commit `565656c`, dirty false) with the Milestone 3 headline config: parallel wait-die, escrow on, wait-account, hashed Zipf 1.2 or uniform, 50% cross-shard, 500µs delay, sim 1ms fsync, retries off, 15s, max-drain 20s, seeds 1–3, single pass. Latencies are successful-payment p50/p99 in milliseconds. Every 2PC run drained and passed the checker, including ATOMIC.
 
 | payer | rate | seed | adaptive Calvin p50/p99 | 2PC p50/p99 |
 |---|---:|---:|---:|---:|
@@ -703,6 +712,8 @@ Recheck after the time-based dedupe and admission change, dirty tree on `22437a8
 | uniform | 24k/s | 3 | 24037.8 | 39.4ms | 0.9997 | 62 |
 
 **E4 and the failover tradeoff.** 2PC code changed, so E4 was rerun (`bench/results/e4-adaptive-dedupe-20261231T053712Z`, commit `565656c`, dirty false). All 12 runs drained and passed the checker. Every 2PC run also passed ATOMIC. 2PC ok p99 was 0.072–0.075s. Calvin ok p99 on the kill runs was 0.89–2.03s. Calvin-only faults stay as measured on `4702c75` (`bench/results/e4-calvin-adaptive-merge-20261230T190332Z`): shard-replica kill ok p99 9.92ms, stop-leader for 5s ok p99 2078.72ms.
+
+E4 was rerun after the high-load close rule (`bench/results/e4-hysteresis-20270101T125411Z`, commit `a3e20b8`, dirty false). All 12 runs drained and passed the checker. Every 2PC run also passed ATOMIC. 2PC ok p99 was 0.073–0.076s. Calvin ok p99 on the kill runs was 1.00–2.11s. Calvin-only faults (`bench/results/e4-calvin-hysteresis-20270101T131456Z`, commit `a3e20b8`, dirty false) drained and passed the checker: shard-replica kill ok p99 9.24ms, stop-leader for 5s ok p99 2077.70ms.
 
 Calvin pays the Milestone 4 election timeout of 1s when the sequencer leader is killed: the kill-run p99 sits near that timeout, and a 5s `SIGSTOP` of the leader raises p99 to about 2.08s. 2PC coordinator restart stays near 72ms on the same 2k/s kill suite. Adaptive Calvin is faster at low load with no fault; replicated Calvin failover waits for that 1s election.
 
