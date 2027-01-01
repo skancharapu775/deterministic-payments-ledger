@@ -172,6 +172,12 @@ const DefaultIdleGap = 200 * time.Microsecond
 // open until the size target or the 5ms cap.
 const highRateIdle = 15000
 
+// highLoadEnter is the offered rate at which idle and size closes turn off.
+// Above it, epochs close at the 5ms cap so a fast fsync cannot emit a short
+// epoch. highLoadExit is lower so the mode does not flip every epoch.
+const highLoadEnter = 15000
+const highLoadExit = 12000
+
 // highRateIdleGap is long enough to ignore replicated scheduling pauses and
 // still shorter than the 5ms epoch cap.
 const highRateIdleGap = 2 * time.Millisecond
@@ -262,6 +268,10 @@ type Sequencer struct {
 	outstanding atomic.Int64
 	waitingN    atomic.Int64
 	lastCloseNs atomic.Int64
+
+	// capOnly is set by the epoch loop while the offered rate is high.
+	// Idle and size closes stay off until the rate falls through highLoadExit.
+	capOnly bool
 
 	// offers records every Submit arrival, including payments admission
 	// rejects. The size target uses this rate so a burst of overloaded
@@ -1097,10 +1107,19 @@ func (s *Sequencer) shouldClose(batch []pending, opened, lastArrival, lastClose 
 	if s.cfg.FixedEpochs {
 		return s.fixedCapDue(opened, capDur, now)
 	}
+	capDue := !opened.IsZero() && now.Sub(opened) >= capDur
+	target := sizeTarget(rate, capDur, s.cfg.EpochMax)
+	sizeDue := target >= 2 && len(batch) >= target
+	if s.highLoad(rate) {
+		// Size target is offered-rate times the 5ms cap, so the two
+		// closes name the same batch. Waiting for the cap stops the
+		// size target from firing early on payments queued during fsync.
+		return capDue
+	}
 	// A size target of 1 would close every payment as its own epoch before
 	// the arrival-rate estimate has seen the load. Low load closes on the
 	// idle gap instead.
-	if target := sizeTarget(rate, capDur, s.cfg.EpochMax); target >= 2 && len(batch) >= target {
+	if sizeDue {
 		return true
 	}
 	// Idle means no Submit has arrived for the idle gap. Dequeue time is
@@ -1110,10 +1129,20 @@ func (s *Sequencer) shouldClose(batch []pending, opened, lastArrival, lastClose 
 	if s.idleDue(rate, now) {
 		return true
 	}
-	if !opened.IsZero() && now.Sub(opened) >= capDur {
-		return true
+	return capDue
+}
+
+// highLoad reports whether idle and size closes are suppressed. The epoch
+// loop is the only caller, so the mode bit needs no lock.
+func (s *Sequencer) highLoad(rate float64) bool {
+	if s.capOnly {
+		if rate > 0 && rate < highLoadExit {
+			s.capOnly = false
+		}
+	} else if rate >= highLoadEnter {
+		s.capOnly = true
 	}
-	return false
+	return s.capOnly
 }
 
 // fixedCapDue closes a fixed epoch EpochMs after the previous close stamp.
@@ -1153,7 +1182,7 @@ func (s *Sequencer) nextCloseWait(batch []pending, opened, lastArrival, lastClos
 			wait = left
 		}
 	}
-	if !s.cfg.FixedEpochs {
+	if !s.cfg.FixedEpochs && !s.highLoad(rate) {
 		if last := s.lastOfferNs.Load(); last != 0 {
 			idleLeft := s.idleGap(rate) - time.Duration(now.UnixNano()-last)
 			if idleLeft < wait {

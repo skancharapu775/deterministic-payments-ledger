@@ -624,3 +624,14 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - What I learned:
 - Status: resolved
 
+## BUG-062: adaptive epochs closed early at high load with fast syncs
+- Date / milestone: 2026-12-31 / adaptive-epoch-hysteresis
+- Symptom: Calvin uniform sim 1ms sustained 42k/s. The same path with fixed 5ms epochs sustained at least 50k/s. At 42k/s some adaptive epochs closed in about 2.3ms, even though the median gap stayed near 5.0ms.
+- How it was found: Headline remeasurement and the fixed-epoch control on PR #10, `bench/results/headline-calvin-fixed5-20270101T002459Z`.
+- Root cause: At high load the size target is about one 5ms batch. Payments that queued during the previous 1ms fsync filled that target before the epoch had been open for 5ms, so some epochs closed early and raised the epoch rate. The 3ms path could not close that early because the minimum gap is applied after the longer fsync.
+- Fix: Above 15k offered arrivals per second, idle and size closes stay off and the epoch closes at the 5ms cap. The mode turns off only below 12k/s, so it does not flip every epoch. Epoch boundaries are still chosen by the sequencer and written to the log.
+- Invariant protected: none
+- What I learned:
+- Status: resolved
+
+
