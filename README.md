@@ -483,6 +483,22 @@ With hashed hot accounts, Zipf 1.2, 50% cross-shard and 500us injected delay, se
 - **BUG-017**: the sequencer logged and executed client attempts whose context had already expired. Unsequenced canceled attempts are dropped, and `bench/e2.sh` defaults retries off.
 - **BUG-018**: hashed 45k/50k runs lasted about 35 minutes because the host slept, not because `--max-drain` failed. `bench/run.sh` now enforces a wall-clock cap.
 
+## Verification notes
+
+### Stage 0 (deterministic simulation)
+
+Stage 0 is accepted on code evidence. The unreplicated Calvin load path versus main is unchanged except that `loadgen.Run` constructs the retry RNG even when retries are off. That RNG is unused on the headline path. Compiled files that differ from main on the unreplicated Calvin binaries are `internal/durablelog/log.go`, `internal/shard/twopc.go`, `internal/env/clock.go`, `internal/env/env.go`, `internal/env/rand.go`, `internal/epochlog/log.go`, `internal/raftseq/node.go`, `internal/raftstore/store.go`, and `internal/loadgen/loadgen.go`. Of those, only the unused retry RNG in `internal/loadgen/loadgen.go` runs during load. `go test ./...`, E4, and Calvin-only faults passed.
+
+Paired measurement on this laptop was dominated by `mediaanalysisd`, Chrome, and WindowServer (`bench/results/detsim-stage0-aa-20270101T223957Z`). Quiet main runs in that suite were 0.997–0.998 success at about 13 ms p99.
+
+### Later stages
+
+Every later stage runs the functional checks: `go test ./...`, E4, Calvin-only faults, and the checker including ATOMIC.
+
+Performance checks run only when a stage changes code that runs during load on a measured path. Those checks are paired main versus branch, with CPU sampling and `GODEBUG=gctrace=1`. A run is invalid if any outside process stays above 50% CPU for more than 1 s during load. Invalid runs are kept and repeated. Each side gets at most 3 attempts. Only valid pairs are compared. If a cell has fewer than 2 valid pairs, the report lists the raw numbers and does not give a pass/fail verdict.
+
+Stage 1 changes the Raft sequencer, which is on the replicated path only. Its checks are the functional set plus paired replicated sustain at about 90% of the replicated knee: Calvin zipf 24k/s and uniform 22k/s.
+
 ## Checker
 
 After the run drains (or hits the drain bound and the sequencer/coordinators stop):
