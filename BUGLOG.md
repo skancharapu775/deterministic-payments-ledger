@@ -639,7 +639,7 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - Symptom: After BUG-062, Calvin Zipf sim 1ms sustained 70k/s, down from 90k/s. Epochs closed every 6.1ms. Uniform 40k/s seed 1 then stalled for 21s and finished at success 0.973 with 16149 `overloaded` rejections.
 - How it was found: `bench/results/hysteresis-calvin-20270101T034451Z` on commit `2fca9fd`.
 - Root cause: High-load mode waited for the 5ms cap from the moment the epoch opened. The next epoch opens only after the previous fsync returns, so a 1ms fsync made every epoch about 6.1ms. The fixed-epoch control that sustained uniform 50k/s closed 5ms after the previous close stamp.
-- Fix: High-load epochs close 5ms after the previous close stamp, the same wall clock as `--fixed-epochs`.
+- Fix: 6bd71cbaa6c727b838f79bb9aa1b8d9e9db7df66. High-load epochs close 5ms after the previous close stamp, the same wall clock as `--fixed-epochs`.
 - Invariant protected: none
 - What I learned:
 - Status: resolved
