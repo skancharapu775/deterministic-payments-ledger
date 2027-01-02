@@ -499,6 +499,24 @@ Performance checks run only when a stage changes code that runs during load on a
 
 Stage 1 changes the Raft sequencer, which is on the replicated path only. Its checks are the functional set plus paired replicated sustain at about 90% of the replicated knee: Calvin zipf 24k/s and uniform 22k/s.
 
+## Deterministic simulation
+
+The Raft sequencer has one step-driven core in `internal/raftseq`. Production keeps today's driver: `tickLoop`, `readyLoop`, `applyLoop`, and a leader that sends while its own persist runs. The simulation driver in `sim/` steps the same core. Production binaries never import `sim/`.
+
+Run one seed twice and compare traces:
+
+```bash
+go test ./sim -count=1 -run TestSameSeedRepeatsTheSameTrace
+```
+
+Run the 1,000-seed campaign:
+
+```bash
+go test ./sim -count=1 -run TestCampaignThousandSeeds
+```
+
+A failing seed is written under `sim/testdata/regressions/`.
+
 ## Checker
 
 After the run drains (or hits the drain bound and the sequencer/coordinators stop):
