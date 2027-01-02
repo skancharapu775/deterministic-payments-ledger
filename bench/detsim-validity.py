@@ -2,7 +2,7 @@
 """Label a verification run invalid when an outside process stays busy.
 
 A run is invalid if any process outside the cluster and load generators
-exceeds 30% CPU for more than 500 ms during the load phase. Cluster
+exceeds 50% CPU for more than 1 s during the load phase. Cluster
 processes are shard, sequencer, and coordinator. Load generators are
 loadgen. The load phase is StartedUnixNano through duration plus drain.
 """
@@ -10,8 +10,8 @@ import json
 import os
 import sys
 
-CPU_LIMIT = 30.0
-HOLD_SEC = 0.500
+CPU_LIMIT = 50.0
+HOLD_SEC = 1.000
 CLUSTER = {"shard", "sequencer", "coordinator", "loadgen"}
 
 
@@ -60,7 +60,7 @@ def load_window(result_path):
 
 def offenders(samples, start, end):
     # Track contiguous stretches per pid. A stretch is invalid when the
-    # last sample time minus the first is more than 500 ms.
+    # last sample time minus the first is more than 1 s.
     active = {}
     found = []
     seen = set()

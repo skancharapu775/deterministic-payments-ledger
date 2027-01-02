@@ -499,6 +499,126 @@ Performance checks run only when a stage changes code that runs during load on a
 
 Stage 1 changes the Raft sequencer, which is on the replicated path only. Its checks are the functional set plus paired replicated sustain at about 90% of the replicated knee: Calvin zipf 24k/s and uniform 22k/s.
 
+## Deterministic simulation
+
+The Raft sequencer has one step-driven core in `internal/raftseq`. Production keeps today's driver: `tickLoop`, `readyLoop`, `applyLoop`, and a leader that sends while its own persist runs. The simulation driver in `sim/` steps the same core. Production binaries never import `sim/`.
+
+### Stage 1 fix classification
+
+The ten Stage 1 report fixes classify as follows.
+
+| Fix | Class | Why |
+|---|---|---|
+| Seed Raft election timeouts | (c) simulator | Production still uses `crypto/rand`. The seed is only for replay. |
+| Drain bootstrap Ready at `readyLoop` start | (b) new-core | Main used `StartNode`, whose Ready channel delivered bootstrap. |
+| Hold the core mutex from Ready until Advance; queue local messages | (b) new-core | Main `raft.Node` serialized Ready. RawNode does not. |
+| Apply conf changes after Advance | (b) new-core | The new Ready lock deadlocked `ApplyConfChange`. |
+| Sim disk returns voters `[1,2,3]` after recover | (c) simulator | Production `raftstore` still restored empty ConfState; that production bug is BUG-066. |
+| Set Applied from HardState commit on restart | (a) production | Main left Applied at 0, so a process restart redelivered committed epochs. BUG-067. |
+| Torn crash drops only unsynced writes | (c) simulator | Production `raftstore` already kept fsynced records. |
+| `quietLogger.Panicf` panics | (a) production | Main swallowed Raft invariant panics. BUG-068. |
+| Lagging-replica prefix rule | (c) harness | A live follower may trail; requiring equal length failed healthy lag. |
+| Heal proposes and restarts crashed nodes | (c) harness | Without post-heal proposals, a healthy idle cluster looked like a failed seed. |
+
+BUG-066, empty ConfState on production restart, existed on main and was not one of the ten report fixes. A restarted sequencer came back with no voters. One follower restart could hide that because the other two nodes still formed a majority. Restarting the whole group could not elect.
+
+The lagging-replica prefix rule is state-machine safety: every live node must apply a prefix of the longest committed sequence. It does not hide a disagreement, because any overlapping index must still match. Heal proposing is liveness: after faults stop, the harness offers new epochs and requires a new commit within 500 ticks. An idle healed cluster is not treated as a pass.
+
+### Campaign properties
+
+After each seed the campaign checks:
+
+- Election safety: at most one leader per term.
+- Log matching: no two nodes disagree on a committed index.
+- Leader completeness: every entry committed in term T or earlier is in a leader of term T or later.
+- State machine safety: every live node applies the same sequence, a prefix of the longest.
+- Durability: every proposal the leader acknowledged as committed survives crashes and torn writes.
+- Fencing: an applied entry keeps the committed term and payload for that index; a deposed leader cannot replace it.
+- Liveness: after faults heal, the cluster commits a new epoch within 500 ticks.
+- At least one live node, and at least one committed epoch.
+
+### Vendored etcd raft patch
+
+`go.etcd.io/raft/v3` v3.7.0 is vendored at `third_party/raft` so simulation can seed election timeouts. Upstream draws the timeout from a process-wide `crypto/rand` source, which a seed cannot replay. Production never calls `SetElectionRand`, so the default source remains `crypto/rand`.
+
+Exact diff against `go.etcd.io/raft/v3@v3.7.0`:
+
+```diff
+--- a/raft.go
++++ b/raft.go
+@@ -87,21 +87,50 @@
+ var ErrProposalDropped = errors.New("raft proposal dropped")
+ 
++// ElectionRand is the source used for the randomized election timeout.
++// Production leaves the default crypto source. Simulation installs a
++// seeded source so the same seed elects the same leader.
++type ElectionRand interface {
++	Intn(n int) int
++}
++
++type cryptoElection struct{}
++
++func (cryptoElection) Intn(n int) int {
++	v, _ := rand.Int(rand.Reader, big.NewInt(int64(n)))
++	return int(v.Int64())
++}
++
+ // lockedRand is a small wrapper around rand.Rand to provide
+ // synchronization among multiple raft groups. Only the methods needed
+ // by the code are exposed (e.g. Intn).
+ type lockedRand struct {
+-	mu sync.Mutex
++	mu  sync.Mutex
++	src ElectionRand
+ }
+ 
+ func (r *lockedRand) Intn(n int) int {
+ 	r.mu.Lock()
+-	v, _ := rand.Int(rand.Reader, big.NewInt(int64(n)))
+-	r.mu.Unlock()
+-	return int(v.Int64())
++	defer r.mu.Unlock()
++	if r.src == nil {
++		r.src = cryptoElection{}
++	}
++	return r.src.Intn(n)
+ }
+ 
+ var globalRand = &lockedRand{}
++
++// SetElectionRand replaces the process-wide election RNG. A nil source
++// restores the production crypto source.
++func SetElectionRand(src ElectionRand) {
++	globalRand.mu.Lock()
++	defer globalRand.mu.Unlock()
++	if src == nil {
++		globalRand.src = cryptoElection{}
++		return
++	}
++	globalRand.src = src
++}
+```
+
+Run one seed twice and compare traces:
+
+```bash
+go test ./sim -count=1 -run TestSameSeedRepeatsTheSameTrace
+```
+
+Run the 1,000-seed campaign:
+
+```bash
+go test ./sim -count=1 -run TestCampaignThousandSeeds
+```
+
+Run the 10,000-seed campaign:
+
+```bash
+SIM_CAMPAIGN_10K=1 go test ./sim -count=1 -run TestCampaignTenThousandSeeds
+```
+
+A failing seed is written under `sim/testdata/regressions/`.
+
 ## Checker
 
 After the run drains (or hits the drain bound and the sequencer/coordinators stop):

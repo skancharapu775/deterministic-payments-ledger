@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"sync"
 	"time"
@@ -14,7 +15,9 @@ import (
 
 	"github.com/skancharapu775/deterministic-payments-ledger/internal/groupcommit"
 	"go.etcd.io/raft/v3"
+	"go.etcd.io/raft/v3/confchange"
 	pb "go.etcd.io/raft/v3/raftpb"
+	"go.etcd.io/raft/v3/tracker"
 )
 
 const (
@@ -40,6 +43,77 @@ func Open(path string, sync bool, maxDelay, simLatency time.Duration) (*Store, e
 		return nil, err
 	}
 	return &Store{mem: mem, log: log}, nil
+}
+
+// confStateFromCommitted rebuilds membership from committed conf-change
+// entries. MemoryStorage keeps ConfState only in a snapshot, and this
+// store never snapshots, so restart would otherwise restore empty voters.
+func confStateFromCommitted(mem *raft.MemoryStorage) (*pb.ConfState, error) {
+	hs, _, err := mem.InitialState()
+	if err != nil {
+		return nil, err
+	}
+	commit := hs.GetCommit()
+	if commit == 0 {
+		return &pb.ConfState{}, nil
+	}
+	first, err := mem.FirstIndex()
+	if err != nil {
+		return nil, err
+	}
+	ents, err := mem.Entries(first, commit+1, 1<<20)
+	if err != nil {
+		return nil, err
+	}
+	trk := tracker.MakeProgressTracker(256, math.MaxUint64)
+	chg := confchange.Changer{Tracker: trk, LastIndex: commit}
+	for _, ent := range ents {
+		cc, ok, err := entryConfChange(ent)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			continue
+		}
+		v2 := cc.AsV2()
+		var cfg tracker.Config
+		var pr tracker.ProgressMap
+		switch {
+		case v2.LeaveJoint():
+			cfg, pr, err = chg.LeaveJoint()
+		default:
+			if auto, joint := v2.EnterJoint(); joint {
+				cfg, pr, err = chg.EnterJoint(auto, v2.Changes...)
+			} else {
+				cfg, pr, err = chg.Simple(v2.Changes...)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+		chg.Tracker.Config = cfg
+		chg.Tracker.Progress = pr
+	}
+	return chg.Tracker.ConfState(), nil
+}
+
+func entryConfChange(ent *pb.Entry) (pb.ConfChangeI, bool, error) {
+	switch ent.GetType() {
+	case pb.EntryConfChange:
+		cc := &pb.ConfChange{}
+		if err := proto.Unmarshal(ent.GetData(), cc); err != nil {
+			return nil, false, err
+		}
+		return cc, true, nil
+	case pb.EntryConfChangeV2:
+		cc := &pb.ConfChangeV2{}
+		if err := proto.Unmarshal(ent.GetData(), cc); err != nil {
+			return nil, false, err
+		}
+		return cc, true, nil
+	default:
+		return nil, false, nil
+	}
 }
 
 func replay(path string, mem *raft.MemoryStorage) error {
@@ -180,7 +254,15 @@ func appendRecord(dst []byte, kind byte, payload []byte) []byte {
 }
 
 func (s *Store) InitialState() (*pb.HardState, *pb.ConfState, error) {
-	return s.mem.InitialState()
+	hs, _, err := s.mem.InitialState()
+	if err != nil {
+		return nil, nil, err
+	}
+	cs, err := confStateFromCommitted(s.mem)
+	if err != nil {
+		return nil, nil, err
+	}
+	return hs, cs, nil
 }
 func (s *Store) Entries(lo, hi, maxSize uint64) ([]*pb.Entry, error) {
 	return s.mem.Entries(lo, hi, maxSize)
