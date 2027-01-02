@@ -98,19 +98,10 @@ func (s *Server) catchUp(eng *Engine) {
 		// waits until a live peer has applied through that epoch.
 		s.waitPeerApplied(epochs[len(epochs)-1].Number)
 	}
-	decisions := s.fetchPeerDecisions()
-	for _, d := range decisions {
-		s.recordDecision(d)
-		eng.DeliverDecision(d)
-	}
-	for _, ep := range epochs {
-		s.noteTerm(ep)
-		eng.ApplyEpoch(ep)
-		s.publishDigest(ep.Number, eng)
-	}
+	core := &ExecutorCore{Engine: eng, Server: s}
+	core.CatchUp(epochs, s.fetchPeerDecisions())
 	for _, d := range s.fetchPeerDecisions() {
-		s.recordDecision(d)
-		eng.DeliverDecision(d)
+		core.Deliver(d)
 	}
 }
 

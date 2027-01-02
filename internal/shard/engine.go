@@ -110,6 +110,16 @@ func (b *decisionBox) wait(epoch int64, index int32) Decision {
 }
 
 func (e *Engine) waitDecision(ch <-chan Decision) Decision {
+	if e.Yield != nil {
+		for {
+			select {
+			case d := <-ch:
+				return d
+			default:
+				e.Yield()
+			}
+		}
+	}
 	if e.FetchMissing == nil {
 		return <-ch
 	}
@@ -218,6 +228,10 @@ type Engine struct {
 	// FetchMissing reloads decisions from a live replica when a wait does not
 	// finish. A restarted replica can miss ExchangeChecks sent while it was down.
 	FetchMissing func()
+	// Yield is called when a decision wait cannot finish yet. Production
+	// leaves it nil and blocks on the decision channel. Simulation sets it
+	// so the driver can run the other shards and deliver decisions.
+	Yield func()
 }
 
 // Options tunes an Engine beyond the seed arguments.
@@ -558,7 +572,7 @@ func (e *Engine) applyTransfer(epoch int64, idx int32, p Payment) (PayResult, bo
 		}
 		e.flushDecisions()
 		start := time.Now()
-		d := e.decisions.wait(epoch, idx)
+		d := e.waitDecision(e.decisions.watch(epoch, idx))
 		e.noteWait(start)
 		e.noteDir(2)
 		if d.OK && !d.Duplicate {
@@ -605,7 +619,7 @@ func (e *Engine) applyPromote(epoch int64, idx int32, p Payment) {
 		}
 		e.flushDecisions()
 		start := time.Now()
-		d := e.decisions.wait(epoch, idx)
+		d := e.waitDecision(e.decisions.watch(epoch, idx))
 		e.noteWait(start)
 		exec.InstallSlice(e.State, p.Account, d.Amount)
 		e.sliceInit[p.Account] = d.Amount
@@ -643,7 +657,7 @@ func (e *Engine) applyRebalance(epoch int64, idx int32, p Payment) {
 		}
 		e.flushDecisions()
 		start := time.Now()
-		d := e.decisions.wait(epoch, idx)
+		d := e.waitDecision(e.decisions.watch(epoch, idx))
 		e.noteWait(start)
 		_ = exec.RebalanceGive(e.State, p.Account, d.Amount)
 	}
