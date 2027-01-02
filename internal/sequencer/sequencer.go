@@ -851,6 +851,7 @@ func (s *Sequencer) loop() {
 	capDur := time.Duration(s.cfg.EpochMs) * time.Millisecond
 	timer := time.NewTimer(capDur)
 	defer timer.Stop()
+	core := NewStreamCore(s)
 	var batch []pending
 	var opened, lastArrival, lastClose time.Time
 	flush := func() {
@@ -892,7 +893,7 @@ func (s *Sequencer) loop() {
 		s.diagBatch.Store(0)
 	}
 	arm := func() {
-		d := s.nextCloseWait(batch, opened, lastArrival, lastClose, s.offeredRate(), capDur)
+		d := core.NextWait(batch, opened, lastArrival, lastClose, s.offeredRate(), capDur)
 		if !timer.Stop() {
 			select {
 			case <-timer.C:
@@ -929,13 +930,13 @@ func (s *Sequencer) loop() {
 			lastArrival = now
 			rate := s.offeredRate()
 			s.diagBatch.Store(int64(len(batch)))
-			if s.shouldClose(batch, opened, lastArrival, lastClose, rate, capDur, now) || s.sysOnlyReady(batch, lastClose, now) {
+			if core.ShouldClose(batch, opened, lastArrival, lastClose, rate, capDur, now) {
 				flush()
 			}
 			arm()
 		case now := <-timer.C:
 			rate := s.offeredRate()
-			if s.shouldClose(batch, opened, lastArrival, lastClose, rate, capDur, now) || s.sysOnlyReady(batch, lastClose, now) {
+			if core.ShouldClose(batch, opened, lastArrival, lastClose, rate, capDur, now) {
 				flush()
 			}
 			arm()

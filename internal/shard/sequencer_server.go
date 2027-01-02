@@ -108,19 +108,7 @@ func StartSequencerWith(shardID, numShards, accountsPerShard int, startingBalanc
 				case <-rt.stop:
 					return
 				case decisions := <-ch:
-					msg := &pb.DecisionBatch{Decisions: make([]*pb.Decision, 0, len(decisions))}
-					for _, d := range decisions {
-						msg.Decisions = append(msg.Decisions, &pb.Decision{
-							Epoch:       d.Epoch,
-							Index:       d.Index,
-							Ok:          d.OK,
-							Duplicate:   d.Duplicate,
-							Reason:      d.Reason,
-							From:        d.From,
-							To:          d.To,
-							AmountCents: d.Amount,
-						})
-					}
+					msg := DecisionCore{}.Pack(decisions)
 					for _, client := range destClients {
 						_, _ = client.ExchangeChecks(context.Background(), msg)
 					}
@@ -171,6 +159,7 @@ func StartSequencerWith(shardID, numShards, accountsPerShard int, startingBalanc
 
 func (s *Server) runEpochs(eng *Engine) {
 	gate := newEpochGate()
+	core := &ExecutorCore{Engine: eng, Server: s}
 	// Catch-up already applied the committed prefix. The stream may have
 	// queued those same epochs while catch-up ran.
 	if eng.lastEpoch+1 > gate.next {
@@ -182,31 +171,13 @@ func (s *Server) runEpochs(eng *Engine) {
 			return
 		case ep := <-s.epochs:
 			for _, ready := range gate.push(ep) {
-				s.noteTerm(ready)
-				results := eng.ApplyEpoch(ready)
-				s.publishDigest(ready.Number, eng)
+				results := core.Apply(ready)
 				if eng.WaitStats {
 					st := eng.LastWaitStats()
 					log.Printf("shard %d epoch %d wait-stats waits=%d blocked_ns=%d pending_accounts=%d direction_flips=%d",
 						eng.ShardID, ready.Number, st.BlockingWaits, st.BlockedNanos, st.PendingAccounts, st.DirectionFlips)
 				}
-				batch := &pb.EpochResult{Epoch: ready.Number}
-				for _, rq := range eng.RebalanceRequests() {
-					batch.RebalanceRequests = append(batch.RebalanceRequests, &pb.RebalanceRequest{
-						Account: rq.Account,
-						Shard:   int32(rq.Shard),
-					})
-				}
-				for _, r := range results {
-					batch.Results = append(batch.Results, &pb.PaymentResult{
-						Index:     r.Index,
-						Ok:        r.OK,
-						Reason:    r.Reason,
-						Duplicate: r.Duplicate,
-
-						BalanceCents: r.Balance,
-					})
-				}
+				batch := ResultBatch(ready, eng, results)
 				select {
 				case s.results <- batch:
 				case <-s.stop:
