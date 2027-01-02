@@ -153,6 +153,9 @@ type cluster struct {
 	servers  []*grpc.Server
 	addrs    []string
 	seqAddrs []string
+	peers    map[uint64]string
+	dir      string
+	seqLis   []net.Listener
 	stopOnce func()
 }
 
@@ -238,7 +241,7 @@ func startClusterWith(t *testing.T, sync bool, sim time.Duration) *cluster {
 		go gs.Serve(seqLis[i])
 	}
 
-	c := &cluster{nodes: nodes, servers: servers, addrs: shardAddrs, seqAddrs: seqAddrs}
+	c := &cluster{nodes: nodes, servers: servers, addrs: shardAddrs, seqAddrs: seqAddrs, peers: peers, dir: dir, seqLis: seqLis}
 	c.stopOnce = func() {
 		for _, gs := range servers {
 			gs.Stop()

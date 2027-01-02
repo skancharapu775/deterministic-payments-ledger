@@ -664,5 +664,35 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - What I learned:
 - Status: resolved
 
+## BUG-066: Raft restart restored empty voter membership
+- Date / milestone: 2027-01-01 / deterministic-sim
+- Symptom: After a sequencer process restarted from its Raft log, `Status` showed no voters. A follower restart could still leave a two-node majority running, but a full cluster restart could not elect.
+- How it was found: Stage 1 follow-up classification. `raftstore.InitialState` returned `MemoryStorage` snapshot ConfState, which stays empty because this store never snapshots. `TestOpenRestoresBootstrapConfState` and `TestRestartKeepsCommittedEpochsAndMembership` fail on main.
+- Root cause: etcd restores membership from `Storage.InitialState` ConfState. Bootstrap conf-change entries were persisted, but ConfState was never rebuilt from those committed entries.
+- Fix: pending. InitialState rebuilds ConfState from committed conf-change entries.
+- Invariant protected: none
+- What I learned:
+- Status: resolved
+
+## BUG-067: Raft restart redelivered already committed epochs
+- Date / milestone: 2027-01-01 / deterministic-sim
+- Symptom: A restarted sequencer applied its committed Raft entries again, rewrote epoch numbers from an empty in-memory list, and released those epochs to shards a second time.
+- How it was found: Stage 1 simulation restart. Main `Start` left `raft.Config.Applied` at 0, so `RestartNode` returned every committed entry. Stage 1 set Applied from HardState commit, which stopped redelivery, but production still had to reload the committed epoch list.
+- Root cause: etcd does not return entries at or below Applied. Leaving Applied unset makes restart look like a fresh state machine. The sequencer never restored `n.committed` from the durable log.
+- Fix: pending. NewCore sets Applied from HardState commit, and Start restores committed epochs without releasing them again.
+- Invariant protected: I3, I5
+- What I learned:
+- Status: resolved
+
+## BUG-068: Raft invariant panics were silent
+- Date / milestone: 2027-01-01 / deterministic-sim
+- Symptom: etcd `Panicf` for an impossible commit index returned without crashing. A restarted follower could then slice-panic later, or continue with a corrupt log.
+- How it was found: Stage 1 simulation restart. Main `quietLogger.Panic` and `Panicf` were empty. `TestQuietLoggerPanicfPanics` fails on main.
+- Root cause: The production Raft logger discarded panic methods, so Raft invariant checks could not stop the process.
+- Fix: pending. `quietLogger.Panic` and `Panicf` panic.
+- Invariant protected: none
+- What I learned:
+- Status: resolved
+
 
 

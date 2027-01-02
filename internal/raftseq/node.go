@@ -148,6 +148,12 @@ func Start(cfg Config) (*Node, error) {
 		return nil, err
 	}
 	n.seq = seq
+	if !store.Empty() {
+		if err := n.restoreCommitted(); err != nil {
+			_ = store.Close()
+			return nil, err
+		}
+	}
 
 	n.diag = os.Getenv("RAFT_DIAG") == "1"
 	n.wg.Add(3)
@@ -491,7 +497,58 @@ func (n *Node) diagLoop() {
 	}
 }
 
+func (n *Node) restoreCommitted() error {
+	hs, _, err := n.store.InitialState()
+	if err != nil {
+		return err
+	}
+	if hs != nil {
+		n.term.Store(hs.GetTerm())
+	}
+	commit := hs.GetCommit()
+	if commit == 0 {
+		return nil
+	}
+	first, err := n.store.FirstIndex()
+	if err != nil {
+		return err
+	}
+	ents, err := n.store.Entries(first, commit+1, 1<<20)
+	if err != nil {
+		return err
+	}
+	var restored []*pb.Epoch
+	for _, ent := range ents {
+		if ent.GetType() != raftpb.EntryNormal || len(ent.GetData()) == 0 {
+			continue
+		}
+		ep := &pb.Epoch{}
+		if err := proto.Unmarshal(ent.GetData(), ep); err != nil {
+			return err
+		}
+		ep.Number = int64(len(restored) + 1)
+		if ent.GetTerm() > 0 {
+			ep.Term = ent.GetTerm()
+		}
+		restored = append(restored, ep)
+	}
+	n.mu.Lock()
+	n.committed = restored
+	n.mu.Unlock()
+	n.seq.RestoreCommitted(restored)
+	return nil
+}
+
 func (n *Node) apply(ent *raftpb.Entry) {
+	if ent.GetType() == raftpb.EntryConfChange || ent.GetType() == raftpb.EntryConfChangeV2 {
+		cc, err := entryConfChange(ent)
+		if err != nil {
+			n.failWaiters(err)
+			return
+		}
+		n.core.ApplyConfChange(cc)
+		return
+	}
 	if ent.GetType() != raftpb.EntryNormal || len(ent.GetData()) == 0 {
 		return
 	}
@@ -603,6 +660,21 @@ func bootstrapPeers(peers map[uint64]string) []raft.Peer {
 		out[i] = raft.Peer{ID: id}
 	}
 	return out
+}
+
+func entryConfChange(ent *raftpb.Entry) (raftpb.ConfChangeI, error) {
+	if ent.GetType() == raftpb.EntryConfChange {
+		cc := &raftpb.ConfChange{}
+		if err := proto.Unmarshal(ent.GetData(), cc); err != nil {
+			return nil, err
+		}
+		return cc, nil
+	}
+	cc := &raftpb.ConfChangeV2{}
+	if err := proto.Unmarshal(ent.GetData(), cc); err != nil {
+		return nil, err
+	}
+	return cc, nil
 }
 
 type quietLogger struct{}

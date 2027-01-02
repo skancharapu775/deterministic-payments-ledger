@@ -591,6 +591,18 @@ func (s *Sequencer) BecomeFollower() {
 	}
 }
 
+// RestoreCommitted reloads the committed epoch list after a Raft restart.
+// It does not release those epochs to shards; shards already applied them
+// or will catch up from FetchEpochs.
+func (s *Sequencer) RestoreCommitted(eps []*pb.Epoch) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.committed = append([]*pb.Epoch(nil), eps...)
+	if n := len(eps); n > 0 {
+		s.next = eps[n-1].GetNumber() + 1
+	}
+}
+
 // RecordCommitted appends a committed epoch to the checker log.
 // A Raft-backed sequencer writes without a second fsync: the epoch is already
 // durable in the Raft log. Close still syncs the checker file.
