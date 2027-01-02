@@ -11,8 +11,23 @@ func TestCampaignThousandSeeds(t *testing.T) {
 	if testing.Short() {
 		t.Skip("campaign")
 	}
+	runCampaign(t, 1000)
+}
+
+func TestCampaignTenThousandSeeds(t *testing.T) {
+	if testing.Short() {
+		t.Skip("campaign")
+	}
+	if os.Getenv("SIM_CAMPAIGN_10K") == "" {
+		t.Skip("set SIM_CAMPAIGN_10K=1 to run 10000 seeds")
+	}
+	runCampaign(t, 10000)
+}
+
+func runCampaign(t *testing.T, seeds uint64) {
+	t.Helper()
 	var crashes, pauses, parts, loss, dup, reorder, slow, torn int
-	for seed := uint64(1); seed <= 1000; seed++ {
+	for seed := uint64(1); seed <= seeds; seed++ {
 		res := Run(seed)
 		crashes += res.Faults.Crash
 		pauses += res.Faults.Pause
@@ -27,8 +42,8 @@ func TestCampaignThousandSeeds(t *testing.T) {
 			t.Fatalf("seed %d: %v", seed, res.Err)
 		}
 	}
-	t.Logf("campaign seeds=1000 crash=%d pause=%d partition=%d loss=%d dup=%d reorder=%d slow=%d torn=%d",
-		crashes, pauses, parts, loss, dup, reorder, slow, torn)
+	t.Logf("campaign seeds=%d crash=%d pause=%d partition=%d loss=%d dup=%d reorder=%d slow=%d torn=%d",
+		seeds, crashes, pauses, parts, loss, dup, reorder, slow, torn)
 }
 
 func TestSavedRegressions(t *testing.T) {

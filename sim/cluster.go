@@ -24,6 +24,14 @@ type Cluster struct {
 	trace  bytes.Buffer
 	faults FaultCounts
 	part   map[uint64]int
+	healed bool
+
+	leadersByTerm map[uint64]uint64
+	committedAt   map[uint64]committedRec
+	durable       map[string]uint64
+	leaderHas     map[uint64]map[uint64]committedRec
+	healCommitted int
+	healTick      int
 }
 
 type node struct {
@@ -68,9 +76,13 @@ func (e electionRNG) Intn(n int) int {
 func Run(seed uint64) Result {
 	raft.SetElectionRand(electionRNG{rng: rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15))})
 	c := &Cluster{
-		seed: seed,
-		rng:  rand.New(rand.NewPCG(seed^0x51, seed^0xa5a5)),
-		part: map[uint64]int{1: 0, 2: 0, 3: 0},
+		seed:          seed,
+		rng:           rand.New(rand.NewPCG(seed^0x51, seed^0xa5a5)),
+		part:          map[uint64]int{1: 0, 2: 0, 3: 0},
+		leadersByTerm: map[uint64]uint64{},
+		committedAt:   map[uint64]committedRec{},
+		durable:       map[string]uint64{},
+		leaderHas:     map[uint64]map[uint64]committedRec{},
 	}
 	if err := c.boot(); err != nil {
 		return Result{Seed: seed, Err: err}
@@ -136,9 +148,13 @@ func (c *Cluster) loop(steps int) error {
 		if err := c.drainAll(); err != nil {
 			return err
 		}
+		if err := c.observe(); err != nil {
+			return err
+		}
 	}
 	// Heal and let the group quiesce so the checker sees a stable log.
 	c.part = map[uint64]int{1: 0, 2: 0, 3: 0}
+	c.healed = true
 	for _, n := range c.nodes {
 		if !n.up {
 			if err := c.restart(n); err != nil {
@@ -146,8 +162,13 @@ func (c *Cluster) loop(steps int) error {
 			}
 		}
 		n.paused = 0
+		n.disk.SetSlow(0)
 	}
-	for i := 0; i < 250; i++ {
+	c.healTick = c.tick
+	c.healCommitted = c.longestCommitted()
+	// ElectionTick is 100, so a healed group may need a few hundred ticks
+	// to elect and commit. 500 ticks is the liveness bound.
+	for i := 0; i < 500; i++ {
 		c.tick++
 		c.deliverDue()
 		for _, id := range c.liveIDs() {
@@ -163,6 +184,9 @@ func (c *Cluster) loop(steps int) error {
 			}
 		}
 		if err := c.drainAll(); err != nil {
+			return err
+		}
+		if err := c.observe(); err != nil {
 			return err
 		}
 	}
@@ -348,6 +372,9 @@ func (c *Cluster) drain(n *node) error {
 			}
 			if ent.GetType() == raftpb.EntryNormal && len(ent.GetData()) > 0 {
 				n.committed = append(n.committed, proto.Clone(ent).(*raftpb.Entry))
+				if n.leader {
+					c.durable[string(ent.GetData())] = ent.GetIndex()
+				}
 			}
 			c.logf("tick=%d apply node=%d index=%d term=%d type=%s", c.tick, n.id, ent.GetIndex(), ent.GetTerm(), ent.GetType())
 		}
@@ -381,11 +408,11 @@ func (c *Cluster) send(from uint64, msgs []*raftpb.Message) {
 		}
 		cp := proto.Clone(msg).(*raftpb.Message)
 		delay := 1 + c.rng.IntN(3)
-		if c.faults.Reorder > 0 && c.rng.Float64() < 0.2 {
+		if !c.healed && c.faults.Reorder > 0 && c.rng.Float64() < 0.2 {
 			delay = 1 + c.rng.IntN(6)
 		}
 		c.net = append(c.net, packet{deliver: c.tick + delay, msg: cp})
-		if c.rng.Float64() < 0.05 || (c.faults.Dup > 0 && c.rng.Float64() < 0.15) {
+		if c.rng.Float64() < 0.05 || (!c.healed && c.faults.Dup > 0 && c.rng.Float64() < 0.15) {
 			dup := proto.Clone(msg).(*raftpb.Message)
 			c.net = append(c.net, packet{deliver: c.tick + delay + 1, msg: dup})
 			c.logf("tick=%d dup from=%d to=%d type=%s", c.tick, from, msg.GetTo(), msg.GetType())
@@ -405,7 +432,7 @@ func (c *Cluster) dropOrDelay(from uint64, msg *raftpb.Message) bool {
 		return true
 	}
 	lossP := 0.02
-	if c.faults.Loss > 0 {
+	if !c.healed && c.faults.Loss > 0 {
 		lossP = 0.12
 	}
 	if c.rng.Float64() < lossP {
@@ -450,38 +477,10 @@ func (c *Cluster) deliverDue() {
 }
 
 func (c *Cluster) check() error {
-	var logs [][]*raftpb.Entry
-	var ids []uint64
-	for _, n := range c.nodes {
-		if !n.up {
-			continue
-		}
-		logs = append(logs, n.committed)
-		ids = append(ids, n.id)
+	if err := c.observe(); err != nil {
+		return err
 	}
-	if len(logs) == 0 {
-		return fmt.Errorf("no live nodes")
-	}
-	// A lagging replica may be behind. Its committed payloads must match
-	// the prefix of the longest live log, and at least one replica must
-	// have committed an epoch.
-	best := 0
-	for i, lg := range logs {
-		if len(lg) > len(logs[best]) {
-			best = i
-		}
-	}
-	if len(logs[best]) == 0 {
-		return fmt.Errorf("no committed epochs")
-	}
-	for j, lg := range logs {
-		for i := 0; i < len(lg); i++ {
-			if !bytes.Equal(lg[i].GetData(), logs[best][i].GetData()) {
-				return fmt.Errorf("committed mismatch at %d node %d vs %d", i, ids[j], ids[best])
-			}
-		}
-	}
-	return nil
+	return c.checkProperties()
 }
 
 func (c *Cluster) liveIDs() []uint64 {

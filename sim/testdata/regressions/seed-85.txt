@@ -1,0 +1,836 @@
+seed 85
+err liveness: no new epoch committed within 250 ticks after heal
+
+boot node=1
+boot node=2
+boot node=3
+tick=0 apply node=1 index=1 term=1 type=EntryConfChange
+tick=0 apply node=1 index=2 term=1 type=EntryConfChange
+tick=0 apply node=1 index=3 term=1 type=EntryConfChange
+tick=0 ready node=1 msgs=0 committed=3
+tick=0 apply node=2 index=1 term=1 type=EntryConfChange
+tick=0 apply node=2 index=2 term=1 type=EntryConfChange
+tick=0 apply node=2 index=3 term=1 type=EntryConfChange
+tick=0 ready node=2 msgs=0 committed=3
+tick=0 apply node=3 index=1 term=1 type=EntryConfChange
+tick=0 apply node=3 index=2 term=1 type=EntryConfChange
+tick=0 apply node=3 index=3 term=1 type=EntryConfChange
+tick=0 ready node=3 msgs=0 committed=3
+tick=7 propose skip=no-leader
+tick=14 propose skip=no-leader
+tick=21 propose skip=no-leader
+tick=28 propose skip=no-leader
+tick=35 propose skip=no-leader
+tick=42 propose skip=no-leader
+tick=45 fault=partition isolate=2
+tick=49 propose skip=no-leader
+tick=53 fault=dup
+tick=56 propose skip=no-leader
+tick=63 propose skip=no-leader
+tick=68 fault=reorder
+tick=70 fault=slow-disk node=1
+tick=70 propose skip=no-leader
+tick=77 propose skip=no-leader
+tick=84 propose skip=no-leader
+tick=91 propose skip=no-leader
+tick=98 propose skip=no-leader
+tick=102 drop partition from=2 to=1
+tick=102 drop partition from=2 to=3
+tick=102 ready node=2 msgs=2 committed=0
+tick=105 propose skip=no-leader
+tick=109 fault=slow-disk node=3
+tick=112 propose skip=no-leader
+tick=119 propose skip=no-leader
+tick=122 drop partition from=1 to=2
+tick=122 send from=1 to=3 type=MsgPreVote delay=3
+tick=122 ready node=1 msgs=2 committed=0
+tick=125 recv node=3 from=1 type=MsgPreVote
+tick=125 send from=3 to=1 type=MsgPreVoteResp delay=2
+tick=125 ready node=3 msgs=1 committed=0
+tick=126 fault=pause node=1
+tick=126 pause node=1 left=5
+tick=126 propose skip=no-leader
+tick=127 drop down from=3 to=1
+tick=127 pause node=1 left=4
+tick=128 pause node=1 left=3
+tick=129 pause node=1 left=2
+tick=130 pause node=1 left=1
+tick=131 pause node=1 left=0
+tick=133 send from=3 to=1 type=MsgPreVote delay=1
+tick=133 drop partition from=3 to=2
+tick=133 ready node=3 msgs=2 committed=0
+tick=133 propose skip=no-leader
+tick=134 recv node=1 from=3 type=MsgPreVote
+tick=134 send from=1 to=3 type=MsgPreVoteResp delay=1
+tick=134 ready node=1 msgs=1 committed=0
+tick=135 recv node=3 from=1 type=MsgPreVoteResp
+tick=135 send from=3 to=1 type=MsgVote delay=2
+tick=135 drop partition from=3 to=2
+tick=135 ready node=3 msgs=2 committed=0
+tick=137 recv node=1 from=3 type=MsgVote
+tick=137 send from=1 to=3 type=MsgVoteResp delay=2
+tick=137 ready node=1 msgs=1 committed=0
+tick=139 recv node=3 from=1 type=MsgVoteResp
+tick=139 dup from=3 to=1 type=MsgApp
+tick=139 send from=3 to=1 type=MsgApp delay=2
+tick=139 drop partition from=3 to=2
+tick=139 send from=3 to=1 type=MsgHeartbeat delay=3
+tick=139 drop partition from=3 to=2
+tick=139 ready node=3 msgs=4 committed=0
+tick=140 send from=3 to=1 type=MsgHeartbeat delay=2
+tick=140 drop partition from=3 to=2
+tick=140 ready node=3 msgs=2 committed=0
+tick=140 propose node=3 payload=epoch-140
+tick=140 ready node=3 msgs=0 committed=0
+tick=141 recv node=1 from=3 type=MsgApp
+tick=141 send from=1 to=3 type=MsgAppResp delay=2
+tick=141 ready node=1 msgs=1 committed=0
+tick=141 send from=3 to=1 type=MsgHeartbeat delay=2
+tick=141 drop partition from=3 to=2
+tick=141 ready node=3 msgs=2 committed=0
+tick=142 fault=pause node=3
+tick=142 recv node=1 from=3 type=MsgApp
+tick=142 recv node=1 from=3 type=MsgHeartbeat
+tick=142 recv node=1 from=3 type=MsgHeartbeat
+tick=142 send from=1 to=3 type=MsgHeartbeatResp delay=3
+tick=142 send from=1 to=3 type=MsgHeartbeatResp delay=2
+tick=142 dup from=1 to=3 type=MsgAppResp
+tick=142 send from=1 to=3 type=MsgAppResp delay=2
+tick=142 ready node=1 msgs=3 committed=0
+tick=142 pause node=3 left=9
+tick=143 recv node=1 from=3 type=MsgHeartbeat
+tick=143 drop down from=1 to=3
+tick=143 send from=1 to=3 type=MsgHeartbeatResp delay=3
+tick=143 ready node=1 msgs=1 committed=0
+tick=143 pause node=3 left=8
+tick=144 drop down from=1 to=3
+tick=144 drop down from=1 to=3
+tick=144 pause node=3 left=7
+tick=145 drop down from=1 to=3
+tick=145 drop down from=1 to=3
+tick=145 pause node=3 left=6
+tick=146 drop down from=1 to=3
+tick=146 pause node=3 left=5
+tick=147 pause node=3 left=4
+tick=147 propose skip=no-leader
+tick=148 pause node=3 left=3
+tick=149 pause node=3 left=2
+tick=150 pause node=3 left=1
+tick=151 pause node=3 left=0
+tick=152 send from=3 to=1 type=MsgHeartbeat delay=4
+tick=152 drop partition from=3 to=2
+tick=152 ready node=3 msgs=2 committed=0
+tick=153 fault=torn-armed
+tick=153 send from=3 to=1 type=MsgHeartbeat delay=2
+tick=153 drop partition from=3 to=2
+tick=153 ready node=3 msgs=2 committed=0
+tick=154 dup from=3 to=1 type=MsgHeartbeat
+tick=154 send from=3 to=1 type=MsgHeartbeat delay=2
+tick=154 drop partition from=3 to=2
+tick=154 ready node=3 msgs=2 committed=0
+tick=154 propose node=3 payload=epoch-154
+tick=154 ready node=3 msgs=0 committed=0
+tick=155 recv node=1 from=3 type=MsgHeartbeat
+tick=155 send from=1 to=3 type=MsgHeartbeatResp delay=2
+tick=155 ready node=1 msgs=1 committed=0
+tick=155 send from=3 to=1 type=MsgHeartbeat delay=2
+tick=155 drop partition from=3 to=2
+tick=155 ready node=3 msgs=2 committed=0
+tick=156 recv node=1 from=3 type=MsgHeartbeat
+tick=156 recv node=1 from=3 type=MsgHeartbeat
+tick=156 send from=1 to=3 type=MsgHeartbeatResp delay=1
+tick=156 dup from=1 to=3 type=MsgHeartbeatResp
+tick=156 send from=1 to=3 type=MsgHeartbeatResp delay=2
+tick=156 ready node=1 msgs=2 committed=0
+tick=156 send from=3 to=1 type=MsgHeartbeat delay=3
+tick=156 drop partition from=3 to=2
+tick=156 ready node=3 msgs=2 committed=0
+tick=157 recv node=1 from=3 type=MsgHeartbeat
+tick=157 recv node=1 from=3 type=MsgHeartbeat
+tick=157 recv node=3 from=1 type=MsgHeartbeatResp
+tick=157 recv node=3 from=1 type=MsgHeartbeatResp
+tick=157 send from=1 to=3 type=MsgHeartbeatResp delay=3
+tick=157 send from=1 to=3 type=MsgHeartbeatResp delay=1
+tick=157 ready node=1 msgs=2 committed=0
+tick=157 send from=3 to=1 type=MsgApp delay=3
+tick=157 send from=3 to=1 type=MsgApp delay=2
+tick=157 send from=3 to=1 type=MsgHeartbeat delay=3
+tick=157 drop partition from=3 to=2
+tick=157 ready node=3 msgs=4 committed=0
+tick=158 recv node=3 from=1 type=MsgHeartbeatResp
+tick=158 recv node=3 from=1 type=MsgHeartbeatResp
+tick=158 send from=3 to=1 type=MsgApp delay=1
+tick=158 dup from=3 to=1 type=MsgApp
+tick=158 send from=3 to=1 type=MsgApp delay=2
+tick=158 send from=3 to=1 type=MsgHeartbeat delay=4
+tick=158 drop partition from=3 to=2
+tick=158 ready node=3 msgs=4 committed=0
+tick=159 recv node=1 from=3 type=MsgHeartbeat
+tick=159 recv node=1 from=3 type=MsgApp
+tick=159 recv node=1 from=3 type=MsgApp
+tick=159 recv node=3 from=1 type=MsgHeartbeatResp
+tick=159 send from=1 to=3 type=MsgHeartbeatResp delay=1
+tick=159 send from=1 to=3 type=MsgAppResp delay=1
+tick=159 send from=1 to=3 type=MsgAppResp delay=3
+tick=159 ready node=1 msgs=3 committed=0
+tick=159 send from=3 to=1 type=MsgApp delay=6
+tick=159 send from=3 to=1 type=MsgHeartbeat delay=3
+tick=159 drop partition from=3 to=2
+tick=159 ready node=3 msgs=3 committed=0
+tick=160 recv node=1 from=3 type=MsgApp
+tick=160 recv node=1 from=3 type=MsgHeartbeat
+tick=160 recv node=1 from=3 type=MsgApp
+tick=160 recv node=3 from=1 type=MsgHeartbeatResp
+tick=160 recv node=3 from=1 type=MsgHeartbeatResp
+tick=160 recv node=3 from=1 type=MsgAppResp
+tick=160 send from=1 to=3 type=MsgHeartbeatResp delay=2
+tick=160 send from=1 to=3 type=MsgAppResp delay=2
+tick=160 send from=1 to=3 type=MsgAppResp delay=2
+tick=160 ready node=1 msgs=3 committed=0
+tick=160 send from=3 to=1 type=MsgApp delay=2
+tick=160 send from=3 to=1 type=MsgApp delay=2
+tick=160 send from=3 to=1 type=MsgApp delay=3
+tick=160 send from=3 to=1 type=MsgHeartbeat delay=3
+tick=160 drop partition from=3 to=2
+tick=160 apply node=3 index=4 term=2 type=EntryNormal
+tick=160 apply node=3 index=5 term=2 type=EntryNormal
+tick=160 apply node=3 index=6 term=2 type=EntryNormal
+tick=160 ready node=3 msgs=5 committed=3
+tick=161 recv node=1 from=3 type=MsgApp
+tick=161 send from=1 to=3 type=MsgAppResp delay=2
+tick=161 ready node=1 msgs=1 committed=0
+tick=161 dup from=3 to=1 type=MsgHeartbeat
+tick=161 send from=3 to=1 type=MsgHeartbeat delay=3
+tick=161 drop partition from=3 to=2
+tick=161 ready node=3 msgs=2 committed=0
+tick=161 propose node=3 payload=epoch-161
+tick=161 send from=3 to=1 type=MsgApp delay=2
+tick=161 ready node=3 msgs=1 committed=0
+tick=162 fault=reorder
+tick=162 recv node=1 from=3 type=MsgHeartbeat
+tick=162 recv node=1 from=3 type=MsgHeartbeat
+tick=162 recv node=1 from=3 type=MsgApp
+tick=162 recv node=1 from=3 type=MsgApp
+tick=162 recv node=3 from=1 type=MsgAppResp
+tick=162 recv node=3 from=1 type=MsgHeartbeatResp
+tick=162 recv node=3 from=1 type=MsgAppResp
+tick=162 recv node=3 from=1 type=MsgAppResp
+tick=162 send from=1 to=3 type=MsgHeartbeatResp delay=3
+tick=162 send from=1 to=3 type=MsgHeartbeatResp delay=1
+tick=162 dup from=1 to=3 type=MsgAppResp
+tick=162 send from=1 to=3 type=MsgAppResp delay=2
+tick=162 send from=1 to=3 type=MsgAppResp delay=5
+tick=162 ready node=1 msgs=4 committed=0
+tick=162 dup from=3 to=1 type=MsgApp
+tick=162 send from=3 to=1 type=MsgApp delay=3
+tick=162 dup from=3 to=1 type=MsgHeartbeat
+tick=162 send from=3 to=1 type=MsgHeartbeat delay=2
+tick=162 drop partition from=3 to=2
+tick=162 ready node=3 msgs=3 committed=0
+tick=163 recv node=1 from=3 type=MsgApp
+tick=163 recv node=1 from=3 type=MsgHeartbeat
+tick=163 recv node=1 from=3 type=MsgApp
+tick=163 recv node=3 from=1 type=MsgAppResp
+tick=163 recv node=3 from=1 type=MsgHeartbeatResp
+tick=163 send from=1 to=3 type=MsgHeartbeatResp delay=2
+tick=163 send from=1 to=3 type=MsgAppResp delay=3
+tick=163 send from=1 to=3 type=MsgAppResp delay=1
+tick=163 apply node=1 index=4 term=2 type=EntryNormal
+tick=163 apply node=1 index=5 term=2 type=EntryNormal
+tick=163 apply node=1 index=6 term=2 type=EntryNormal
+tick=163 ready node=1 msgs=3 committed=3
+tick=163 send from=3 to=1 type=MsgApp delay=3
+tick=163 dup from=3 to=1 type=MsgHeartbeat
+tick=163 send from=3 to=1 type=MsgHeartbeat delay=2
+tick=163 drop partition from=3 to=2
+tick=163 ready node=3 msgs=3 committed=0
+tick=164 recv node=1 from=3 type=MsgHeartbeat
+tick=164 recv node=1 from=3 type=MsgHeartbeat
+tick=164 recv node=3 from=1 type=MsgAppResp
+tick=164 recv node=3 from=1 type=MsgAppResp
+tick=164 send from=1 to=3 type=MsgHeartbeatResp delay=2
+tick=164 dup from=1 to=3 type=MsgHeartbeatResp
+tick=164 send from=1 to=3 type=MsgHeartbeatResp delay=3
+tick=164 ready node=1 msgs=2 committed=0
+tick=164 send from=3 to=1 type=MsgApp delay=2
+tick=164 send from=3 to=1 type=MsgHeartbeat delay=2
+tick=164 drop partition from=3 to=2
+tick=164 apply node=3 index=7 term=2 type=EntryNormal
+tick=164 ready node=3 msgs=3 committed=1
+tick=165 recv node=1 from=3 type=MsgApp
+tick=165 recv node=1 from=3 type=MsgHeartbeat
+tick=165 recv node=1 from=3 type=MsgApp
+tick=165 recv node=1 from=3 type=MsgHeartbeat
+tick=165 recv node=1 from=3 type=MsgHeartbeat
+tick=165 recv node=3 from=1 type=MsgHeartbeatResp
+tick=165 recv node=3 from=1 type=MsgAppResp
+tick=165 recv node=3 from=1 type=MsgHeartbeatResp
+tick=165 dup from=1 to=3 type=MsgHeartbeatResp
+tick=165 send from=1 to=3 type=MsgHeartbeatResp delay=2
+tick=165 dup from=1 to=3 type=MsgHeartbeatResp
+tick=165 send from=1 to=3 type=MsgHeartbeatResp delay=6
+tick=165 send from=1 to=3 type=MsgHeartbeatResp delay=3
+tick=165 send from=1 to=3 type=MsgAppResp delay=3
+tick=165 send from=1 to=3 type=MsgAppResp delay=3
+tick=165 ready node=1 msgs=5 committed=0
+tick=165 send from=3 to=1 type=MsgHeartbeat delay=1
+tick=165 drop partition from=3 to=2
+tick=165 ready node=3 msgs=2 committed=0
+tick=166 recv node=1 from=3 type=MsgApp
+tick=166 recv node=1 from=3 type=MsgApp
+tick=166 recv node=1 from=3 type=MsgHeartbeat
+tick=166 recv node=1 from=3 type=MsgApp
+tick=166 recv node=1 from=3 type=MsgHeartbeat
+tick=166 recv node=1 from=3 type=MsgHeartbeat
+tick=166 recv node=3 from=1 type=MsgAppResp
+tick=166 recv node=3 from=1 type=MsgHeartbeatResp
+tick=166 send from=1 to=3 type=MsgHeartbeatResp delay=2
+tick=166 send from=1 to=3 type=MsgHeartbeatResp delay=2
+tick=166 dup from=1 to=3 type=MsgHeartbeatResp
+tick=166 send from=1 to=3 type=MsgHeartbeatResp delay=1
+tick=166 send from=1 to=3 type=MsgAppResp delay=2
+tick=166 send from=1 to=3 type=MsgAppResp delay=3
+tick=166 send from=1 to=3 type=MsgAppResp delay=3
+tick=166 apply node=1 index=7 term=2 type=EntryNormal
+tick=166 ready node=1 msgs=6 committed=1
+tick=166 send from=3 to=1 type=MsgHeartbeat delay=1
+tick=166 drop partition from=3 to=2
+tick=166 ready node=3 msgs=2 committed=0
+tick=167 recv node=1 from=3 type=MsgHeartbeat
+tick=167 recv node=3 from=1 type=MsgAppResp
+tick=167 recv node=3 from=1 type=MsgHeartbeatResp
+tick=167 recv node=3 from=1 type=MsgHeartbeatResp
+tick=167 recv node=3 from=1 type=MsgHeartbeatResp
+tick=167 dup from=1 to=3 type=MsgHeartbeatResp
+tick=167 send from=1 to=3 type=MsgHeartbeatResp delay=2
+tick=167 ready node=1 msgs=1 committed=0
+tick=167 send from=3 to=1 type=MsgHeartbeat delay=1
+tick=167 drop partition from=3 to=2
+tick=167 ready node=3 msgs=2 committed=0
+tick=168 recv node=1 from=3 type=MsgHeartbeat
+tick=168 recv node=3 from=1 type=MsgHeartbeatResp
+tick=168 recv node=3 from=1 type=MsgHeartbeatResp
+tick=168 recv node=3 from=1 type=MsgHeartbeatResp
+tick=168 recv node=3 from=1 type=MsgAppResp
+tick=168 recv node=3 from=1 type=MsgAppResp
+tick=168 recv node=3 from=1 type=MsgHeartbeatResp
+tick=168 recv node=3 from=1 type=MsgHeartbeatResp
+tick=168 recv node=3 from=1 type=MsgHeartbeatResp
+tick=168 recv node=3 from=1 type=MsgAppResp
+tick=168 send from=1 to=3 type=MsgHeartbeatResp delay=2
+tick=168 ready node=1 msgs=1 committed=0
+tick=168 dup from=3 to=1 type=MsgHeartbeat
+tick=168 send from=3 to=1 type=MsgHeartbeat delay=5
+tick=168 drop partition from=3 to=2
+tick=168 ready node=3 msgs=2 committed=0
+tick=168 propose node=3 payload=epoch-168
+tick=168 send from=3 to=1 type=MsgApp delay=3
+tick=168 ready node=3 msgs=1 committed=0
+tick=169 recv node=3 from=1 type=MsgAppResp
+tick=169 recv node=3 from=1 type=MsgAppResp
+tick=169 recv node=3 from=1 type=MsgHeartbeatResp
+tick=169 send from=3 to=1 type=MsgApp delay=1
+tick=169 send from=3 to=1 type=MsgHeartbeat delay=1
+tick=169 drop partition from=3 to=2
+tick=169 ready node=3 msgs=3 committed=0
+tick=170 fault=slow-disk node=2
+tick=170 recv node=1 from=3 type=MsgApp
+tick=170 recv node=1 from=3 type=MsgHeartbeat
+tick=170 recv node=3 from=1 type=MsgHeartbeatResp
+tick=170 recv node=3 from=1 type=MsgHeartbeatResp
+tick=170 send from=1 to=3 type=MsgHeartbeatResp delay=3
+tick=170 send from=1 to=3 type=MsgAppResp delay=2
+tick=170 ready node=1 msgs=2 committed=0
+tick=170 send from=3 to=1 type=MsgApp delay=3
+tick=170 send from=3 to=1 type=MsgApp delay=2
+tick=170 dup from=3 to=1 type=MsgHeartbeat
+tick=170 send from=3 to=1 type=MsgHeartbeat delay=3
+tick=170 drop partition from=3 to=2
+tick=170 ready node=3 msgs=4 committed=0
+tick=171 recv node=1 from=3 type=MsgApp
+tick=171 recv node=3 from=1 type=MsgHeartbeatResp
+tick=171 send from=1 to=3 type=MsgAppResp delay=1
+tick=171 ready node=1 msgs=1 committed=0
+tick=171 send from=3 to=1 type=MsgApp delay=3
+tick=171 send from=3 to=1 type=MsgHeartbeat delay=2
+tick=171 drop partition from=3 to=2
+tick=171 ready node=3 msgs=3 committed=0
+tick=172 recv node=1 from=3 type=MsgApp
+tick=172 recv node=3 from=1 type=MsgHeartbeatResp
+tick=172 recv node=3 from=1 type=MsgAppResp
+tick=172 recv node=3 from=1 type=MsgAppResp
+tick=172 send from=1 to=3 type=MsgAppResp delay=4
+tick=172 ready node=1 msgs=1 committed=0
+tick=172 send from=3 to=1 type=MsgApp delay=3
+tick=172 send from=3 to=1 type=MsgApp delay=3
+tick=172 send from=3 to=1 type=MsgApp delay=3
+tick=172 send from=3 to=1 type=MsgHeartbeat delay=6
+tick=172 drop partition from=3 to=2
+tick=172 apply node=3 index=8 term=2 type=EntryNormal
+tick=172 ready node=3 msgs=5 committed=1
+tick=173 fault=partition isolate=3
+tick=173 drop partition from=3 to=1
+tick=173 drop partition from=3 to=1
+tick=173 drop partition from=3 to=1
+tick=173 drop partition from=3 to=1
+tick=173 drop partition from=1 to=3
+tick=173 drop partition from=3 to=1
+tick=173 drop partition from=3 to=2
+tick=173 ready node=3 msgs=2 committed=0
+tick=174 fault=reorder
+tick=174 drop partition from=3 to=1
+tick=174 drop partition from=3 to=1
+tick=174 drop partition from=3 to=1
+tick=174 drop partition from=3 to=1
+tick=174 drop partition from=3 to=2
+tick=174 ready node=3 msgs=2 committed=0
+tick=175 drop partition from=3 to=1
+tick=175 drop partition from=3 to=1
+tick=175 drop partition from=3 to=1
+tick=175 drop partition from=3 to=1
+tick=175 drop partition from=3 to=2
+tick=175 ready node=3 msgs=2 committed=0
+tick=175 propose node=3 payload=epoch-175
+tick=175 drop partition from=3 to=1
+tick=175 ready node=3 msgs=1 committed=0
+tick=176 drop partition from=1 to=3
+tick=176 drop partition from=3 to=1
+tick=176 drop partition from=3 to=2
+tick=176 ready node=3 msgs=2 committed=0
+tick=177 fault=loss
+tick=177 drop partition from=3 to=1
+tick=177 drop partition from=3 to=2
+tick=177 ready node=3 msgs=2 committed=0
+tick=178 drop partition from=3 to=1
+tick=178 drop partition from=3 to=1
+tick=178 drop partition from=3 to=2
+tick=178 ready node=3 msgs=2 committed=0
+tick=179 drop partition from=3 to=1
+tick=179 drop partition from=3 to=2
+tick=179 ready node=3 msgs=2 committed=0
+tick=180 drop partition from=3 to=1
+tick=180 drop partition from=3 to=2
+tick=180 ready node=3 msgs=2 committed=0
+tick=181 drop partition from=3 to=1
+tick=181 drop partition from=3 to=2
+tick=181 ready node=3 msgs=2 committed=0
+tick=182 fault=pause node=1
+tick=182 pause node=1 left=13
+tick=182 drop partition from=3 to=1
+tick=182 drop partition from=3 to=2
+tick=182 ready node=3 msgs=2 committed=0
+tick=182 propose node=3 payload=epoch-182
+tick=182 drop partition from=3 to=1
+tick=182 ready node=3 msgs=1 committed=0
+tick=183 pause node=1 left=12
+tick=183 drop partition from=3 to=1
+tick=183 drop partition from=3 to=2
+tick=183 ready node=3 msgs=2 committed=0
+tick=184 pause node=1 left=11
+tick=184 drop partition from=3 to=1
+tick=184 drop partition from=3 to=2
+tick=184 ready node=3 msgs=2 committed=0
+tick=185 fault=slow-disk node=3
+tick=185 pause node=1 left=10
+tick=185 drop partition from=3 to=1
+tick=185 drop partition from=3 to=2
+tick=185 ready node=3 msgs=2 committed=0
+tick=186 pause node=1 left=9
+tick=186 drop partition from=3 to=1
+tick=186 drop partition from=3 to=2
+tick=186 ready node=3 msgs=2 committed=0
+tick=187 pause node=1 left=8
+tick=187 drop partition from=3 to=1
+tick=187 drop partition from=3 to=2
+tick=187 ready node=3 msgs=2 committed=0
+tick=188 pause node=1 left=7
+tick=188 drop partition from=3 to=1
+tick=188 drop partition from=3 to=2
+tick=188 ready node=3 msgs=2 committed=0
+tick=189 pause node=1 left=6
+tick=189 drop partition from=3 to=1
+tick=189 drop partition from=3 to=2
+tick=189 ready node=3 msgs=2 committed=0
+tick=189 propose node=3 payload=epoch-189
+tick=189 drop partition from=3 to=1
+tick=189 ready node=3 msgs=1 committed=0
+tick=190 pause node=1 left=5
+tick=190 drop partition from=3 to=1
+tick=190 drop partition from=3 to=2
+tick=190 ready node=3 msgs=2 committed=0
+tick=191 pause node=1 left=4
+tick=191 drop partition from=3 to=1
+tick=191 drop partition from=3 to=2
+tick=191 ready node=3 msgs=2 committed=0
+tick=192 pause node=1 left=3
+tick=192 drop partition from=3 to=1
+tick=192 drop partition from=3 to=2
+tick=192 ready node=3 msgs=2 committed=0
+tick=193 fault=dup
+tick=193 pause node=1 left=2
+tick=193 drop partition from=3 to=1
+tick=193 drop partition from=3 to=2
+tick=193 ready node=3 msgs=2 committed=0
+tick=194 pause node=1 left=1
+tick=194 drop partition from=3 to=1
+tick=194 drop partition from=3 to=2
+tick=194 ready node=3 msgs=2 committed=0
+tick=195 pause node=1 left=0
+tick=195 drop partition from=3 to=1
+tick=195 drop partition from=3 to=2
+tick=195 ready node=3 msgs=2 committed=0
+tick=196 drop partition from=3 to=1
+tick=196 drop partition from=3 to=2
+tick=196 ready node=3 msgs=2 committed=0
+tick=196 propose node=3 payload=epoch-196
+tick=196 drop partition from=3 to=1
+tick=196 ready node=3 msgs=1 committed=0
+tick=197 drop partition from=3 to=1
+tick=197 drop partition from=3 to=2
+tick=197 ready node=3 msgs=2 committed=0
+tick=198 drop partition from=3 to=1
+tick=198 drop partition from=3 to=2
+tick=198 ready node=3 msgs=2 committed=0
+tick=199 drop partition from=3 to=1
+tick=199 drop partition from=3 to=2
+tick=199 ready node=3 msgs=2 committed=0
+tick=200 drop partition from=3 to=1
+tick=200 drop partition from=3 to=2
+tick=200 ready node=3 msgs=2 committed=0
+tick=201 drop partition from=3 to=1
+tick=201 drop partition from=3 to=2
+tick=201 ready node=3 msgs=2 committed=0
+tick=202 drop partition from=3 to=1
+tick=202 drop partition from=3 to=2
+tick=202 ready node=3 msgs=2 committed=0
+tick=203 drop partition from=3 to=1
+tick=203 drop partition from=3 to=2
+tick=203 ready node=3 msgs=2 committed=0
+tick=203 propose node=3 payload=epoch-203
+tick=203 drop partition from=3 to=1
+tick=203 ready node=3 msgs=1 committed=0
+tick=204 send from=2 to=1 type=MsgPreVote delay=1
+tick=204 drop partition from=2 to=3
+tick=204 ready node=2 msgs=2 committed=0
+tick=204 drop partition from=3 to=1
+tick=204 drop partition from=3 to=2
+tick=204 ready node=3 msgs=2 committed=0
+tick=205 fault=crash node=3 tear=true
+tick=205 recv node=1 from=2 type=MsgPreVote
+tick=205 drop loss from=1 to=2 type=MsgPreVoteResp
+tick=205 ready node=1 msgs=1 committed=0
+tick=210 fault=pause node=2
+tick=210 pause node=2 left=4
+tick=210 propose skip=no-leader
+tick=211 pause node=2 left=3
+tick=212 pause node=2 left=2
+tick=213 pause node=2 left=1
+tick=214 pause node=2 left=0
+tick=217 propose skip=no-leader
+tick=224 propose skip=no-leader
+tick=225 restart node=3
+tick=230 fault=pause node=3
+tick=230 pause node=3 left=7
+tick=231 pause node=3 left=6
+tick=231 propose skip=no-leader
+tick=232 pause node=3 left=5
+tick=233 pause node=3 left=4
+tick=234 pause node=3 left=3
+tick=235 pause node=3 left=2
+tick=236 pause node=3 left=1
+tick=237 pause node=3 left=0
+tick=238 propose skip=no-leader
+tick=245 propose skip=no-leader
+tick=252 propose skip=no-leader
+tick=259 propose skip=no-leader
+tick=266 propose skip=no-leader
+tick=273 propose skip=no-leader
+tick=280 propose skip=no-leader
+tick=286 fault=torn-armed
+tick=287 fault=slow-disk node=2
+tick=287 propose skip=no-leader
+tick=290 fault=torn-armed
+tick=294 propose skip=no-leader
+tick=301 propose skip=no-leader
+tick=307 fault=crash node=2 tear=false
+tick=308 propose skip=no-leader
+tick=309 fault=torn-armed
+tick=310 fault=crash node=1 tear=true
+tick=315 propose skip=no-leader
+tick=322 propose skip=no-leader
+tick=327 restart node=2
+tick=329 propose skip=no-leader
+tick=330 restart node=1
+tick=336 propose skip=no-leader
+tick=343 propose skip=no-leader
+tick=350 propose skip=no-leader
+tick=357 propose skip=no-leader
+tick=360 drop partition from=3 to=1
+tick=360 drop partition from=3 to=2
+tick=360 ready node=3 msgs=2 committed=0
+tick=364 propose skip=no-leader
+tick=371 propose skip=no-leader
+tick=378 propose skip=no-leader
+tick=385 propose skip=no-leader
+tick=392 propose skip=no-leader
+tick=399 propose skip=no-leader
+tick=402 propose skip=no-leader
+tick=409 propose skip=no-leader
+tick=416 propose skip=no-leader
+tick=423 propose skip=no-leader
+tick=430 propose skip=no-leader
+tick=437 propose skip=no-leader
+tick=444 propose skip=no-leader
+tick=451 propose skip=no-leader
+tick=458 dup from=2 to=1 type=MsgPreVote
+tick=458 send from=2 to=1 type=MsgPreVote delay=3
+tick=458 send from=2 to=3 type=MsgPreVote delay=6
+tick=458 ready node=2 msgs=2 committed=0
+tick=458 propose skip=no-leader
+tick=461 recv node=1 from=2 type=MsgPreVote
+tick=461 send from=1 to=2 type=MsgPreVoteResp delay=1
+tick=461 ready node=1 msgs=1 committed=0
+tick=462 recv node=1 from=2 type=MsgPreVote
+tick=462 recv node=2 from=1 type=MsgPreVoteResp
+tick=462 drop loss from=1 to=2 type=MsgPreVoteResp
+tick=462 ready node=1 msgs=1 committed=0
+tick=462 ready node=2 msgs=0 committed=0
+tick=464 recv node=3 from=2 type=MsgPreVote
+tick=464 send from=3 to=2 type=MsgPreVoteResp delay=1
+tick=464 ready node=3 msgs=1 committed=0
+tick=465 recv node=2 from=3 type=MsgPreVoteResp
+tick=465 propose skip=no-leader
+tick=472 propose skip=no-leader
+tick=479 propose skip=no-leader
+tick=486 propose skip=no-leader
+tick=489 send from=3 to=1 type=MsgPreVote delay=1
+tick=489 send from=3 to=2 type=MsgPreVote delay=3
+tick=489 ready node=3 msgs=2 committed=0
+tick=490 recv node=1 from=3 type=MsgPreVote
+tick=490 send from=1 to=3 type=MsgPreVoteResp delay=3
+tick=490 ready node=1 msgs=1 committed=0
+tick=492 recv node=2 from=3 type=MsgPreVote
+tick=492 send from=2 to=3 type=MsgPreVoteResp delay=2
+tick=492 ready node=2 msgs=1 committed=0
+tick=493 recv node=3 from=1 type=MsgPreVoteResp
+tick=493 drop loss from=3 to=1 type=MsgVote
+tick=493 send from=3 to=2 type=MsgVote delay=6
+tick=493 ready node=3 msgs=2 committed=0
+tick=493 propose skip=no-leader
+tick=494 recv node=3 from=2 type=MsgPreVoteResp
+tick=499 recv node=2 from=3 type=MsgVote
+tick=499 drop loss from=2 to=3 type=MsgVoteResp
+tick=499 ready node=2 msgs=1 committed=0
+tick=500 propose skip=no-leader
+tick=507 propose skip=no-leader
+tick=514 propose skip=no-leader
+tick=518 drop loss from=1 to=2 type=MsgPreVote
+tick=518 send from=1 to=3 type=MsgPreVote delay=3
+tick=518 ready node=1 msgs=2 committed=0
+tick=521 recv node=3 from=1 type=MsgPreVote
+tick=521 send from=3 to=1 type=MsgPreVoteResp delay=1
+tick=521 ready node=3 msgs=1 committed=0
+tick=521 propose skip=no-leader
+tick=522 recv node=1 from=3 type=MsgPreVoteResp
+tick=522 ready node=1 msgs=0 committed=0
+tick=528 propose skip=no-leader
+tick=535 propose skip=no-leader
+tick=542 propose skip=no-leader
+tick=549 propose skip=no-leader
+tick=556 propose skip=no-leader
+tick=563 propose skip=no-leader
+tick=570 propose skip=no-leader
+tick=577 propose skip=no-leader
+tick=584 propose skip=no-leader
+tick=591 propose skip=no-leader
+tick=598 propose skip=no-leader
+tick=605 propose skip=no-leader
+tick=612 propose skip=no-leader
+tick=619 propose skip=no-leader
+tick=626 propose skip=no-leader
+tick=632 send from=1 to=2 type=MsgPreVote delay=2
+tick=632 send from=1 to=3 type=MsgPreVote delay=3
+tick=632 ready node=1 msgs=2 committed=0
+tick=633 propose skip=no-leader
+tick=634 recv node=2 from=1 type=MsgPreVote
+tick=634 dup from=2 to=1 type=MsgPreVote
+tick=634 send from=2 to=1 type=MsgPreVote delay=5
+tick=634 dup from=2 to=3 type=MsgPreVote
+tick=634 send from=2 to=3 type=MsgPreVote delay=1
+tick=634 send from=2 to=1 type=MsgPreVoteResp delay=3
+tick=634 ready node=2 msgs=3 committed=0
+tick=635 recv node=3 from=1 type=MsgPreVote
+tick=635 recv node=3 from=2 type=MsgPreVote
+tick=635 send from=3 to=1 type=MsgPreVoteResp delay=2
+tick=635 dup from=3 to=2 type=MsgPreVoteResp
+tick=635 send from=3 to=2 type=MsgPreVoteResp delay=5
+tick=635 ready node=3 msgs=2 committed=0
+tick=636 recv node=3 from=2 type=MsgPreVote
+tick=636 send from=3 to=2 type=MsgPreVoteResp delay=2
+tick=636 ready node=3 msgs=1 committed=0
+tick=637 recv node=1 from=2 type=MsgPreVoteResp
+tick=637 recv node=1 from=3 type=MsgPreVoteResp
+tick=637 send from=1 to=2 type=MsgVote delay=3
+tick=637 send from=1 to=3 type=MsgVote delay=1
+tick=637 ready node=1 msgs=2 committed=0
+tick=638 recv node=2 from=3 type=MsgPreVoteResp
+tick=638 recv node=3 from=1 type=MsgVote
+tick=638 send from=3 to=1 type=MsgVoteResp delay=1
+tick=638 ready node=3 msgs=1 committed=0
+tick=639 recv node=1 from=2 type=MsgPreVote
+tick=639 recv node=1 from=3 type=MsgVoteResp
+tick=639 send from=1 to=2 type=MsgPreVoteResp delay=2
+tick=639 ready node=1 msgs=1 committed=0
+tick=640 recv node=1 from=2 type=MsgPreVote
+tick=640 recv node=2 from=1 type=MsgVote
+tick=640 recv node=2 from=3 type=MsgPreVoteResp
+tick=640 dup from=1 to=2 type=MsgPreVoteResp
+tick=640 send from=1 to=2 type=MsgPreVoteResp delay=6
+tick=640 ready node=1 msgs=1 committed=0
+tick=640 send from=2 to=1 type=MsgVoteResp delay=3
+tick=640 ready node=2 msgs=1 committed=0
+tick=640 propose skip=no-leader
+tick=641 recv node=2 from=1 type=MsgPreVoteResp
+tick=641 recv node=2 from=3 type=MsgPreVoteResp
+tick=643 recv node=1 from=2 type=MsgVoteResp
+tick=643 send from=1 to=2 type=MsgApp delay=2
+tick=643 drop loss from=1 to=3 type=MsgApp
+tick=643 send from=1 to=2 type=MsgHeartbeat delay=1
+tick=643 send from=1 to=3 type=MsgHeartbeat delay=2
+tick=643 ready node=1 msgs=4 committed=0
+tick=644 recv node=2 from=1 type=MsgHeartbeat
+tick=644 dup from=1 to=2 type=MsgHeartbeat
+tick=644 send from=1 to=2 type=MsgHeartbeat delay=1
+tick=644 send from=1 to=3 type=MsgHeartbeat delay=2
+tick=644 ready node=1 msgs=2 committed=0
+tick=644 dup from=2 to=1 type=MsgHeartbeatResp
+tick=644 send from=2 to=1 type=MsgHeartbeatResp delay=1
+tick=644 ready node=2 msgs=1 committed=0
+tick=645 recv node=1 from=2 type=MsgHeartbeatResp
+tick=645 recv node=2 from=1 type=MsgApp
+tick=645 recv node=2 from=1 type=MsgHeartbeat
+tick=645 recv node=3 from=1 type=MsgHeartbeat
+tick=645 send from=1 to=2 type=MsgApp delay=2
+tick=645 drop loss from=1 to=2 type=MsgHeartbeat
+tick=645 send from=1 to=3 type=MsgHeartbeat delay=3
+tick=645 ready node=1 msgs=3 committed=0
+tick=645 dup from=2 to=1 type=MsgHeartbeatResp
+tick=645 send from=2 to=1 type=MsgHeartbeatResp delay=1
+tick=645 send from=2 to=1 type=MsgAppResp delay=2
+tick=645 ready node=2 msgs=2 committed=0
+tick=645 send from=3 to=1 type=MsgHeartbeatResp delay=6
+tick=645 ready node=3 msgs=1 committed=0
+tick=646 recv node=1 from=2 type=MsgHeartbeatResp
+tick=646 recv node=1 from=2 type=MsgHeartbeatResp
+tick=646 recv node=2 from=1 type=MsgPreVoteResp
+tick=646 recv node=2 from=1 type=MsgHeartbeat
+tick=646 recv node=3 from=1 type=MsgHeartbeat
+tick=646 send from=1 to=2 type=MsgApp delay=1
+tick=646 send from=1 to=2 type=MsgApp delay=2
+tick=646 send from=1 to=2 type=MsgHeartbeat delay=1
+tick=646 send from=1 to=3 type=MsgHeartbeat delay=3
+tick=646 ready node=1 msgs=4 committed=0
+tick=646 send from=2 to=1 type=MsgHeartbeatResp delay=2
+tick=646 ready node=2 msgs=1 committed=0
+tick=646 send from=3 to=1 type=MsgHeartbeatResp delay=2
+tick=646 ready node=3 msgs=1 committed=0
+tick=647 recv node=1 from=2 type=MsgHeartbeatResp
+tick=647 recv node=1 from=2 type=MsgAppResp
+tick=647 recv node=2 from=1 type=MsgPreVoteResp
+tick=647 recv node=2 from=1 type=MsgApp
+tick=647 recv node=2 from=1 type=MsgApp
+tick=647 recv node=2 from=1 type=MsgHeartbeat
+tick=647 send from=1 to=2 type=MsgApp delay=5
+tick=647 dup from=1 to=2 type=MsgApp
+tick=647 send from=1 to=2 type=MsgApp delay=2
+tick=647 send from=1 to=2 type=MsgHeartbeat delay=1
+tick=647 send from=1 to=3 type=MsgHeartbeat delay=2
+tick=647 ready node=1 msgs=4 committed=0
+tick=647 send from=2 to=1 type=MsgHeartbeatResp delay=3
+tick=647 dup from=2 to=1 type=MsgAppResp
+tick=647 send from=2 to=1 type=MsgAppResp delay=1
+tick=647 send from=2 to=1 type=MsgAppResp delay=2
+tick=647 ready node=2 msgs=3 committed=0
+tick=647 propose node=1 payload=epoch-647
+tick=647 ready node=1 msgs=0 committed=0
+tick=648 recv node=1 from=2 type=MsgHeartbeatResp
+tick=648 recv node=1 from=2 type=MsgAppResp
+tick=648 recv node=1 from=3 type=MsgHeartbeatResp
+tick=648 recv node=2 from=1 type=MsgApp
+tick=648 recv node=2 from=1 type=MsgHeartbeat
+tick=648 recv node=3 from=1 type=MsgHeartbeat
+tick=648 send from=1 to=2 type=MsgApp delay=1
+tick=648 drop loss from=1 to=3 type=MsgApp
+tick=648 send from=1 to=2 type=MsgHeartbeat delay=4
+tick=648 send from=1 to=3 type=MsgHeartbeat delay=6
+tick=648 ready node=1 msgs=4 committed=0
+tick=648 dup from=2 to=1 type=MsgHeartbeatResp
+tick=648 send from=2 to=1 type=MsgHeartbeatResp delay=3
+tick=648 send from=2 to=1 type=MsgAppResp delay=1
+tick=648 ready node=2 msgs=2 committed=0
+tick=648 send from=3 to=1 type=MsgHeartbeatResp delay=3
+tick=648 ready node=3 msgs=1 committed=0
+tick=649 recv node=1 from=2 type=MsgAppResp
+tick=649 recv node=1 from=2 type=MsgAppResp
+tick=649 recv node=1 from=2 type=MsgAppResp
+tick=649 recv node=2 from=1 type=MsgApp
+tick=649 recv node=2 from=1 type=MsgApp
+tick=649 recv node=3 from=1 type=MsgHeartbeat
+tick=649 recv node=3 from=1 type=MsgHeartbeat
+tick=649 send from=1 to=2 type=MsgHeartbeat delay=1
+tick=649 send from=1 to=3 type=MsgHeartbeat delay=3
+tick=649 ready node=1 msgs=2 committed=0
+tick=649 send from=2 to=1 type=MsgAppResp delay=2
+tick=649 send from=2 to=1 type=MsgAppResp delay=3
+tick=649 apply node=2 index=4 term=2 type=EntryNormal
+tick=649 apply node=2 index=5 term=2 type=EntryNormal
+tick=649 apply node=2 index=6 term=2 type=EntryNormal
+tick=649 apply node=2 index=7 term=2 type=EntryNormal
+tick=649 ready node=2 msgs=2 committed=4
+tick=649 send from=3 to=1 type=MsgHeartbeatResp delay=1
+tick=649 dup from=3 to=1 type=MsgHeartbeatResp
+tick=649 send from=3 to=1 type=MsgHeartbeatResp delay=1
+tick=649 ready node=3 msgs=2 committed=0
+tick=650 recv node=1 from=2 type=MsgHeartbeatResp
+tick=650 recv node=1 from=3 type=MsgHeartbeatResp
+tick=650 recv node=1 from=3 type=MsgHeartbeatResp
+tick=650 recv node=2 from=1 type=MsgApp
+tick=650 recv node=2 from=1 type=MsgHeartbeat
+tick=650 send from=1 to=2 type=MsgApp delay=1
+tick=650 send from=1 to=3 type=MsgApp delay=3
+tick=650 send from=1 to=3 type=MsgApp delay=1
+tick=650 send from=1 to=2 type=MsgHeartbeat delay=2
+tick=650 send from=1 to=3 type=MsgHeartbeat delay=1
+tick=650 ready node=1 msgs=5 committed=0
+tick=650 dup from=2 to=1 type=MsgHeartbeatResp
+tick=650 send from=2 to=1 type=MsgHeartbeatResp delay=1
+tick=650 send from=2 to=1 type=MsgAppResp delay=3
+tick=650 ready node=2 msgs=2 committed=0
+tick=651 recv node=1 from=2 type=MsgHeartbeatResp
+tick=651 recv node=1 from=2 type=MsgAppResp
+tick=651 recv node=1 from=2 type=MsgHeartbeatResp
+tick=651 recv node=1 from=3 type=MsgHeartbeatResp
+tick=651 recv node=1 from=3 type=MsgHeartbeatResp
+tick=651 recv node=1 from=3 type=MsgHeartbeatResp
+tick=651 recv node=2 from=1 type=MsgApp
+tick=651 recv node=3 from=1 type=MsgApp
+tick=651 recv node=3 from=1 type=MsgHeartbeat
+tick=651 send from=1 to=2 type=MsgApp delay=4
+tick=651 send from=1 to=2 type=MsgApp delay=1
+tick=651 send from=1 to=2 type=MsgApp delay=1
+tick=651 dup from=1 to=3 type=MsgApp
+tick=651 send from=1 to=3 type=MsgApp delay=5
+tick=651 send from=1 to=3 type=MsgApp delay=1
+tick=651 send from=1 to=3 type=MsgApp delay=2
+tick=651 dup from=1 to=2 type=MsgHeartbeat
+tick=651 send from=1 to=2 type=MsgHeartbeat delay=3
+tick=651 send from=1 to=3 type=MsgHeartbeat delay=1
+tick=651 apply node=1 index=8 term=2 type=EntryNormal
+tick=651 apply node=1 index=9 term=4 type=EntryNormal
+tick=651 ready node=1 msgs=8 committed=2
+tick=651 drop loss from=2 to=1 type=MsgAppResp
+tick=651 ready node=2 msgs=1 committed=0
+tick=651 dup from=3 to=1 type=MsgHeartbeatResp
+tick=651 send from=3 to=1 type=MsgHeartbeatResp delay=1
+tick=651 send from=3 to=1 type=MsgAppResp delay=2
+tick=651 ready node=3 msgs=2 committed=0
