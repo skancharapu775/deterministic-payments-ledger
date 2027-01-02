@@ -499,9 +499,13 @@ Performance checks run only when a stage changes code that runs during load on a
 
 Stage 1 changes the Raft sequencer, which is on the replicated path only. Its checks are the functional set plus paired replicated sustain at about 90% of the replicated knee: Calvin zipf 24k/s and uniform 22k/s.
 
+Stage 2 changes shard code that runs during load. Its checks are the functional set plus paired sustain at about 90% of the knee: Calvin zipf 83k/s and uniform 70k/s unreplicated, and Calvin zipf 24k/s and uniform 22k/s replicated.
+
 ## Deterministic simulation
 
 The Raft sequencer has one step-driven core in `internal/raftseq`. Production keeps today's driver: `tickLoop`, `readyLoop`, `applyLoop`, and a leader that sends while its own persist runs. The simulation driver in `sim/` steps the same core. Production binaries never import `sim/`.
+
+Stage 2 adds the same split for the Calvin epoch stream, shard executor, decision exchange, and replica catch-up. Production keeps today's goroutines: the sequencer `loop`, per-destination outbound workers, the shard executor loop, and catch-up retries. Simulation in `sim/` steps those cores, including a cooperative decision wait so one seed always produces the same trace.
 
 ### Stage 1 fix classification
 
@@ -618,6 +622,26 @@ SIM_CAMPAIGN_10K=1 go test ./sim -count=1 -run TestCampaignTenThousandSeeds
 ```
 
 A failing seed is written under `sim/testdata/regressions/`.
+
+Run one Calvin seed twice and compare traces:
+
+```bash
+go test ./sim -count=1 -run TestCalvinSameSeedRepeatsTheSameTrace
+```
+
+Run the 1,000-seed Calvin campaign:
+
+```bash
+go test ./sim -count=1 -run TestCalvinCampaignThousandSeeds
+```
+
+Run the 10,000-seed Calvin campaign:
+
+```bash
+SIM_CALVIN_10K=1 go test ./sim -count=1 -run TestCalvinCampaignTenThousandSeeds
+```
+
+After each Calvin seed the campaign checks I1–I6 and ACCOUNTS, no double-applies, every acknowledged payment durable, replica digests and full dumps identical, no unknown outcomes after quiesce, and the Stage 1 Raft properties.
 
 ## Checker
 
