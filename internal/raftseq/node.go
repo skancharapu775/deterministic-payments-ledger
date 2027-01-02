@@ -52,11 +52,12 @@ type Config struct {
 // Node is one Raft replica and the sequencer state machine in front of it.
 type Node struct {
 	pb.UnimplementedRaftTransportServer
-	cfg   Config
-	env   env.Env
-	store *raftstore.Store
-	rn    raft.Node
-	seq   *sequencer.Sequencer
+	cfg     Config
+	env     env.Env
+	store   *raftstore.Store
+	core    *Core
+	seq     *sequencer.Sequencer
+	readyCh chan struct{}
 
 	mu          sync.Mutex
 	committed   []*pb.Epoch
@@ -78,6 +79,8 @@ type Node struct {
 	applyWake  chan struct{}
 	applyClose chan struct{}
 	wg         sync.WaitGroup
+	localMu    sync.Mutex
+	localQ     []*raftpb.Message
 
 	diag         bool
 	lastHB       atomic.Int64
@@ -116,26 +119,22 @@ func Start(cfg Config) (*Node, error) {
 		stop:       make(chan struct{}),
 		applyWake:  make(chan struct{}, 1),
 		applyClose: make(chan struct{}),
+		readyCh:    make(chan struct{}, 1),
 	}
-	rc := &raft.Config{
-		ID:              cfg.ID,
-		ElectionTick:    electionTick,
-		HeartbeatTick:   heartbeatTick,
-		Storage:         store,
-		MaxSizePerMsg:   1 << 20,
-		MaxInflightMsgs: 256,
-		PreVote:         true,
-		// CheckQuorum turns a leader that cannot hear followers into a
-		// follower. It is off unless RAFT_CHECK_QUORUM=1; the overload runs
-		// compare both settings. PreVote stays on either way.
-		CheckQuorum: os.Getenv("RAFT_CHECK_QUORUM") == "1",
-		Logger:      quietLogger{},
+	// CheckQuorum turns a leader that cannot hear followers into a
+	// follower. It is off unless RAFT_CHECK_QUORUM=1; the overload runs
+	// compare both settings. PreVote stays on either way.
+	core, err := NewCore(CoreConfig{
+		ID:          cfg.ID,
+		Storage:     store,
+		Peers:       bootstrapPeers(cfg.Peers),
+		CheckQuorum: checkQuorumFromEnv(),
+	})
+	if err != nil {
+		_ = store.Close()
+		return nil, err
 	}
-	if store.Empty() {
-		n.rn = raft.StartNode(rc, bootstrapPeers(cfg.Peers))
-	} else {
-		n.rn = raft.RestartNode(rc)
-	}
+	n.core = core
 
 	seqCfg := cfg.Sequencer
 	seqCfg.LogPath = cfg.EpochLog
@@ -145,7 +144,6 @@ func Start(cfg Config) (*Node, error) {
 	seqCfg.Replica = n
 	seq, err := sequencer.Start(seqCfg)
 	if err != nil {
-		n.rn.Stop()
 		_ = store.Close()
 		return nil, err
 	}
@@ -185,9 +183,6 @@ func (n *Node) Stop() {
 		close(n.stop)
 	}
 	n.wg.Wait()
-	if n.rn != nil {
-		n.rn.Stop()
-	}
 	n.peerMu.Lock()
 	for _, c := range n.conns {
 		_ = c.Close()
@@ -244,9 +239,7 @@ func (n *Node) propose(payments []*pb.Payment, wait bool) (uint64, chan proposeR
 		n.waiters[id] = ch
 		n.mu.Unlock()
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := n.rn.Propose(ctx, payload); err != nil {
+	if err := n.core.Propose(payload); err != nil {
 		if wait {
 			n.mu.Lock()
 			delete(n.waiters, id)
@@ -254,6 +247,7 @@ func (n *Node) propose(payments []*pb.Payment, wait bool) (uint64, chan proposeR
 		}
 		return 0, nil, err
 	}
+	n.notifyReady()
 	return id, ch, nil
 }
 
@@ -296,10 +290,31 @@ func (n *Node) Deliver(ctx context.Context, env *pb.RaftEnvelope) (*pb.Empty, er
 	if err := proto.Unmarshal(env.GetMessage(), msg); err != nil {
 		return nil, err
 	}
-	if err := n.rn.Step(ctx, msg); err != nil {
+	if err := n.core.Step(msg); err != nil {
 		return nil, err
 	}
+	n.notifyReady()
 	return &pb.Empty{}, nil
+}
+
+func (n *Node) flushLocal() {
+	n.localMu.Lock()
+	msgs := n.localQ
+	n.localQ = nil
+	n.localMu.Unlock()
+	for _, msg := range msgs {
+		_ = n.core.Step(msg)
+	}
+	if len(msgs) > 0 {
+		n.notifyReady()
+	}
+}
+
+func (n *Node) notifyReady() {
+	select {
+	case n.readyCh <- struct{}{}:
+	default:
+	}
 }
 
 func (n *Node) tickLoop() {
@@ -312,7 +327,8 @@ func (n *Node) tickLoop() {
 			return
 		case <-ticker.C():
 			if !n.paused.Load() {
-				n.rn.Tick()
+				n.core.Tick()
+				n.notifyReady()
 			}
 		}
 	}
@@ -321,14 +337,23 @@ func (n *Node) tickLoop() {
 func (n *Node) readyLoop() {
 	defer n.wg.Done()
 	defer close(n.applyClose)
+	n.drainReady()
 	for {
 		select {
 		case <-n.stop:
 			return
-		case rd := <-n.rn.Ready():
-			n.handleReady(rd)
-			n.rn.Advance()
+		case <-n.readyCh:
+			n.drainReady()
 		}
+	}
+}
+
+func (n *Node) drainReady() {
+	for n.core.HasReady() {
+		rd := n.core.Ready()
+		n.handleReady(rd)
+		n.core.Advance()
+		n.flushLocal()
 	}
 }
 
@@ -399,25 +424,8 @@ func (n *Node) handleReady(rd raft.Ready) {
 			n.failWaiters(sequencer.ErrNotLeader)
 		}
 	}
-	// The leader may send heartbeats and MsgApp while its own persist is in
-	// flight. Followers persist before they send responses. Committed
-	// entries are applied only after this node's persist returns, so an
-	// epoch is still acknowledged only once a majority, including this
-	// node when it is the leader, has the entry durably.
-	leader := n.leader.Load() && !n.paused.Load()
 	persistStart := n.env.Clock.Now()
-	persistErrCh := make(chan error, 1)
-	go func() {
-		persistErrCh <- n.store.PersistReady(rd.Entries, rd.HardState, rd.MustSync)
-	}()
-	if leader {
-		// Heartbeats and MsgApp go out while this node's own persist runs.
-		n.sendReady(rd.Messages)
-	}
-	persistErr := <-persistErrCh
-	if persistErr == nil && !leader && !n.paused.Load() {
-		n.sendReady(rd.Messages)
-	}
+	out, persistErr := n.core.HandleReady(rd, n.leader.Load(), n.paused.Load(), n.sendReady)
 	if n.diag {
 		n.noteMax(&n.persistMax, n.env.Clock.Since(persistStart).Nanoseconds())
 	}
@@ -425,11 +433,11 @@ func (n *Node) handleReady(rd raft.Ready) {
 		n.failWaiters(persistErr)
 		return
 	}
-	if len(rd.CommittedEntries) == 0 {
+	if len(out.Committed) == 0 {
 		return
 	}
-	ents := make([]*raftpb.Entry, len(rd.CommittedEntries))
-	for i, ent := range rd.CommittedEntries {
+	ents := make([]*raftpb.Entry, len(out.Committed))
+	for i, ent := range out.Committed {
 		ents[i] = proto.Clone(ent).(*raftpb.Entry)
 	}
 	n.enqueueApply(ents)
@@ -536,7 +544,9 @@ func (n *Node) failWaiters(err error) {
 
 func (n *Node) send(msg *raftpb.Message) {
 	if msg.GetTo() == n.cfg.ID {
-		_ = n.rn.Step(context.Background(), msg)
+		n.localMu.Lock()
+		n.localQ = append(n.localQ, msg)
+		n.localMu.Unlock()
 		return
 	}
 	client, err := n.peerClient(msg.GetTo())
@@ -607,5 +617,7 @@ func (quietLogger) Warning(...interface{})          {}
 func (quietLogger) Warningf(string, ...interface{}) {}
 func (quietLogger) Fatal(...interface{})            {}
 func (quietLogger) Fatalf(string, ...interface{})   {}
-func (quietLogger) Panic(...interface{})            {}
-func (quietLogger) Panicf(string, ...interface{})   {}
+func (quietLogger) Panic(v ...interface{})          { panic(fmt.Sprint(v...)) }
+func (quietLogger) Panicf(format string, v ...interface{}) {
+	panic(fmt.Sprintf(format, v...))
+}
