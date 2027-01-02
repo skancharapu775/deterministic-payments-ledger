@@ -1,0 +1,542 @@
+seed 8
+err no committed epochs
+
+boot node=1
+boot node=2
+boot node=3
+tick=0 apply node=1 index=1 term=1 type=EntryConfChange
+tick=0 apply node=1 index=2 term=1 type=EntryConfChange
+tick=0 apply node=1 index=3 term=1 type=EntryConfChange
+tick=0 ready node=1 msgs=0 committed=3
+tick=0 apply node=2 index=1 term=1 type=EntryConfChange
+tick=0 apply node=2 index=2 term=1 type=EntryConfChange
+tick=0 apply node=2 index=3 term=1 type=EntryConfChange
+tick=0 ready node=2 msgs=0 committed=3
+tick=0 apply node=3 index=1 term=1 type=EntryConfChange
+tick=0 apply node=3 index=2 term=1 type=EntryConfChange
+tick=0 apply node=3 index=3 term=1 type=EntryConfChange
+tick=0 ready node=3 msgs=0 committed=3
+boot calvin shards=2 replicas=2
+tick=1 offer key=s8-p1 from=acct-000001 to=acct-000007 amount=2
+tick=1 offer key=s8-p2 from=acct-000003 to=acct-000005 amount=23
+tick=1 offer key=s8-p3 from=acct-000002 to=acct-000006 amount=2
+tick=3 offer key=s8-p4 from=acct-000007 to=acct-000006 amount=19
+tick=3 offer key=s8-p5 from=acct-000000 to=acct-000007 amount=25
+tick=3 offer key=s8-p6 from=acct-000001 to=acct-000005 amount=1
+tick=5 offer key=s8-p7 from=acct-000000 to=acct-000005 amount=1
+tick=5 offer key=s8-p8 from=acct-000000 to=acct-000005 amount=22
+tick=5 offer key=s8-p9 from=acct-000005 to=acct-000002 amount=18
+tick=5 propose skip=no-leader
+tick=6 offer key=s8-p10 from=acct-000004 to=acct-000001 amount=22
+tick=6 offer key=s8-p11 from=acct-000007 to=acct-000006 amount=15
+tick=6 offer key=s8-p12 from=acct-000004 to=acct-000005 amount=16
+tick=8 offer key=s8-p13 from=acct-000003 to=acct-000002 amount=3
+tick=8 offer key=s8-p14 from=acct-000006 to=acct-000002 amount=20
+tick=8 offer key=s8-p15 from=acct-000002 to=acct-000005 amount=1
+tick=9 offer key=s8-p16 from=acct-000007 to=acct-000005 amount=4
+tick=9 offer key=s8-p17 from=acct-000004 to=acct-000001 amount=6
+tick=10 offer key=s8-p18 from=acct-000004 to=acct-000006 amount=20
+tick=10 propose skip=no-leader
+tick=11 offer key=s8-p19 from=acct-000004 to=acct-000005 amount=14
+tick=11 offer key=s8-p20 from=acct-000007 to=acct-000000 amount=12
+tick=11 offer key=s8-p21 from=acct-000005 to=acct-000003 amount=9
+tick=12 offer key=s8-p22 from=acct-000007 to=acct-000005 amount=6
+tick=14 offer key=s8-p23 from=acct-000000 to=acct-000004 amount=17
+tick=15 offer key=s8-p24 from=acct-000001 to=acct-000005 amount=18
+tick=15 offer key=s8-p25 from=acct-000005 to=acct-000000 amount=9
+tick=15 offer key=s8-p26 from=acct-000002 to=acct-000003 amount=4
+tick=15 propose skip=no-leader
+tick=16 offer key=s8-p27 from=acct-000003 to=acct-000001 amount=17
+tick=16 offer key=s8-p28 from=acct-000002 to=acct-000004 amount=14
+tick=16 offer key=s8-p29 from=acct-000004 to=acct-000003 amount=16
+tick=18 offer key=s8-p30 from=acct-000007 to=acct-000005 amount=16
+tick=19 offer key=s8-p31 from=acct-000001 to=acct-000007 amount=4
+tick=19 offer key=s8-p32 from=acct-000001 to=acct-000003 amount=1
+tick=20 offer key=s8-p33 from=acct-000003 to=acct-000004 amount=3
+tick=20 propose skip=no-leader
+tick=21 offer key=s8-p34 from=acct-000000 to=acct-000005 amount=17
+tick=21 offer key=s8-p35 from=acct-000003 to=acct-000002 amount=8
+tick=22 offer key=s8-p36 from=acct-000003 to=acct-000006 amount=3
+tick=25 offer key=s8-p37 from=acct-000002 to=acct-000005 amount=8
+tick=25 propose skip=no-leader
+tick=26 offer key=s8-p38 from=acct-000005 to=acct-000004 amount=4
+tick=26 offer key=s8-p39 from=acct-000003 to=acct-000001 amount=25
+tick=26 offer key=s8-p40 from=acct-000004 to=acct-000002 amount=6
+tick=27 offer key=s8-p41 from=acct-000000 to=acct-000003 amount=17
+tick=27 offer key=s8-p42 from=acct-000006 to=acct-000002 amount=22
+tick=28 offer key=s8-p43 from=acct-000004 to=acct-000000 amount=8
+tick=30 propose skip=no-leader
+tick=33 offer key=s8-p44 from=acct-000007 to=acct-000002 amount=22
+tick=33 offer key=s8-p45 from=acct-000004 to=acct-000000 amount=11
+tick=33 offer key=s8-p46 from=acct-000006 to=acct-000001 amount=16
+tick=35 offer key=s8-p47 from=acct-000001 to=acct-000005 amount=24
+tick=35 propose skip=no-leader
+tick=38 offer key=s8-p48 from=acct-000002 to=acct-000006 amount=23
+tick=38 offer key=s8-p49 from=acct-000006 to=acct-000000 amount=20
+tick=38 offer key=s8-p50 from=acct-000003 to=acct-000006 amount=6
+tick=40 propose skip=no-leader
+tick=41 offer key=s8-p51 from=acct-000004 to=acct-000000 amount=16
+tick=41 offer key=s8-p52 from=acct-000004 to=acct-000005 amount=17
+tick=41 offer key=s8-p53 from=acct-000005 to=acct-000000 amount=16
+tick=42 offer key=s8-p54 from=acct-000002 to=acct-000007 amount=6
+tick=43 offer key=s8-p55 from=acct-000005 to=acct-000001 amount=22
+tick=44 offer key=s8-p56 from=acct-000005 to=acct-000007 amount=13
+tick=45 offer key=s8-p57 from=acct-000003 to=acct-000005 amount=10
+tick=45 offer key=s8-p58 from=acct-000007 to=acct-000004 amount=1
+tick=45 propose skip=no-leader
+tick=47 offer key=s8-p59 from=acct-000004 to=acct-000001 amount=24
+tick=47 offer key=s8-p60 from=acct-000004 to=acct-000007 amount=24
+tick=47 offer key=s8-p61 from=acct-000005 to=acct-000004 amount=17
+tick=48 fault=crash node=1 tear=false
+tick=50 offer key=s8-p62 from=acct-000000 to=acct-000001 amount=18
+tick=50 offer key=s8-p63 from=acct-000000 to=acct-000001 amount=19
+tick=50 propose skip=no-leader
+tick=51 offer key=s8-p64 from=acct-000006 to=acct-000005 amount=1
+tick=52 offer key=s8-p65 from=acct-000003 to=acct-000005 amount=24
+tick=53 offer key=s8-p66 from=acct-000007 to=acct-000001 amount=10
+tick=53 offer key=s8-p67 from=acct-000001 to=acct-000007 amount=24
+tick=53 offer key=s8-p68 from=acct-000001 to=acct-000004 amount=2
+tick=55 offer key=s8-p69 from=acct-000005 to=acct-000003 amount=23
+tick=55 offer key=s8-p70 from=acct-000001 to=acct-000000 amount=5
+tick=55 offer key=s8-p71 from=acct-000003 to=acct-000007 amount=2
+tick=55 propose skip=no-leader
+tick=56 offer key=s8-p72 from=acct-000000 to=acct-000003 amount=5
+tick=56 offer key=s8-p73 from=acct-000007 to=acct-000004 amount=5
+tick=57 offer key=s8-p74 from=acct-000006 to=acct-000004 amount=14
+tick=58 offer key=s8-p75 from=acct-000000 to=acct-000007 amount=24
+tick=58 offer key=s8-p76 from=acct-000000 to=acct-000007 amount=23
+tick=58 offer key=s8-p77 from=acct-000004 to=acct-000007 amount=9
+tick=60 propose skip=no-leader
+tick=61 offer key=s8-p78 from=acct-000007 to=acct-000005 amount=23
+tick=62 offer key=s8-p79 from=acct-000000 to=acct-000003 amount=15
+tick=64 offer key=s8-p80 from=acct-000000 to=acct-000005 amount=25
+tick=65 offer key=s8-p81 from=acct-000003 to=acct-000007 amount=2
+tick=65 offer key=s8-p82 from=acct-000007 to=acct-000001 amount=22
+tick=65 offer key=s8-p83 from=acct-000006 to=acct-000002 amount=4
+tick=65 propose skip=no-leader
+tick=68 restart node=1
+tick=68 offer key=s8-p84 from=acct-000007 to=acct-000004 amount=20
+tick=68 offer key=s8-p85 from=acct-000001 to=acct-000006 amount=18
+tick=69 offer key=s8-p86 from=acct-000006 to=acct-000002 amount=23
+tick=69 offer key=s8-p87 from=acct-000004 to=acct-000003 amount=17
+tick=70 propose skip=no-leader
+tick=71 offer key=s8-p88 from=acct-000000 to=acct-000001 amount=4
+tick=71 offer key=s8-p89 from=acct-000005 to=acct-000004 amount=22
+tick=71 offer key=s8-p90 from=acct-000003 to=acct-000004 amount=11
+tick=73 offer key=s8-p91 from=acct-000005 to=acct-000002 amount=20
+tick=73 offer key=s8-p92 from=acct-000001 to=acct-000000 amount=21
+tick=75 offer key=s8-p93 from=acct-000007 to=acct-000001 amount=25
+tick=75 offer key=s8-p94 from=acct-000006 to=acct-000005 amount=14
+tick=75 propose skip=no-leader
+tick=76 fault=loss
+tick=76 offer key=s8-p95 from=acct-000003 to=acct-000006 amount=7
+tick=76 offer key=s8-p96 from=acct-000002 to=acct-000005 amount=17
+tick=76 offer key=s8-p97 from=acct-000003 to=acct-000006 amount=19
+tick=77 fault=partition isolate=2
+tick=77 offer key=s8-p98 from=acct-000004 to=acct-000007 amount=6
+tick=77 offer key=s8-p99 from=acct-000003 to=acct-000004 amount=20
+tick=77 offer key=s8-p100 from=acct-000002 to=acct-000005 amount=1
+tick=79 offer key=s8-p101 from=acct-000003 to=acct-000005 amount=22
+tick=80 fault=loss
+tick=80 propose skip=no-leader
+tick=81 offer key=s8-p102 from=acct-000000 to=acct-000002 amount=21
+tick=83 offer key=s8-p103 from=acct-000007 to=acct-000006 amount=22
+tick=85 offer key=s8-p104 from=acct-000005 to=acct-000000 amount=14
+tick=85 offer key=s8-p105 from=acct-000001 to=acct-000007 amount=15
+tick=85 propose skip=no-leader
+tick=86 offer key=s8-p106 from=acct-000004 to=acct-000007 amount=17
+tick=87 offer key=s8-p107 from=acct-000000 to=acct-000007 amount=16
+tick=87 offer key=s8-p108 from=acct-000005 to=acct-000000 amount=9
+tick=88 offer key=s8-p109 from=acct-000001 to=acct-000006 amount=13
+tick=88 offer key=s8-p110 from=acct-000002 to=acct-000005 amount=13
+tick=89 offer key=s8-p111 from=acct-000004 to=acct-000005 amount=18
+tick=90 fault=slow-disk node=1
+tick=90 offer key=s8-p112 from=acct-000001 to=acct-000004 amount=8
+tick=90 propose skip=no-leader
+tick=91 offer key=s8-p113 from=acct-000004 to=acct-000000 amount=9
+tick=91 offer key=s8-p114 from=acct-000003 to=acct-000000 amount=6
+tick=94 fault=crash-shard shard=0 replica=0
+tick=94 offer key=s8-p115 from=acct-000005 to=acct-000006 amount=1
+tick=94 offer key=s8-p116 from=acct-000004 to=acct-000002 amount=19
+tick=94 offer key=s8-p117 from=acct-000004 to=acct-000003 amount=13
+tick=95 offer key=s8-p118 from=acct-000005 to=acct-000003 amount=8
+tick=95 offer key=s8-p119 from=acct-000004 to=acct-000001 amount=16
+tick=95 offer key=s8-p120 from=acct-000003 to=acct-000004 amount=15
+tick=95 propose skip=no-leader
+tick=97 offer key=s8-p121 from=acct-000005 to=acct-000003 amount=14
+tick=98 offer key=s8-p122 from=acct-000007 to=acct-000002 amount=16
+tick=100 offer key=s8-p123 from=acct-000006 to=acct-000005 amount=4
+tick=100 offer key=s8-p124 from=acct-000000 to=acct-000004 amount=9
+tick=100 propose skip=no-leader
+tick=101 offer key=s8-p125 from=acct-000004 to=acct-000000 amount=14
+tick=101 offer key=s8-p126 from=acct-000001 to=acct-000004 amount=20
+tick=101 offer key=s8-p127 from=acct-000004 to=acct-000006 amount=3
+tick=103 offer key=s8-p128 from=acct-000001 to=acct-000006 amount=2
+tick=103 offer key=s8-p129 from=acct-000004 to=acct-000005 amount=5
+tick=103 offer key=s8-p130 from=acct-000004 to=acct-000003 amount=9
+tick=105 propose skip=no-leader
+tick=106 offer key=s8-p131 from=acct-000001 to=acct-000000 amount=18
+tick=106 offer key=s8-p132 from=acct-000006 to=acct-000002 amount=4
+tick=106 offer key=s8-p133 from=acct-000001 to=acct-000005 amount=10
+tick=107 offer key=s8-p134 from=acct-000000 to=acct-000001 amount=1
+tick=108 offer key=s8-p135 from=acct-000002 to=acct-000004 amount=19
+tick=109 offer key=s8-p136 from=acct-000001 to=acct-000005 amount=1
+tick=110 offer key=s8-p137 from=acct-000006 to=acct-000004 amount=4
+tick=110 propose skip=no-leader
+tick=111 offer key=s8-p138 from=acct-000003 to=acct-000007 amount=3
+tick=112 offer key=s8-p139 from=acct-000000 to=acct-000001 amount=24
+tick=112 offer key=s8-p140 from=acct-000006 to=acct-000003 amount=17
+tick=112 offer key=s8-p141 from=acct-000001 to=acct-000000 amount=7
+tick=114 offer key=s8-p142 from=acct-000006 to=acct-000001 amount=19
+tick=114 offer key=s8-p143 from=acct-000003 to=acct-000004 amount=21
+tick=115 propose skip=no-leader
+tick=117 offer key=s8-p144 from=acct-000005 to=acct-000003 amount=13
+tick=117 offer key=s8-p145 from=acct-000002 to=acct-000000 amount=20
+tick=118 offer key=s8-p146 from=acct-000004 to=acct-000002 amount=8
+tick=118 offer key=s8-p147 from=acct-000003 to=acct-000005 amount=20
+tick=119 offer key=s8-p148 from=acct-000006 to=acct-000000 amount=23
+tick=120 propose skip=no-leader
+tick=121 fault=torn-armed
+tick=121 offer key=s8-p149 from=acct-000001 to=acct-000000 amount=3
+tick=121 offer key=s8-p150 from=acct-000002 to=acct-000000 amount=19
+tick=121 offer key=s8-p151 from=acct-000002 to=acct-000005 amount=7
+tick=122 offer key=s8-p152 from=acct-000004 to=acct-000000 amount=23
+tick=122 offer key=s8-p153 from=acct-000005 to=acct-000007 amount=9
+tick=122 offer key=s8-p154 from=acct-000006 to=acct-000000 amount=6
+tick=125 propose skip=no-leader
+tick=126 offer key=s8-p155 from=acct-000005 to=acct-000004 amount=1
+tick=128 offer key=s8-p156 from=acct-000003 to=acct-000002 amount=7
+tick=128 offer key=s8-p157 from=acct-000004 to=acct-000005 amount=11
+tick=128 offer key=s8-p158 from=acct-000007 to=acct-000001 amount=17
+tick=129 offer key=s8-p159 from=acct-000007 to=acct-000001 amount=11
+tick=129 offer key=s8-p160 from=acct-000002 to=acct-000006 amount=13
+tick=129 offer key=s8-p161 from=acct-000006 to=acct-000004 amount=25
+tick=130 offer key=s8-p162 from=acct-000001 to=acct-000000 amount=17
+tick=130 offer key=s8-p163 from=acct-000003 to=acct-000001 amount=5
+tick=130 offer key=s8-p164 from=acct-000003 to=acct-000004 amount=21
+tick=130 propose skip=no-leader
+tick=132 offer key=s8-p165 from=acct-000006 to=acct-000002 amount=2
+tick=132 offer key=s8-p166 from=acct-000007 to=acct-000001 amount=10
+tick=133 offer key=s8-p167 from=acct-000002 to=acct-000003 amount=25
+tick=133 offer key=s8-p168 from=acct-000005 to=acct-000000 amount=12
+tick=134 offer key=s8-p169 from=acct-000007 to=acct-000001 amount=3
+tick=135 offer key=s8-p170 from=acct-000004 to=acct-000007 amount=17
+tick=135 offer key=s8-p171 from=acct-000007 to=acct-000004 amount=3
+tick=135 propose skip=no-leader
+tick=136 drop loss from=3 to=1 type=MsgPreVote
+tick=136 drop partition from=3 to=2
+tick=136 ready node=3 msgs=2 committed=0
+tick=140 offer key=s8-p172 from=acct-000006 to=acct-000002 amount=20
+tick=140 propose skip=no-leader
+tick=142 offer key=s8-p173 from=acct-000002 to=acct-000000 amount=24
+tick=142 offer key=s8-p174 from=acct-000003 to=acct-000002 amount=6
+tick=142 offer key=s8-p175 from=acct-000002 to=acct-000004 amount=9
+tick=143 fault=drop-decision
+tick=143 offer key=s8-p176 from=acct-000007 to=acct-000004 amount=22
+tick=144 offer key=s8-p177 from=acct-000004 to=acct-000001 amount=3
+tick=145 offer key=s8-p178 from=acct-000005 to=acct-000000 amount=8
+tick=145 propose skip=no-leader
+tick=146 offer key=s8-p179 from=acct-000003 to=acct-000006 amount=24
+tick=147 fault=torn-armed
+tick=147 offer key=s8-p180 from=acct-000004 to=acct-000006 amount=16
+tick=148 offer key=s8-p181 from=acct-000000 to=acct-000001 amount=20
+tick=148 offer key=s8-p182 from=acct-000003 to=acct-000002 amount=5
+tick=149 fault=torn-armed
+tick=150 fault=drop-decision
+tick=150 propose skip=no-leader
+tick=151 offer key=s8-p183 from=acct-000001 to=acct-000007 amount=25
+tick=151 offer key=s8-p184 from=acct-000000 to=acct-000007 amount=6
+tick=152 fault=slow-disk node=1
+tick=153 offer key=s8-p185 from=acct-000000 to=acct-000005 amount=24
+tick=154 offer key=s8-p186 from=acct-000003 to=acct-000007 amount=7
+tick=154 offer key=s8-p187 from=acct-000004 to=acct-000001 amount=12
+tick=155 offer key=s8-p188 from=acct-000001 to=acct-000000 amount=17
+tick=155 offer key=s8-p189 from=acct-000001 to=acct-000004 amount=13
+tick=155 propose skip=no-leader
+tick=157 drop partition from=2 to=1
+tick=157 drop partition from=2 to=3
+tick=157 ready node=2 msgs=2 committed=0
+tick=157 offer key=s8-p190 from=acct-000005 to=acct-000002 amount=2
+tick=158 offer key=s8-p191 from=acct-000000 to=acct-000002 amount=10
+tick=159 offer key=s8-p192 from=acct-000004 to=acct-000003 amount=22
+tick=159 offer key=s8-p193 from=acct-000000 to=acct-000007 amount=15
+tick=160 offer key=s8-p194 from=acct-000006 to=acct-000005 amount=13
+tick=160 offer key=s8-p195 from=acct-000001 to=acct-000004 amount=10
+tick=160 propose skip=no-leader
+tick=162 offer key=s8-p196 from=acct-000007 to=acct-000006 amount=13
+tick=165 propose skip=no-leader
+tick=166 offer key=s8-p197 from=acct-000001 to=acct-000000 amount=20
+tick=166 offer key=s8-p198 from=acct-000007 to=acct-000003 amount=1
+tick=166 offer key=s8-p199 from=acct-000000 to=acct-000007 amount=4
+tick=167 offer key=s8-p200 from=acct-000000 to=acct-000006 amount=18
+tick=167 offer key=s8-p201 from=acct-000004 to=acct-000007 amount=14
+tick=168 offer key=s8-p202 from=acct-000004 to=acct-000007 amount=17
+tick=168 offer key=s8-p203 from=acct-000005 to=acct-000003 amount=17
+tick=168 offer key=s8-p204 from=acct-000001 to=acct-000005 amount=16
+tick=169 offer key=s8-p205 from=acct-000006 to=acct-000001 amount=25
+tick=169 offer key=s8-p206 from=acct-000000 to=acct-000001 amount=9
+tick=169 offer key=s8-p207 from=acct-000007 to=acct-000004 amount=11
+tick=170 propose skip=no-leader
+tick=171 offer key=s8-p208 from=acct-000001 to=acct-000002 amount=9
+tick=172 offer key=s8-p209 from=acct-000002 to=acct-000003 amount=19
+tick=173 offer key=s8-p210 from=acct-000000 to=acct-000001 amount=18
+tick=175 offer key=s8-p211 from=acct-000003 to=acct-000007 amount=24
+tick=175 offer key=s8-p212 from=acct-000000 to=acct-000005 amount=12
+tick=175 propose skip=no-leader
+tick=176 offer key=s8-p213 from=acct-000006 to=acct-000002 amount=20
+tick=176 offer key=s8-p214 from=acct-000000 to=acct-000006 amount=20
+tick=177 offer key=s8-p215 from=acct-000005 to=acct-000006 amount=5
+tick=177 offer key=s8-p216 from=acct-000000 to=acct-000007 amount=4
+tick=178 offer key=s8-p217 from=acct-000002 to=acct-000001 amount=10
+tick=180 offer key=s8-p218 from=acct-000001 to=acct-000002 amount=15
+tick=180 propose skip=no-leader
+tick=180 restart-shard shard=0 replica=0 epochs=0
+tick=181 offer key=s8-p219 from=acct-000004 to=acct-000006 amount=12
+tick=181 offer key=s8-p220 from=acct-000001 to=acct-000007 amount=7
+tick=181 propose skip=no-leader
+tick=182 offer key=s8-p221 from=acct-000003 to=acct-000002 amount=16
+tick=182 offer key=s8-p222 from=acct-000005 to=acct-000004 amount=8
+tick=182 offer key=s8-p223 from=acct-000006 to=acct-000003 amount=21
+tick=184 offer key=s8-p224 from=acct-000003 to=acct-000000 amount=6
+tick=185 offer key=s8-p225 from=acct-000000 to=acct-000006 amount=14
+tick=185 offer key=s8-p226 from=acct-000002 to=acct-000006 amount=22
+tick=185 offer key=s8-p227 from=acct-000000 to=acct-000001 amount=21
+tick=186 propose skip=no-leader
+tick=187 offer key=s8-p228 from=acct-000007 to=acct-000001 amount=15
+tick=188 offer key=s8-p229 from=acct-000002 to=acct-000000 amount=7
+tick=188 offer key=s8-p230 from=acct-000003 to=acct-000000 amount=7
+tick=189 offer key=s8-p231 from=acct-000005 to=acct-000007 amount=14
+tick=189 offer key=s8-p232 from=acct-000004 to=acct-000007 amount=12
+tick=189 offer key=s8-p233 from=acct-000002 to=acct-000006 amount=17
+tick=191 propose skip=no-leader
+tick=192 offer key=s8-p234 from=acct-000001 to=acct-000006 amount=19
+tick=194 offer key=s8-p235 from=acct-000004 to=acct-000002 amount=16
+tick=196 propose skip=no-leader
+tick=197 offer key=s8-p236 from=acct-000000 to=acct-000005 amount=14
+tick=198 offer key=s8-p237 from=acct-000005 to=acct-000004 amount=15
+tick=198 offer key=s8-p238 from=acct-000001 to=acct-000005 amount=14
+tick=199 offer key=s8-p239 from=acct-000000 to=acct-000005 amount=22
+tick=199 offer key=s8-p240 from=acct-000004 to=acct-000007 amount=22
+tick=201 propose skip=no-leader
+tick=202 offer key=s8-p241 from=acct-000000 to=acct-000003 amount=7
+tick=204 offer key=s8-p242 from=acct-000003 to=acct-000004 amount=5
+tick=205 offer key=s8-p243 from=acct-000000 to=acct-000004 amount=8
+tick=205 offer key=s8-p244 from=acct-000000 to=acct-000004 amount=7
+tick=205 offer key=s8-p245 from=acct-000001 to=acct-000002 amount=3
+tick=206 offer key=s8-p246 from=acct-000005 to=acct-000004 amount=6
+tick=206 offer key=s8-p247 from=acct-000005 to=acct-000004 amount=5
+tick=206 offer key=s8-p248 from=acct-000007 to=acct-000002 amount=1
+tick=206 propose skip=no-leader
+tick=207 offer key=s8-p249 from=acct-000003 to=acct-000007 amount=15
+tick=207 offer key=s8-p250 from=acct-000007 to=acct-000004 amount=10
+tick=207 offer key=s8-p251 from=acct-000004 to=acct-000001 amount=14
+tick=209 offer key=s8-p252 from=acct-000004 to=acct-000001 amount=16
+tick=210 offer key=s8-p253 from=acct-000005 to=acct-000002 amount=22
+tick=210 offer key=s8-p254 from=acct-000000 to=acct-000001 amount=19
+tick=210 offer key=s8-p255 from=acct-000007 to=acct-000001 amount=22
+tick=211 offer key=s8-p256 from=acct-000006 to=acct-000002 amount=5
+tick=211 propose skip=no-leader
+tick=213 offer key=s8-p257 from=acct-000002 to=acct-000007 amount=18
+tick=214 offer key=s8-p258 from=acct-000000 to=acct-000004 amount=20
+tick=214 offer key=s8-p259 from=acct-000006 to=acct-000005 amount=6
+tick=216 offer key=s8-p260 from=acct-000006 to=acct-000002 amount=15
+tick=216 offer key=s8-p261 from=acct-000001 to=acct-000003 amount=20
+tick=216 propose skip=no-leader
+tick=217 offer key=s8-p262 from=acct-000000 to=acct-000003 amount=8
+tick=217 offer key=s8-p263 from=acct-000005 to=acct-000004 amount=17
+tick=217 offer key=s8-p264 from=acct-000004 to=acct-000006 amount=16
+tick=219 offer key=s8-p265 from=acct-000002 to=acct-000006 amount=22
+tick=219 offer key=s8-p266 from=acct-000007 to=acct-000006 amount=14
+tick=221 propose skip=no-leader
+tick=222 offer key=s8-p267 from=acct-000004 to=acct-000003 amount=19
+tick=222 offer key=s8-p268 from=acct-000002 to=acct-000004 amount=12
+tick=223 offer key=s8-p269 from=acct-000005 to=acct-000006 amount=15
+tick=224 offer key=s8-p270 from=acct-000006 to=acct-000000 amount=22
+tick=225 offer key=s8-p271 from=acct-000001 to=acct-000002 amount=10
+tick=225 offer key=s8-p272 from=acct-000005 to=acct-000006 amount=14
+tick=225 offer key=s8-p273 from=acct-000003 to=acct-000005 amount=4
+tick=226 propose skip=no-leader
+tick=228 offer key=s8-p274 from=acct-000001 to=acct-000000 amount=4
+tick=228 offer key=s8-p275 from=acct-000001 to=acct-000000 amount=18
+tick=229 offer key=s8-p276 from=acct-000003 to=acct-000007 amount=4
+tick=229 offer key=s8-p277 from=acct-000006 to=acct-000004 amount=18
+tick=230 offer key=s8-p278 from=acct-000004 to=acct-000003 amount=1
+tick=231 propose skip=no-leader
+tick=233 offer key=s8-p279 from=acct-000005 to=acct-000001 amount=18
+tick=233 offer key=s8-p280 from=acct-000007 to=acct-000002 amount=20
+tick=234 offer key=s8-p281 from=acct-000006 to=acct-000000 amount=20
+tick=234 offer key=s8-p282 from=acct-000002 to=acct-000003 amount=8
+tick=234 offer key=s8-p283 from=acct-000005 to=acct-000004 amount=15
+tick=235 offer key=s8-p284 from=acct-000002 to=acct-000006 amount=7
+tick=235 offer key=s8-p285 from=acct-000006 to=acct-000004 amount=11
+tick=236 propose skip=no-leader
+tick=240 offer key=s8-p286 from=acct-000004 to=acct-000006 amount=14
+tick=240 offer key=s8-p287 from=acct-000004 to=acct-000006 amount=7
+tick=240 offer key=s8-p288 from=acct-000003 to=acct-000007 amount=25
+tick=241 propose skip=no-leader
+tick=243 offer key=s8-p289 from=acct-000004 to=acct-000006 amount=20
+tick=243 offer key=s8-p290 from=acct-000001 to=acct-000005 amount=1
+tick=243 offer key=s8-p291 from=acct-000007 to=acct-000000 amount=14
+tick=244 offer key=s8-p292 from=acct-000006 to=acct-000002 amount=1
+tick=245 offer key=s8-p293 from=acct-000005 to=acct-000001 amount=5
+tick=245 offer key=s8-p294 from=acct-000000 to=acct-000002 amount=4
+tick=246 offer key=s8-p295 from=acct-000003 to=acct-000002 amount=10
+tick=246 propose skip=no-leader
+tick=247 offer key=s8-p296 from=acct-000001 to=acct-000007 amount=5
+tick=247 offer key=s8-p297 from=acct-000007 to=acct-000000 amount=5
+tick=247 offer key=s8-p298 from=acct-000007 to=acct-000000 amount=21
+tick=248 offer key=s8-p299 from=acct-000001 to=acct-000007 amount=10
+tick=251 propose skip=no-leader
+tick=252 offer key=s8-p300 from=acct-000006 to=acct-000003 amount=12
+tick=252 offer key=s8-p301 from=acct-000003 to=acct-000002 amount=4
+tick=253 offer key=s8-p302 from=acct-000003 to=acct-000006 amount=21
+tick=256 propose skip=no-leader
+tick=257 offer key=s8-p303 from=acct-000002 to=acct-000001 amount=13
+tick=257 offer key=s8-p304 from=acct-000006 to=acct-000002 amount=4
+tick=258 offer key=s8-p305 from=acct-000005 to=acct-000001 amount=12
+tick=259 offer key=s8-p306 from=acct-000003 to=acct-000005 amount=20
+tick=259 offer key=s8-p307 from=acct-000001 to=acct-000007 amount=8
+tick=260 offer key=s8-p308 from=acct-000007 to=acct-000000 amount=1
+tick=260 offer key=s8-p309 from=acct-000007 to=acct-000001 amount=16
+tick=260 offer key=s8-p310 from=acct-000007 to=acct-000000 amount=19
+tick=261 propose skip=no-leader
+tick=262 propose skip=no-leader
+tick=263 propose skip=no-leader
+tick=264 propose skip=no-leader
+tick=265 send from=1 to=2 type=MsgPreVote delay=2
+tick=265 send from=1 to=3 type=MsgPreVote delay=2
+tick=265 ready node=1 msgs=2 committed=0
+tick=265 propose skip=no-leader
+tick=266 propose skip=no-leader
+tick=267 recv node=2 from=1 type=MsgPreVote
+tick=267 recv node=3 from=1 type=MsgPreVote
+tick=267 send from=2 to=1 type=MsgPreVoteResp delay=2
+tick=267 ready node=2 msgs=1 committed=0
+tick=267 send from=3 to=1 type=MsgPreVoteResp delay=2
+tick=267 ready node=3 msgs=1 committed=0
+tick=267 propose skip=no-leader
+tick=268 propose skip=no-leader
+tick=269 recv node=1 from=2 type=MsgPreVoteResp
+tick=269 recv node=1 from=3 type=MsgPreVoteResp
+tick=269 send from=1 to=2 type=MsgVote delay=3
+tick=269 send from=1 to=3 type=MsgVote delay=1
+tick=269 ready node=1 msgs=2 committed=0
+tick=269 propose skip=no-leader
+tick=270 recv node=3 from=1 type=MsgVote
+tick=270 drop loss from=3 to=1 type=MsgVoteResp
+tick=270 ready node=3 msgs=1 committed=0
+tick=270 propose skip=no-leader
+tick=271 propose skip=no-leader
+tick=272 recv node=2 from=1 type=MsgVote
+tick=272 send from=2 to=1 type=MsgVoteResp delay=3
+tick=272 ready node=2 msgs=1 committed=0
+tick=272 propose skip=no-leader
+tick=273 propose skip=no-leader
+tick=274 propose skip=no-leader
+tick=275 recv node=1 from=2 type=MsgVoteResp
+tick=275 send from=1 to=2 type=MsgApp delay=3
+tick=275 send from=1 to=3 type=MsgApp delay=1
+tick=275 send from=1 to=2 type=MsgHeartbeat delay=3
+tick=275 send from=1 to=3 type=MsgHeartbeat delay=2
+tick=275 ready node=1 msgs=4 committed=0
+tick=275 propose node=1 payments=310
+tick=275 ready node=1 msgs=0 committed=0
+tick=276 recv node=3 from=1 type=MsgApp
+tick=276 dup from=1 to=2 type=MsgHeartbeat
+tick=276 send from=1 to=2 type=MsgHeartbeat delay=1
+tick=276 send from=1 to=3 type=MsgHeartbeat delay=2
+tick=276 ready node=1 msgs=2 committed=0
+tick=276 send from=3 to=1 type=MsgAppResp delay=1
+tick=276 ready node=3 msgs=1 committed=0
+tick=276 propose node=1 payments=310
+tick=276 ready node=1 msgs=0 committed=0
+tick=277 recv node=1 from=3 type=MsgAppResp
+tick=277 recv node=2 from=1 type=MsgHeartbeat
+tick=277 recv node=3 from=1 type=MsgHeartbeat
+tick=277 send from=1 to=3 type=MsgApp delay=2
+tick=277 send from=1 to=2 type=MsgHeartbeat delay=1
+tick=277 send from=1 to=3 type=MsgHeartbeat delay=1
+tick=277 apply node=1 index=4 term=2 type=EntryNormal
+tick=277 ready node=1 msgs=3 committed=1
+tick=277 send from=2 to=1 type=MsgHeartbeatResp delay=1
+tick=277 ready node=2 msgs=1 committed=0
+tick=277 send from=3 to=1 type=MsgHeartbeatResp delay=3
+tick=277 ready node=3 msgs=1 committed=0
+tick=277 propose node=1 payments=310
+tick=277 send from=1 to=3 type=MsgApp delay=1
+tick=277 ready node=1 msgs=1 committed=0
+tick=278 recv node=1 from=2 type=MsgHeartbeatResp
+tick=278 recv node=2 from=1 type=MsgApp
+tick=278 recv node=2 from=1 type=MsgHeartbeat
+tick=278 recv node=2 from=1 type=MsgHeartbeat
+tick=278 recv node=2 from=1 type=MsgHeartbeat
+tick=278 recv node=3 from=1 type=MsgHeartbeat
+tick=278 recv node=3 from=1 type=MsgHeartbeat
+tick=278 recv node=3 from=1 type=MsgApp
+tick=278 send from=1 to=2 type=MsgApp delay=1
+tick=278 send from=1 to=2 type=MsgHeartbeat delay=3
+tick=278 send from=1 to=3 type=MsgHeartbeat delay=1
+tick=278 ready node=1 msgs=3 committed=0
+tick=278 send from=2 to=1 type=MsgHeartbeatResp delay=3
+tick=278 send from=2 to=1 type=MsgHeartbeatResp delay=3
+tick=278 dup from=2 to=1 type=MsgHeartbeatResp
+tick=278 send from=2 to=1 type=MsgHeartbeatResp delay=1
+tick=278 send from=2 to=1 type=MsgAppResp delay=2
+tick=278 ready node=2 msgs=4 committed=0
+tick=278 send from=3 to=1 type=MsgHeartbeatResp delay=1
+tick=278 send from=3 to=1 type=MsgHeartbeatResp delay=1
+tick=278 drop loss from=3 to=1 type=MsgAppResp
+tick=278 apply node=3 index=4 term=2 type=EntryNormal
+tick=278 ready node=3 msgs=3 committed=1
+tick=278 propose node=1 payments=310
+tick=278 send from=1 to=3 type=MsgApp delay=2
+tick=278 ready node=1 msgs=1 committed=0
+tick=279 recv node=1 from=2 type=MsgHeartbeatResp
+tick=279 recv node=1 from=3 type=MsgHeartbeatResp
+tick=279 recv node=1 from=3 type=MsgHeartbeatResp
+tick=279 recv node=2 from=1 type=MsgApp
+tick=279 recv node=3 from=1 type=MsgApp
+tick=279 recv node=3 from=1 type=MsgHeartbeat
+tick=279 send from=1 to=2 type=MsgApp delay=3
+tick=279 send from=1 to=3 type=MsgApp delay=3
+tick=279 send from=1 to=3 type=MsgApp delay=2
+tick=279 send from=1 to=2 type=MsgHeartbeat delay=1
+tick=279 send from=1 to=3 type=MsgHeartbeat delay=1
+tick=279 ready node=1 msgs=5 committed=0
+tick=279 send from=2 to=1 type=MsgAppResp delay=2
+tick=279 apply node=2 index=4 term=2 type=EntryNormal
+tick=279 ready node=2 msgs=1 committed=1
+tick=279 send from=3 to=1 type=MsgHeartbeatResp delay=1
+tick=279 send from=3 to=1 type=MsgAppResp delay=3
+tick=279 ready node=3 msgs=2 committed=0
+tick=279 propose node=1 payments=310
+tick=279 send from=1 to=3 type=MsgApp delay=1
+tick=279 ready node=1 msgs=1 committed=0
+tick=280 recv node=1 from=2 type=MsgHeartbeatResp
+tick=280 recv node=1 from=2 type=MsgAppResp
+tick=280 recv node=1 from=3 type=MsgHeartbeatResp
+tick=280 recv node=1 from=3 type=MsgHeartbeatResp
+tick=280 recv node=2 from=1 type=MsgHeartbeat
+tick=280 recv node=3 from=1 type=MsgApp
+tick=280 recv node=3 from=1 type=MsgHeartbeat
+tick=280 recv node=3 from=1 type=MsgApp
+tick=280 dup from=1 to=2 type=MsgApp
+tick=280 send from=1 to=2 type=MsgApp delay=1
+tick=280 send from=1 to=2 type=MsgApp delay=3
+tick=280 send from=1 to=3 type=MsgApp delay=2
+tick=280 send from=1 to=3 type=MsgApp delay=1
+tick=280 send from=1 to=2 type=MsgHeartbeat delay=3
+tick=280 send from=1 to=3 type=MsgHeartbeat delay=1
+tick=280 ready node=1 msgs=6 committed=0
+tick=280 send from=2 to=1 type=MsgHeartbeatResp delay=2
+tick=280 ready node=2 msgs=1 committed=0
+tick=280 send from=3 to=1 type=MsgHeartbeatResp delay=3
+tick=280 send from=3 to=1 type=MsgAppResp delay=2
+tick=280 send from=3 to=1 type=MsgAppResp delay=2
+tick=280 ready node=3 msgs=3 committed=0
+tick=280 propose node=1 payments=310
+tick=280 dup from=1 to=2 type=MsgApp
+tick=280 send from=1 to=2 type=MsgApp delay=2
+tick=280 dup from=1 to=3 type=MsgApp
+tick=280 send from=1 to=3 type=MsgApp delay=2
+tick=280 ready node=1 msgs=2 committed=0

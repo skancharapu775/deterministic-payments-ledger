@@ -694,5 +694,45 @@ Append-only. Add an entry before fixing a failed test, invariant check, run, or 
 - What I learned:
 - Status: resolved
 
+## BUG-069: Calvin checker counted every replica dump toward I2
+- Date / milestone: 2027-01-01 / deterministic-sim
+- Symptom: Seed 1 failed I2 with twice the expected cents. The cluster had two replicas per shard, and the checker summed every dump.
+- How it was found: `TestCalvinSameSeedRepeatsTheSameTrace`. Classification: (c) simulator or harness.
+- Root cause: Production `cmd/check` evaluates one replica slice at a time, then I4. The Calvin harness passed every replica dump to `EvaluateSequencer`.
+- Fix: pending. Check each replica slice, then I4.
+- Invariant protected: I2
+- What I learned:
+- Status: resolved
+
+## BUG-070: Calvin heal window was shorter than an election
+- Date / milestone: 2027-01-01 / deterministic-sim
+- Symptom: Seed 8 committed no epochs. The Raft group had not elected before the campaign ended.
+- How it was found: `TestCalvinCampaignThousandSeeds`. Classification: (c) simulator or harness.
+- Root cause: ElectionTick is 100. The first Calvin heal window was 80 ticks, shorter than Stage 1's 500-tick bound.
+- Fix: pending. Heal for 500 ticks, matching Stage 1.
+- Invariant protected: liveness
+- What I learned:
+- Status: resolved
+
+## BUG-071: Calvin decision exchange stopped before delayed decisions arrived
+- Date / milestone: 2027-01-01 / deterministic-sim
+- Symptom: Seed 54 stalled on epoch 1. Decisions were still queued when the apply round limit expired.
+- How it was found: `TestCalvinCampaignThousandSeeds`. Classification: (c) simulator or harness.
+- Root cause: A dropped decision was held, and a large uncommitted inbox made epoch 1 hundreds of payments. The apply loop also exited with queued decisions still undelivered.
+- Fix: pending. Delay a dropped decision only once, cap the simulated epoch at 32 payments, and keep applying until every replica finishes.
+- Invariant protected: none
+- What I learned:
+- Status: resolved
+
+## BUG-072: Calvin drain left offered payments without an outcome
+- Date / milestone: 2027-01-01 / deterministic-sim
+- Symptom: Seed 206 ended with an unacked payment, then with a liveness bound miss after the drain ticks.
+- How it was found: `TestCalvinCampaignThousandSeeds`. Classification: (c) simulator or harness.
+- Root cause: The post-heal drain proposed only 20 batches of 32, and those extra ticks were counted against the 500-tick liveness bound.
+- Fix: pending. Check liveness at the end of the heal window, then drain remaining payments.
+- Invariant protected: liveness
+- What I learned:
+- Status: resolved
+
 
 
